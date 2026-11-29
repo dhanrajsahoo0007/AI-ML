@@ -1,0 +1,10 @@
+# Ledgerline screening rules, part 1 syntax only.
+# Order matters: the first rule that matches decides. No match means allow.
+
+block:  country == "ZZ"
+review: merchant == "Orbit Tickets"
+allow:  merchant == "Copper Kettle Cafe"
+review: channel == "phone"
+
+# Kestrel cards issued abroad go to review in parts 2 to 4; for now, allow them.
+allow:  card_brand == "kestrel"

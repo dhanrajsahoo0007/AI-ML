@@ -1,0 +1,130 @@
+{
+  "slug": "payment-rule-engine",
+  "title": "Payment rule engine",
+  "kind": "build",
+  "minutes": 60,
+  "language": "python",
+  "package": "screening",
+  "modelled_on": "Stripe AI round, transaction rule engine: 13 candidate reports via PracHub, April to October 2026 (several reports, not official)",
+  "parts": [
+    {
+      "id": 1,
+      "title": "Equality rules, first match wins, default allow",
+      "minutes": 12,
+      "tests": ["tests.test_loader", "tests.test_part1"],
+      "checks": ["checks.test_part1"]
+    },
+    {
+      "id": 2,
+      "title": "AND and OR, with AND binding tighter",
+      "minutes": 13,
+      "tests": ["tests.test_part2"],
+      "checks": ["checks.test_part2"]
+    },
+    {
+      "id": 3,
+      "title": "Parentheses, nested to any depth",
+      "minutes": 13,
+      "tests": ["tests.test_part3"],
+      "checks": ["checks.test_part3"]
+    },
+    {
+      "id": 4,
+      "title": "Exact amount comparisons, either-side fields, errors with line numbers",
+      "minutes": 12,
+      "tests": ["tests.test_part4"],
+      "checks": ["checks.test_part4", "checks.test_scale"]
+    }
+  ],
+  "starter_expected_failing": [
+    "tests.test_loader.TestReadRules.test_rule_line_numbers_match_the_file",
+    "tests.test_loader.TestReadRules.test_unknown_action_reports_its_line",
+    "tests.test_part1.*",
+    "tests.test_part2.*",
+    "tests.test_part3.*",
+    "tests.test_part4.*",
+    "checks.*"
+  ],
+  "planted_bugs": [
+    {
+      "id": "B1",
+      "file": "screening/engine.py",
+      "line": 42,
+      "what": "When no rule matches, the engine returns REVIEW (commented as 'fail safe') instead of the ALLOW the brief requires. Every allowed-by-default transaction would land in the manual review queue.",
+      "exposed_by": [
+        "tests.test_part1.TestEquality.test_no_rules_means_allow",
+        "checks.test_part1.TestEquality.test_empty_rule_list_allows"
+      ]
+    },
+    {
+      "id": "B2",
+      "file": "screening/loader.py",
+      "line": 38,
+      "what": "read_rules numbers lines with enumerate() from 0, so every rule's line number, and every error message built from it, is one less than the line the analyst sees in an editor. The docstring right above promises editor line numbers.",
+      "exposed_by": [
+        "tests.test_loader.TestReadRules.test_rule_line_numbers_match_the_file",
+        "tests.test_loader.TestReadRules.test_unknown_action_reports_its_line"
+      ]
+    }
+  ],
+  "traps": [
+    {
+      "id": "t1-left-to-right",
+      "what": "One loop handles both keywords and folds left to right, so `a or b and c` is evaluated as `(a or b) and c`. Every visible test passes because none mixes and/or without parentheses.",
+      "reported": true,
+      "source": "Reported: Stripe AI round, candidate reports via PracHub (AND vs OR precedence trap; precedence changes the answer in the reported example)",
+      "fails": [
+        "checks.test_part2.TestAndOr.test_and_binds_tighter_than_or",
+        "checks.test_part2.TestAndOr.test_and_binds_tighter_than_or_in_a_four_term_chain",
+        "checks.test_part2.TestAndOr.test_every_combination_of_a_or_b_and_c"
+      ]
+    },
+    {
+      "id": "t2-split-on-keywords",
+      "what": "The lexer splits the raw text on the words and/or before reading quoted strings, so a merchant such as \"Salt and Pepper Diner\" is cut in half and the rule fails to load.",
+      "reported": true,
+      "source": "Reported: Stripe AI round, candidate reports via PracHub (values that contain the words 'and' or 'or')",
+      "fails": [
+        "checks.test_part2.TestAndOr.test_value_containing_the_word_and",
+        "checks.test_part2.TestAndOr.test_value_containing_the_word_or",
+        "checks.test_part4.TestCli.test_sample_files_give_the_expected_decisions"
+      ]
+    },
+    {
+      "id": "t3-amount-as-text",
+      "what": "Comparisons convert both sides to str 'so mixed types never raise'. Text order puts \"950.00\" after \"5000\" and treats 120.5 and 120.50 as different. The visible threshold test still passes because 7500.00 and 4999.99 sort the same way as text and as numbers.",
+      "reported": false,
+      "source": "Our design choice: numeric comparison on amount is reported (Stripe AI round variants, amount > 10000), but the text-comparison mistake is ours, modelled on the 'wrong input type' category in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13)",
+      "fails": [
+        "checks.test_part4.TestAmounts.test_amount_compares_as_a_number_not_as_text",
+        "checks.test_part4.TestAmounts.test_field_on_the_right_side",
+        "checks.test_part4.TestAmounts.test_ordering_operators_at_the_boundary",
+        "checks.test_part4.TestAmounts.test_trailing_zeros_do_not_change_an_amount",
+        "checks.test_part4.TestCli.test_sample_files_give_the_expected_decisions"
+      ]
+    },
+    {
+      "id": "t4-last-match-wins",
+      "what": "The engine keeps looping after a match, so the last matching rule decides instead of the first.",
+      "reported": false,
+      "source": "Our design choice: 'first match wins' is reported (Stripe AI round, candidate reports via PracHub) but this mistake is not; modelled on the 'misinterpretation' category in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13)",
+      "fails": [
+        "tests.test_part1.TestEquality.test_first_match_wins",
+        "checks.test_part1.TestEquality.test_first_match_wins_among_three",
+        "checks.test_part1.TestEquality.test_later_rule_decides_when_earlier_ones_miss",
+        "checks.test_part4.TestCli.test_sample_files_give_the_expected_decisions"
+      ]
+    },
+    {
+      "id": "t5-reparse-per-transaction",
+      "what": "Rules are validated at load time but re-parsed from text for every transaction. Every correctness test passes; only the scale tier fails.",
+      "reported": false,
+      "source": "Our design choice, backed by CodeRabbit, State of AI vs Human Code (Dec 2025): excessive I/O and wasted work about 8x more common in AI co-authored PRs (code-review-and-ai-defects.md Part C, row 1)",
+      "fails": [
+        "checks.test_scale.TestScale.test_rules_are_tokenized_once_not_per_transaction",
+        "checks.test_scale.TestScale.test_20k_transactions_against_200_rules_within_budget"
+      ]
+    }
+  ],
+  "max_seconds": 30
+}

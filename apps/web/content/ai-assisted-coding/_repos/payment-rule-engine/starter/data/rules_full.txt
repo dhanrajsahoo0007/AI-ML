@@ -1,0 +1,9 @@
+# Ledgerline screening rules using every part of the language.
+
+block:  country == "ZZ" or issuer_country == "ZZ"
+allow:  merchant == "Salt and Pepper Diner" and amount < 300
+review: merchant == "North or South Travel" and channel == "online"
+block:  amount >= 9000 and (channel == "phone" or (country != issuer_country and mcc == "7995"))
+review: country != issuer_country and amount > 2500.00
+review: (card_brand == "kestrel" or card_brand == "paloma") and 1500 <= amount
+allow:  currency != "NZD" and mcc == "5411"
