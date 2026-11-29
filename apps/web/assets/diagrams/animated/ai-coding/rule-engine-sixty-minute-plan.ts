@@ -97,7 +97,8 @@ const spec: LayoutSpec = {
       y: CUT_Y,
       w: 720,
       h: 22,
-      label: "Late at minute 41? Cut part 4's field-versus-field case first. Never cut the checks run or the explanation.",
+      label:
+        "Late at minute 41? Cut part 4's field-versus-field case first. Never cut the checks run or the explanation.",
       tone: "red",
       step: 7,
     },

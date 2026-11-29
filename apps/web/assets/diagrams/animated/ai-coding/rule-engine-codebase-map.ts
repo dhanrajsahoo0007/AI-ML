@@ -31,13 +31,26 @@ const COLUMNS: { id: string; title: string; tone: LayoutTone; cells: Partial<Rec
     id: "read",
     title: "Read first",
     tone: "neutral",
-    cells: { readme: "the brief", models: "fields, Decimal", loader: "B2: off by 1", engine: "B1: REVIEW", tests: "run them" },
+    cells: {
+      readme: "the brief",
+      models: "fields, Decimal",
+      loader: "B2: off by 1",
+      engine: "B1: REVIEW",
+      tests: "run them",
+    },
   },
   {
     id: "p1",
     title: "Part 1",
     tone: "blue",
-    cells: { loader: "fix B2", engine: "fix B1", lexer: "str, field, ==", parser: "comparison", conditions: "Compare", tests: "first match" },
+    cells: {
+      loader: "fix B2",
+      engine: "fix B1",
+      lexer: "str, field, ==",
+      parser: "comparison",
+      conditions: "Compare",
+      tests: "first match",
+    },
   },
   {
     id: "p2",
@@ -55,7 +68,14 @@ const COLUMNS: { id: string; title: string; tone: LayoutTone; cells: Partial<Rec
     id: "p4",
     title: "Part 4",
     tone: "teal",
-    cells: { lexer: "numbers", parser: "type checks", conditions: "Decimal", engine: "add line", cli: "exit 2", tests: "boundaries" },
+    cells: {
+      lexer: "numbers",
+      parser: "type checks",
+      conditions: "Decimal",
+      engine: "add line",
+      cli: "exit 2",
+      tests: "boundaries",
+    },
   },
 ];
 
@@ -104,7 +124,7 @@ const cells: LayoutShape[] = COLUMNS.flatMap((c, ci) =>
       step: ci + 1,
     };
     return [shape];
-  }),
+  })
 );
 
 const FOOT_Y = rowY(FILES.length) + 4;
@@ -143,7 +163,8 @@ const spec: LayoutSpec = {
       y: FOOT_Y,
       w: 790,
       h: 22,
-      label: "Red: the two planted bugs. Both sit in files the brief tells you exist, not in the stubs you are asked to write.",
+      label:
+        "Red: the two planted bugs. Both sit in files the brief tells you exist, not in the stubs you are asked to write.",
       tone: "red",
       step: 1,
     },

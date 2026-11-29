@@ -30,7 +30,15 @@ const tokens: LayoutShape[] = TOKENS.map((t, i) => ({
   step: 1,
 }));
 
-const node = (id: string, label: string, x: number, y: number, tone: "green" | "red" | "blue", step: number, w = 70): LayoutShape => ({
+const node = (
+  id: string,
+  label: string,
+  x: number,
+  y: number,
+  tone: "green" | "red" | "blue",
+  step: number,
+  w = 70
+): LayoutShape => ({
   id,
   type: "box",
   x,
