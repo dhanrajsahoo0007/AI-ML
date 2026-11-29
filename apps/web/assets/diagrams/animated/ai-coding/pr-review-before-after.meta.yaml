@@ -1,0 +1,9 @@
+title: "Relay before and after the batching PR"
+alt: "Relay's request path in four steps. Step 1, before the pull request: requests reach the Service, which hands each event to the SyncProcessor, which makes one event store call per event. Step 2, the pull request: the factory picks the BatchProcessor, submit appends to a buffer, and flush writes 25 events per store call. Step 3, the pull request's failure and shutdown paths: a failed write goes to a retry queue that re-sends on every tick, close only sets a flag, and nothing ever reaches the dead-letter sink. Step 4 marks the five blockers in red: the factory returns None on a failed start, 7,692 events per second is below the 9,000 peak, a rejected batch never reaches the dead-letter sink, close drops the buffer, and flush copies, writes, then deletes."
+caption: "Relay before and after the PR. Step 4 shows where each of the five blockers sits."
+tags:
+  - ai-assisted-coding
+  - code-review
+access: free # free | premium (premium is never written to public/)
+source: original
+created: 2026-11-29

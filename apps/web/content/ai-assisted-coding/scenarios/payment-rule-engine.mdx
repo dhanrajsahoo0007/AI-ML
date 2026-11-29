@@ -2,27 +2,954 @@
 title: "Payment Rule Engine"
 description: "Build a rule engine for payments: equality rules, then AND and OR, then parentheses and numeric comparisons, with your own tests."
 icon: workflow
-status: outline
+updated: 2026-11-29
 ---
 
-> **Outline.** This topic is planned and will be written up in a future iteration.
+<InterviewPrompt
+  prompt={"Ledgerline screens card payments against rules its risk team writes one per line, such as block: country == \"ZZ\". The first match decides; no match means allow. The condition language is stubbed. Build it in four parts: equality; and and or, with and binding tighter; parentheses; then exact amounts, either-side fields and errors that name the line. Use any AI; explain every line."}
+  level="Senior"
+  minutes={60}
+  tests={[
+    "Reading before prompting",
+    "Precedence, proved by a test",
+    "Exact money and load-time errors",
+    "Owning an AI-assisted design",
+  ]}
+  clarify={[
+    { q: "Are comparisons case-sensitive?", a: "Values yes; the keywords and action words no." },
+    { q: "Two fields in one comparison? Two constants?", a: "Fields of the same type, yes. Two constants is an error." },
+    { q: "A bad rule: skip it or refuse the file?", a: "Refuse the file and name the line." },
+    { q: "Can a quoted value contain a quote?", a: "Yes, escaped with a backslash; a backslash is written as two." },
+  ]}
+  outOfScope={["The not operator and lists", "Editing rules through an API", "Currency conversion"]}
+/>
 
 ## The round at a glance
 
+| Item | This scenario |
+| --- | --- |
+| Modelled on | A transaction rule engine round reported at Stripe by 13 candidates, April to October 2026, new grad to staff. Candidate reports collected by PracHub; no official Stripe source |
+| Reported shape | Equality, AND and OR, parentheses, then "many more" parts. First match wins; no match accepts |
+| Tooling model | Reported: HackerRank with company-chosen models (candidate reports). Here: your own editor and AI |
+| Minutes and parts | 60 minutes, 4 parts |
+| What the AI may do | Anything you can explain |
+| What is graded | Your questions, a design you own, tests you can explain |
+| What is ours | The rule syntax, the company Ledgerline, the data, all code and tests |
+
+New to the format? Read [How the Round Works](/ai-assisted-coding/guide/how-the-round-works).
+
 ## The codebase
+
+<FileTree
+  root="payment-rule-engine/"
+  items={[
+    { path: "README.md", note: "The brief; ends with answers to the questions to ask", tag: "read" },
+    { path: "screening/models.py", note: "Transaction, Action, Decision", tag: "read" },
+    { path: "screening/errors.py", note: "RuleSyntaxError with line and column", tag: "read" },
+    { path: "screening/loader.py", note: "Splits rule lines", tag: "bug" },
+    { path: "screening/engine.py", note: "First match decides", tag: "bug" },
+    { path: "screening/lexer.py", note: "Stub", tag: "edit" },
+    { path: "screening/parser.py", note: "Stub", tag: "edit" },
+    { path: "screening/conditions.py", note: "Base class only", tag: "edit" },
+    { path: "screening/cli.py", note: "One decision per transaction", tag: "edit" },
+    { path: "tests/test_loader.py", tag: "test" },
+    { path: "tests/test_part1.py", note: "15 visible tests across five files", tag: "test" },
+    { path: "checks/test_part1.py", note: "48 grader tests: run at the end", tag: "test" },
+    { path: "data/rules.txt", note: "Part 1 rules" },
+    { path: "data/rules_full.txt", note: "One rule file using every part" },
+    { path: "data/transactions.csv", note: "16 transactions" },
+  ]}
+/>
+
+| File | Lines | Touched in |
+| --- | --- | --- |
+| `models.py` | 69 | Read only |
+| `errors.py` | 41 | Read only |
+| `loader.py` | 86 | Part 1 |
+| `engine.py` | 45 | Parts 1, 4 |
+| `lexer.py` | 34 | Parts 1 to 4 |
+| `parser.py` | 13 | Parts 1 to 4 |
+| `conditions.py` | 11 | Parts 1, 2, 4 |
+| `cli.py` | 38 | Part 4 |
+
+<Download id="downloads/ai-coding-payment-rule-engine-starter" />
+
+From the unzipped folder, Python 3.10 or newer, no installs:
+
+```bash
+python3 -m unittest discover -s tests -t .     # the tests you were given
+python3 -m unittest discover -s checks -t .    # the grader suite, only at the end
+```
+
+<AnimatedDiagram
+  spec="animated/ai-coding/rule-engine-codebase-map"
+  stepper
+  minWidth={720}
+  caption="Which starter files each part touches. Step 1 is the reading pass; steps 2 to 5 are the parts."
+/>
+
+What to notice: both red cells sit in the reading column, in files the brief calls done. Nobody asks an AI to open
+them, so a pasted brief never reaches them. From part 2 on, the work stays in the lexer and parser; the engine loop
+keeps its part 1 shape.
 
 ## Read before you prompt
 
+1. **The README.** Write your own questions before its answers table.
+2. **Run the visible tests.** 13 of 15 fail: ten `ERROR`s from the stubs, and three `FAIL`s, where existing code gave
+   a wrong answer. Read those first.
+3. **`engine.py`, `screen()`.** Compare the no-match return, and its comment, with the README.
+4. **`loader.py`, `read_rules()`.** Compare the docstring's line-number promise with how the loop counts.
+5. **`models.py`, `errors.py`, the stubs.** `amount` is a `Decimal`; `with_line()` means the parser reports a column
+   and the engine adds the line; `Kind` already lists `NUMBER`, `AND`, `OR` and brackets.
+
+The comment in `engine.py` sounds responsible, and an AI asked about it will probably agree. The brief decides.
+
+| Ask in minutes 0 to 3 | Assumed answer |
+| --- | --- |
+| Are keywords case-sensitive? | No; values are |
+| Can a value contain a quote? | Yes, escaped with a backslash |
+| A bad rule: skip or refuse? | Refuse the file, name the line |
+| Two fields, or two constants? | Fields yes, constants no |
+| How big are batches? | Tens of thousands: parse once |
+
+<PremiumBreak />
+
+## Part 1: Equality, first match, default allow
+
+**Goal.** `field == "value"` on strings, wired to the existing engine, both planted bugs fixed.
+
+**Time.** 12 minutes.
+
+**Do by hand**
+
+- Fix the two bugs, one line each, saying why.
+- The `parse()` contract: string in, `Condition` tree out, `RuleSyntaxError` with a column.
+
+**Delegate**
+
+- The scanner in `tokenize()`; `Compare`, `Field`, `Literal`.
+
+<PromptExchange
+  verdict="reject"
+  why="Our large-model run passed 63 of 63 this way, so the code may work. Reports say graders judged a pasted README as showing nothing, and you cannot explain 400 lines you never read."
+  tool="Any assistant"
+>
+  <Prompt>
+    Here is the README. Implement all four parts and make the tests pass. (The whole README follows.)
+  </Prompt>
+  <AiReply>
+    Every file changed at once, 26 tests added. "All four parts are complete."
+  </AiReply>
+</PromptExchange>
+
+<PromptExchange
+  verdict="accept"
+  why="One file, a stated contract, a named test. The escape rule is in the prompt, so the AI need not guess it, as our small-model run had to."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `screening/lexer.py`, write `tokenize(text)` with the existing `Kind` and `Token`. Read a double-quoted string
+    whole, first, with backslash escapes for a quote and a backslash. A word is a `FIELD`. Operators `==` and `!=`.
+    Anything else raises `RuleSyntaxError` with a 1-based column. End with one `END`. Touch no other file.
+  </Prompt>
+  <AiReply>
+    One regex with named groups, tried at each position; escapes undone in the value; `column = pos + 1` on error.
+  </AiReply>
+</PromptExchange>
+
+A second small prompt adds `parse()` and `Compare`, targeting `tests/test_part1.py`.
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_loader tests.test_part1 -v   # Ran 9 tests ... OK
+python3 -m screening data/rules.txt data/transactions.csv   # t-1001,allow,6 and t-1002,review,5
+```
+
+**What the interviewer is watching**
+
+- Tests run in minute 2, `FAIL`s read first.
+- The default fixed by hand, quoting the brief.
+
+<Callout title="Trap: last match wins" tone="orange" icon="triangle-alert">
+  A loop that keeps going after a match lets the last rule decide. It is the only trap the given tests catch
+  (`test_first_match_wins`).
+</Callout>
+
+## Part 2: AND and OR, with AND binding tighter
+
+**Goal.** `a or b and c` means `a or (b and c)`, and a test proves it.
+
+**Time.** 13 minutes.
+
+**Do by hand**
+
+- The grammar:
+
+```text
+or_expr  = and_expr { "or" and_expr }
+and_expr = primary { "and" primary }
+```
+
+- The truth-table test: the given tests never mix `and` with `or`.
+
+**Delegate**
+
+- One method per grammar line, and the `And` and `Or` nodes.
+
+<PromptExchange
+  verdict="fix"
+  why="Precedence was right, but the keywords matched only in lower case, so AND became an unknown field: the guess our small-model run made. Add the case rule and a test."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `screening/parser.py`, implement the grammar above as recursive descent, one method per rule, with
+    `primary = comparison` for now. Add `AND` and `OR` tokens and short-circuiting `And` and `Or` nodes. My test
+    `test_every_combination_of_a_or_b_and_c` must pass.
+  </Prompt>
+  <AiReply>
+    `or_expr()` collects `and_expr()` results into `Or`; `and_expr()` does the same with `And`. The lexer maps
+    `"and"` and `"or"` to keywords. Your test passes.
+  </AiReply>
+</PromptExchange>
+
+The fix is `lexeme.lower()` before the keyword lookup, plus a test with `AND` and `Or`.
+
+The grammar is the argument: `or_expr` is built from `and_expr`s, so every `and` group is complete before `or` sees
+it. Every case, against the tree a left-to-right loop builds:
+
+| a | b | c | `a or (b and c)` | `(a or b) and c` |
+| --- | --- | --- | --- | --- |
+| F | F | F | F | F |
+| F | F | T | F | F |
+| F | T | F | F | F |
+| F | T | T | T | T |
+| **T** | **F** | **F** | **T** | **F** |
+| T | F | T | T | T |
+| **T** | **T** | **F** | **T** | **F** |
+| T | T | T | T | T |
+
+Only 2 of 8 rows differ, so one random case has a 1 in 4 chance of telling the trees apart. The grader tests all
+eight (`checks/test_part2.py`):
+
+```python
+    def test_every_combination_of_a_or_b_and_c(self):
+        for a in (False, True):
+            for b in (False, True):
+                for c in (False, True):
+                    with case(a=a, b=b, c=c):
+                        want = "block" if (a or (b and c)) else "allow"
+                        self.assertEqual(action([f"block: {A} or {B} and {C}"], **flags(a, b, c)), want)
+```
+
+<AnimatedDiagram
+  spec="animated/ai-coding/rule-engine-precedence-tree"
+  stepper
+  minWidth={720}
+  caption="The same six tokens build two different trees. Step 4 is the transaction that tells them apart."
+/>
+
+What to notice: steps 2 and 3 read the same tokens in the same order; only the tree differs. Step 4 is the first bold
+row of the table, a true and b and c false: the grammar's tree blocks the payment, the one-loop tree allows it. That
+one case is the grader's `test_and_binds_tighter_than_or`.
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_part1 tests.test_part2 -v
+```
+
+Then make `or_expr` fold both keywords in one loop for a moment: two of the eight cases must fail.
+
+**What the interviewer is watching**
+
+- Why `and` binds tighter, in one sentence.
+- The missing test, written with the code.
+
+<Callout title="Traps: left to right, and splitting on keywords" tone="orange" icon="triangle-alert">
+  Both reported for the Stripe round (several reports). One loop gets precedence wrong; splitting on `and`/`or`
+  before reading strings cuts "Salt and Pepper Diner" in half. Both pass every visible test.
+</Callout>
+
+## Part 3: Parentheses, nested to any depth
+
+**Goal.** Brackets group as written, at any depth, with clear errors when unbalanced.
+
+**Time.** 13 minutes.
+
+**Do by hand**
+
+- Say the change: `primary` gains one branch, `"(" or_expr ")"`.
+- List the breaking inputs: a bracket inside quotes, `()`, `((a)`.
+
+**Delegate**
+
+- The branch and the tests.
+
+<PromptExchange
+  verdict="accept"
+  why="A six-line branch you can read in 30 seconds, tests a pasted brief forgets, and it asked before adding scope."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `parser.py`, let `primary` accept `"(" or_expr ")"`; a missing `")"` names the column of its `"("`. Scan
+    brackets in the lexer. Tests: three levels deep, `"Kiosk (Pier 3)"` as a value, `()` is an error.
+  </Prompt>
+  <AiReply>
+    A new branch at the top of `primary()`, two lexer patterns, five tests. It notes Python's recursion limit of
+    about 1,000 frames and asks whether to cap nesting depth.
+  </AiReply>
+</PromptExchange>
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_part1 tests.test_part2 tests.test_part3 -v
+```
+
+**What the interviewer is watching**
+
+- Recursion falling out of the part 2 grammar, with no rewrite.
+- Error messages that point at the right column.
+
+## Part 4: Exact amounts, either-side fields, errors with line numbers
+
+**Goal.** Exact `amount` comparisons with six operators, fields on either side, and a broken file that prints its
+line and exits 2.
+
+**Time.** 12 minutes.
+
+**Do by hand**
+
+- Number literals become `Decimal` from their text, never through `float`.
+- Type checks live in the parser, at load time.
+
+**Delegate**
+
+- Number tokens, the checks, the CLI handler.
+
+<PromptExchange
+  verdict="accept"
+  why="Decimal from the token text, every check at load time with a column, and each branch explainable in one sentence."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `lexer.py`, add `NUMBER` (digits, optional `.digits`). In `parser.py`, either side of an operator may be a
+    field or a value; numbers become `Decimal(text)`. Reject two constants, mixed types and ordering on text at parse
+    time. In `engine.py`, add the line to any `RuleSyntaxError`. Run `tests/test_part4.py`.
+  </Prompt>
+  <AiReply>
+    A new `checked()` runs the checks and builds `Compare`; `_compile()` re-raises with `with_line()`. Tests pass.
+  </AiReply>
+</PromptExchange>
+
+<PromptExchange
+  verdict="fix"
+  why="except Exception turns a real bug, such as an IndexError in the parser, into a polite rule error. Catch RuleSyntaxError, DataError and OSError only."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `cli.py`, a broken rules or transactions file prints one line naming the file and line, and exits 2.
+  </Prompt>
+  <AiReply>
+    Wraps the body of `main()` in `try` / `except Exception`, prints the message, returns 2.
+  </AiReply>
+</PromptExchange>
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_part4 -v
+printf 'block: country == "ZZ"\n\nreview: amount >= "5000"\n' > bad.txt
+python3 -m screening bad.txt data/transactions.csv; echo "exit $?"
+# bad.txt: line 3, column 8: cannot compare amount (Decimal) with "5000" (str)
+# exit 2
+```
+
+Line 3 is right because the blank line counts. At minute 53, `checks/` should report 48 tests OK.
+
+**What the interviewer is watching**
+
+- "Money, so `Decimal`", said before the AI says it.
+- `5000 <= amount` on the same path as `amount >= 5000`.
+
+<Callout title="Traps: amounts as text, and parsing per transaction" tone="orange" icon="triangle-alert">
+  Comparing `str()` of both sides puts "950.00" after "5000", yet the given threshold test passes. Re-parsing per
+  transaction passes every correctness test; only `checks/test_scale.py` catches it.
+</Callout>
+
 ## Where the AI goes wrong
+
+**Less often than the reports suggest.** On 29 November 2026 we gave two current models the starter, without
+`checks/` or the README's answers, and one instruction: do the task, ask nothing. A small model (Claude Haiku)
+passed 61 of 63 tests; a large one (Claude Opus) passed 63 of 63. Both found both bugs. **Neither made any of the five
+trap mistakes below.**
+
+What our one-shot runs got wrong was what the brief did not say:
+
+| The brief did not say | What the small model guessed | The check that caught it |
+| --- | --- | --- |
+| Are `AND` and `Or` keywords? | Lower case only; `AND` became an unknown field | `test_keywords_are_case_insensitive` |
+| Can a value contain a quote? | No escapes; `"The \"Best\" Deli"` fails to load | `test_escaped_quote_inside_a_value` |
+
+Our cold solve without AI made the same two guesses. The cure is a question.
+
+What candidates report, and what to verify anyway (not what today's assistants reliably get wrong):
+
+| Trap | Source | Looks like | The check that catches it | Visible tests |
+| --- | --- | --- | --- | --- |
+| Left to right | Candidate reports, Stripe round | `(a or b) and c` | `test_every_combination_of_a_or_b_and_c` | Miss it |
+| Split on keywords | Candidate reports, Stripe round | "Salt and Pepper Diner" cut in half | `test_value_containing_the_word_and` | Miss it |
+| Amounts as text | Our design; "wrong input type" (Tambon et al., 2024) | `str()` on both sides | `test_amount_compares_as_a_number_not_as_text` | Miss it |
+| Last match wins | Our design; "misinterpretation" (Tambon et al., 2024) | The loop runs past a match | `test_first_match_wins_among_three` | Catch it |
+| Re-parse per transaction | Our design; excess I/O about 8x more common in AI PRs (CodeRabbit, 2025) | Parsing per transaction | `test_rules_are_tokenized_once_not_per_transaction` | Miss it |
+
+The conclusion: a current model can write this parser from one paste, so **the round is not won there**. It is won on
+the questions you ask, tests you can explain, a design you own, and the follow-ups.
+
+A candidate explains AI-written code. Pick the sentences that cost points.
+
+<SpotTheFlag
+  title="Spot the red flags in the walkthrough"
+  prompt="Walk me through how your parser handles and, or and amounts."
+  sentences={[
+    {
+      text: "The AI wrote the parser and all 15 given tests pass, so precedence is handled.",
+      flag: "No given test mixes and with or. Only the truth table proves precedence.",
+    },
+    {
+      text: "or_expr is built from and_exprs, so every and group is finished before or sees it.",
+      note: "Correct, and it points at the grammar.",
+    },
+    {
+      text: "Amounts are floats, which is fine because card amounts have two decimals.",
+      flag: "Floats lose exactness past about 15 significant digits. Money is a Decimal.",
+    },
+    {
+      text: "A rule that fails to parse is skipped with a warning, so one typo does not stop screening.",
+      flag: "A skipped block rule lets fraud through. The agreed answer was to refuse the file.",
+    },
+    {
+      text: "I wrote all eight cases of a or b and c; two tell the right tree from the wrong one.",
+      note: "Strong: it names the rows that prove precedence.",
+    },
+  ]}
+/>
 
 ## Reference solution
 
+Four files, copied in full from `solution/`. The loader and CLI changes are the one-line fix and the narrow `except`.
+
+<Tabs title="solution/">
+  <Tab label="screening/lexer.py">
+
+```python
+"""Turn a condition string into tokens.
+
+Quoted strings are read whole before anything else looks at the text, so a value such as
+"Salt and Pepper Diner" or "Kiosk (Pier 3)" can never be mistaken for keywords or brackets.
+"""
+from __future__ import annotations
+
+import enum
+import re
+from dataclasses import dataclass
+
+from .errors import RuleSyntaxError
+
+
+class Kind(enum.Enum):
+    FIELD = "field"
+    STRING = "string"
+    NUMBER = "number"
+    OP = "op"
+    AND = "and"
+    OR = "or"
+    LPAREN = "("
+    RPAREN = ")"
+    END = "end"
+
+
+@dataclass(frozen=True)
+class Token:
+    """One token. `column` is the 1-based position of its first character in the condition text."""
+
+    kind: Kind
+    text: str
+    column: int
+
+
+# Order matters: two-character operators before one-character ones. A number is scanned greedily as
+# "digit then word characters or dots" and validated afterwards, so "1.2.3" and "5000abc" are reported
+# as bad numbers instead of being split into confusing pieces.
+_SCANNER = re.compile(
+    r"""
+      (?P<space>\s+)
+    | (?P<string>"(?:[^"\\]|\\["\\])*")
+    | (?P<number>\d[\w.]*)
+    | (?P<word>[A-Za-z_]\w*)
+    | (?P<op>==|!=|<=|>=|<|>)
+    | (?P<lparen>\()
+    | (?P<rparen>\))
+    """,
+    re.VERBOSE,
+)
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+_KEYWORDS = {"and": Kind.AND, "or": Kind.OR}
+_SIMPLE = {"op": Kind.OP, "lparen": Kind.LPAREN, "rparen": Kind.RPAREN}
+
+
+def tokenize(text: str) -> list[Token]:
+    """Split a condition into tokens, ending with one END token. Raises RuleSyntaxError with a column."""
+    tokens: list[Token] = []
+    pos = 0
+    while pos < len(text):
+        m = _SCANNER.match(text, pos)
+        column = pos + 1
+        if m is None:
+            if text[pos] == '"':
+                raise RuleSyntaxError("unterminated string (or a backslash other than \\\" or \\\\)", column=column)
+            raise RuleSyntaxError(f"unexpected character {text[pos]!r}", column=column)
+        kind, lexeme = m.lastgroup, m.group()
+        pos = m.end()
+        if kind == "space":
+            continue
+        if kind == "string":
+            value = re.sub(r"\\(.)", r"\1", lexeme[1:-1])
+            tokens.append(Token(Kind.STRING, value, column))
+        elif kind == "number":
+            if not _NUMBER.fullmatch(lexeme):
+                raise RuleSyntaxError(f"malformed number {lexeme!r}", column=column)
+            tokens.append(Token(Kind.NUMBER, lexeme, column))
+        elif kind == "word":
+            tokens.append(Token(_KEYWORDS.get(lexeme.lower(), Kind.FIELD), lexeme, column))
+        else:
+            tokens.append(Token(_SIMPLE[kind], lexeme, column))
+    tokens.append(Token(Kind.END, "", len(text) + 1))
+    return tokens
+```
+
+  </Tab>
+  <Tab label="screening/parser.py">
+
+```python
+"""Turn a condition string into a Condition tree.
+
+Grammar (one function per line, lowest precedence first):
+
+    or_expr    = and_expr { "or" and_expr }
+    and_expr   = primary { "and" primary }
+    primary    = "(" or_expr ")" | comparison
+    comparison = operand OP operand
+    operand    = FIELD | STRING | NUMBER
+
+Because `or_expr` is built from `and_expr`s, AND binds tighter than OR without any precedence table.
+Every type check happens here, at load time, so a rule that can never be evaluated is rejected before it
+goes live instead of failing on the first transaction that reaches it.
+"""
+from __future__ import annotations
+
+from decimal import Decimal
+
+from . import lexer
+from .conditions import ORDERING, And, Compare, Condition, Field, Literal, Operand, Or
+from .errors import RuleSyntaxError
+from .lexer import Kind, Token
+from .models import FIELD_TYPES
+
+
+def parse(text: str) -> Condition:
+    """Parse one condition. Raises RuleSyntaxError with a column; the engine adds the line number."""
+    return _Parser(lexer.tokenize(text)).parse()
+
+
+class _Parser:
+    def __init__(self, tokens: list[Token]):
+        self.tokens = tokens
+        self.pos = 0
+
+    def parse(self) -> Condition:
+        node = self.or_expr()
+        if self.peek().kind is not Kind.END:
+            self.fail(f"unexpected {self.describe(self.peek())} after a complete condition")
+        return node
+
+    # Grammar rules
+
+    def or_expr(self) -> Condition:
+        parts = [self.and_expr()]
+        while self.peek().kind is Kind.OR:
+            self.advance()
+            parts.append(self.and_expr())
+        return parts[0] if len(parts) == 1 else Or(tuple(parts))
+
+    def and_expr(self) -> Condition:
+        parts = [self.primary()]
+        while self.peek().kind is Kind.AND:
+            self.advance()
+            parts.append(self.primary())
+        return parts[0] if len(parts) == 1 else And(tuple(parts))
+
+    def primary(self) -> Condition:
+        if self.peek().kind is Kind.LPAREN:
+            opening = self.advance()
+            node = self.or_expr()
+            if self.peek().kind is not Kind.RPAREN:
+                self.fail(f"expected ')' to close the '(' at column {opening.column}")
+            self.advance()
+            return node
+        return self.comparison()
+
+    def comparison(self) -> Compare:
+        left = self.operand()
+        if self.peek().kind is not Kind.OP:
+            self.fail(f"expected an operator such as == after {left}, found {self.describe(self.peek())}")
+        op_token = self.advance()
+        right = self.operand()
+        return self.checked(op_token, left, right)
+
+    def operand(self) -> Operand:
+        token = self.peek()
+        if token.kind is Kind.FIELD:
+            if token.text not in FIELD_TYPES:
+                self.fail(f"unknown field {token.text!r}; fields are {', '.join(FIELD_TYPES)}")
+            self.advance()
+            return Field(token.text)
+        if token.kind is Kind.STRING:
+            self.advance()
+            return Literal(token.text)
+        if token.kind is Kind.NUMBER:
+            self.advance()
+            return Literal(Decimal(token.text))
+        self.fail(f"expected a field or a value, found {self.describe(token)}")
+
+    # Checks and helpers
+
+    def checked(self, op_token: Token, left: Operand, right: Operand) -> Compare:
+        op = op_token.text
+        if not (isinstance(left, Field) or isinstance(right, Field)):
+            self.fail(f"'{left} {op} {right}' compares two constants", op_token)
+        left_type, right_type = self.type_of(left), self.type_of(right)
+        if left_type is not right_type:
+            self.fail(f"cannot compare {left} ({left_type.__name__}) with {right} ({right_type.__name__})", op_token)
+        if op in ORDERING and left_type is not Decimal:
+            self.fail(f"'{op}' needs numbers; {left} and {right} are text", op_token)
+        return Compare(op, left, right)
+
+    @staticmethod
+    def type_of(operand: Operand) -> type:
+        if isinstance(operand, Field):
+            return FIELD_TYPES[operand.name]
+        return type(operand.value)
+
+    @staticmethod
+    def describe(token: Token) -> str:
+        return "the end of the rule" if token.kind is Kind.END else repr(token.text)
+
+    def peek(self) -> Token:
+        return self.tokens[self.pos]
+
+    def advance(self) -> Token:
+        token = self.tokens[self.pos]
+        if token.kind is not Kind.END:
+            self.pos += 1
+        return token
+
+    def fail(self, message: str, token: Token | None = None):
+        raise RuleSyntaxError(message, column=(token or self.peek()).column)
+```
+
+  </Tab>
+  <Tab label="screening/conditions.py">
+
+```python
+"""The parsed form of a rule condition: a small tree of comparisons joined by AND and OR.
+
+The tree is built once per rule and then evaluated for every transaction, so evaluation does no string
+work at all: each comparison already holds its operator function and its two operands.
+"""
+from __future__ import annotations
+
+import operator
+from decimal import Decimal
+from typing import Callable, Union
+
+from .models import Transaction
+
+OPERATORS: dict[str, Callable[[object, object], bool]] = {
+    "==": operator.eq, "!=": operator.ne,
+    "<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge,
+}
+ORDERING = frozenset({"<", "<=", ">", ">="})
+
+
+class Condition:
+    """Something that is true or false for a transaction. The parser builds a tree of these."""
+
+    def matches(self, txn: Transaction) -> bool:
+        raise NotImplementedError
+
+
+class Field:
+    """A reference to a transaction field, read at evaluation time."""
+
+    __slots__ = ("name",)
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def resolve(self, txn: Transaction):
+        return getattr(txn, self.name)
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class Literal:
+    """A constant from the rule text: a str, or a Decimal for numbers (never a float: money is exact)."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: Union[str, Decimal]):
+        self.value = value
+
+    def resolve(self, txn: Transaction):
+        return self.value
+
+    def __str__(self) -> str:
+        return f'"{self.value}"' if isinstance(self.value, str) else str(self.value)
+
+
+Operand = Union[Field, Literal]
+
+
+class Compare(Condition):
+    __slots__ = ("op", "left", "right", "_fn")
+
+    def __init__(self, op: str, left: Operand, right: Operand):
+        self.op, self.left, self.right = op, left, right
+        self._fn = OPERATORS[op]
+
+    def matches(self, txn: Transaction) -> bool:
+        return self._fn(self.left.resolve(txn), self.right.resolve(txn))
+
+    def __str__(self) -> str:
+        return f"{self.left} {self.op} {self.right}"
+
+
+class And(Condition):
+    """True when every part is true. Stops at the first false part."""
+
+    __slots__ = ("parts",)
+
+    def __init__(self, parts: tuple[Condition, ...]):
+        self.parts = parts
+
+    def matches(self, txn: Transaction) -> bool:
+        for part in self.parts:
+            if not part.matches(txn):
+                return False
+        return True
+
+    def __str__(self) -> str:
+        return "(" + " and ".join(map(str, self.parts)) + ")"
+
+
+class Or(Condition):
+    """True when any part is true. Stops at the first true part."""
+
+    __slots__ = ("parts",)
+
+    def __init__(self, parts: tuple[Condition, ...]):
+        self.parts = parts
+
+    def matches(self, txn: Transaction) -> bool:
+        for part in self.parts:
+            if part.matches(txn):
+                return True
+        return False
+
+    def __str__(self) -> str:
+        return "(" + " or ".join(map(str, self.parts)) + ")"
+```
+
+  </Tab>
+  <Tab label="screening/engine.py">
+
+```python
+"""The screening loop: ordered rules, first match decides."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable
+
+from . import parser
+from .conditions import Condition
+from .errors import RuleSyntaxError
+from .loader import RuleSource, load_rules
+from .models import Action, Decision, Transaction
+
+
+@dataclass(frozen=True)
+class CompiledRule:
+    source: RuleSource
+    condition: Condition
+
+
+class RuleEngine:
+    """Screens transactions against an ordered rule list.
+
+    Rules are parsed once, here, so a bad rule fails at load time and screening a transaction never
+    touches the parser. Screening is then a walk over prebuilt trees: cost grows with the number of
+    comparisons evaluated, not with the length of the rule text.
+    """
+
+    def __init__(self, sources: Iterable[RuleSource]):
+        self._rules = [self._compile(src) for src in sources]
+
+    @staticmethod
+    def _compile(src: RuleSource) -> CompiledRule:
+        """Parse one rule. The parser only sees the condition, so the line number is added here."""
+        try:
+            return CompiledRule(src, parser.parse(src.condition))
+        except RuleSyntaxError as exc:
+            raise exc.with_line(src.line) from None
+
+    @classmethod
+    def from_file(cls, path: str | Path) -> "RuleEngine":
+        return cls(load_rules(path))
+
+    def __len__(self) -> int:
+        return len(self._rules)
+
+    def screen(self, txn: Transaction) -> Decision:
+        for rule in self._rules:
+            if rule.condition.matches(txn):
+                return Decision(txn.txn_id, rule.source.action, rule.source.line, rule.source.text)
+        # The brief: no matching rule means allow. Rules exist to stop traffic, not to approve it.
+        return Decision(txn.txn_id, Action.ALLOW)
+
+    def screen_all(self, txns: Iterable[Transaction]) -> list[Decision]:
+        return [self.screen(t) for t in txns]
+```
+
+  </Tab>
+</Tabs>
+
+**Why this shape**
+
+- **One job per layer**: characters, grammar and types, evaluation, rule order.
+- **Strings first**, so quotes hide keywords and brackets.
+- **Precedence in the grammar**, not in a table.
+- **Compile once.** `screen()` only walks prebuilt trees.
+- **Errors split**: the parser knows the column, the engine the line.
+
+**What you would say about production**
+
+- Rules move money: two-person review, history, rollback, a shadow mode first.
+- Validate on save with this parser; log rule line and rule-set version on each block, never the card number.
+- Count hits per rule; reload by swapping in a new engine.
+
 ## The 60-minute plan
+
+| Minutes | Work | Done when |
+| --- | --- | --- |
+| 0 to 3 | Run tests, read, ask | Both bugs named |
+| 3 to 15 | Part 1 | 9 tests pass |
+| 15 to 28 | Part 2 | Truth table passes, and fails on one loop |
+| 28 to 41 | Part 3 | Nesting and quoted brackets tested |
+| 41 to 53 | Part 4 | The bad file prints line 3, exits 2 |
+| 53 to 60 | Run `checks/`, fix, explain | 48 pass, or you can say what is left |
+
+<AnimatedDiagram
+  spec="animated/ai-coding/rule-engine-sixty-minute-plan"
+  stepper
+  minWidth={720}
+  caption="The scenario's budget, drawn to scale: 3 minutes reading, 50 on the parts, 7 on checks and the talk-through."
+/>
+
+What to notice: part 2 is highlighted because the round turns on it. A grammar there makes part 3 a six-line change;
+a string split costs part 3 a rewrite. The 3-minute read is the smallest block, and it finds both bugs.
+
+When late, cut part 4's field-versus-field case first and say how you would add it; then part 3 error-message polish.
+Never cut the truth table, the `checks/` run or the explanation.
 
 ## How you are graded
 
+| Area | Weak | Pass | Strong |
+| --- | --- | --- | --- |
+| Scoping and planning | Pastes the README; asks nothing | Asks two questions; states the parts | Asks about case, escapes and bad rules; writes the grammar first |
+| Owning the code | Cannot say why `and` binds tighter; keeps the REVIEW default | Explains each layer; fixes both bugs | Defends compile-once, `Decimal` and load-time checks; adds `not` to the grammar live |
+| Verifying the AI's output | Trusts 15 thin tests | Tests after every prompt | Truth table proven against a one-loop parser; catches the keyword case and the broad `except` |
+| Communication | Silent; "the AI did this" | Narrates each prompt and result | Explains precedence with the tree; names what is unfinished |
+
 ## Follow-ups interviewers ask
+
+### A million transactions against ten thousand rules?
+
+- The cost is now up to 10,000 tree walks per transaction.
+- Index rules by a required equality, merged by line to keep first-match order.
+- Shard transactions across processes; the rule set is read-only.
+
+### Add `in ["NZ", "AU"]` or `not`
+
+- Parser: `in` is a `comparison` branch; `not` a level between `and_expr` and `primary`.
+- Conditions: one new node. Engine and loader do not change.
+- Type check: `in` needs a list of the field's type.
+
+### Who may edit rules, and how do you validate them?
+
+- Two-person review, history, rollback.
+- Validate on save with the engine's own parser.
+- Replay yesterday's traffic against both rule sets and show the diff.
+
+### Explain precedence to the risk team
+
+- "And comes before or, as times comes before plus."
+- `str()` of the tree prints the brackets the engine used.
+- Recommend brackets when a rule mixes the two.
+
+### How do you know your tests are good enough?
+
+- The 8-row truth table; boundaries one cent either side.
+- Values containing "and", "(", ":" or an escaped quote.
+- For each trap on this page, name the test that fails.
+
+### What breaks with deep nesting?
+
+- A few hundred levels raise `RecursionError`, not a `RuleSyntaxError`: the CLI crashes (50 levels load; 900 do not).
+- Cap depth in the parser, for example at 50, and report it with the line.
+- Test the cap at 50 and at 51.
 
 ## Variations
 
+| Variation | Reported at | Reliability | What changes |
+| --- | --- | --- | --- |
+| Access-control rules with numeric comparisons, such as amount above 10000 | Stripe, staff phone screen | One report | Part 4 comes first |
+| A string-rule validator where you write the tests | Stripe, senior | One report | The tests are the deliverable |
+| Fraud rules | Stripe | Candidate reports, count not given | Different fields |
+| Expense rules: no restaurant bill over 75 dollars, no airfare, no trip over 2,000 dollars | Rippling | 3 reports | Totals across expenses; shared sub-rules |
+| A decision DAG for order support: refund, close or escalate | DoorDash, Nov 2026 | One report | No starter code; an order-status API first, then a graph, not a list |
+
+**By level** (our expectation): junior, parts 1 to 3 explained well; senior, all four with your own precedence test;
+staff, parts 1 to 3 fast, then scale and rule governance.
+
+**Without AI.** The same brief works as a classic round; expect parts 1 to 3 by hand. If you cannot write `or_expr`
+from memory, you cannot defend the AI's version.
+
 ## Sources
+
+- [PracHub, Stripe AI coding guide](https://prachub.com/resources/stripe-ai-coding-interview-how-the-round-works-and-how-to-prepare):
+  13 reports, phases, traps, the pasted-README judgement. Candidate reports, April to October 2026.
+- [PracHub AI-assisted listing](https://prachub.com/ai-assisted): the senior validator, staff access-control and
+  HackerRank reports. Candidate reports; our notes do not record the individual pages. Collected November 2026.
+- [PracHub, Rippling guide](https://prachub.com/resources/rippling-ai-coding-interview-how-the-round-works-and-how-to-prepare):
+  the expense rule engine. 3 candidate reports, 2026.
+- [PracHub, DoorDash report](https://prachub.com/interview-experiences/doordash-software-engineer-interview-experience-four-rounds-debugging-food-review-design-ai-coding-with-a-dag-bq):
+  the decision DAG. One report, November 2026.
+- [Tambon et al., arXiv 2403.08937](https://arxiv.org/abs/2403.08937): bug categories behind traps t3 and t4. Study of
+  333 bugs from three code models (abstract read), March 2024.
+- [CodeRabbit, State of AI vs Human Code](https://www.coderabbit.ai/blog/state-of-ai-vs-human-code-generation-report):
+  excess I/O about 8x, behind trap t5. Vendor study of 470 PRs, 17 December 2025.
+- Our one-shot runs: two models and a cold solve, graded on all 63 tests. Our data, 29 November 2026.

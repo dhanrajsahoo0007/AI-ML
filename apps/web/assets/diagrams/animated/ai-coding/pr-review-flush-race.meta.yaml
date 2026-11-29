@@ -1,0 +1,10 @@
+title: "Two overlapping flushes in the PR"
+alt: "A sequence with four lanes: thread A, the buffer, thread B and the event store, with a batch size of 10. Thread A appends ten events, copies the front ten and writes them with no lock held. During that write thread B appends ten more, copies the front ten, which are the same events e0 to e9, and writes them again. Each thread then deletes the first ten from the buffer, so e0 to e9 are stored twice and e100 to e109 are deleted without ever being written. The last step shows the fix: thread A takes and removes the batch under the lock, thread B appends and returns because a writer is busy, and thread A writes both batches in order, so each event leaves the buffer once."
+caption: "Blocker F5: copy, write, delete. Two threads write one batch twice and lose the next one."
+tags:
+  - ai-assisted-coding
+  - code-review
+  - concurrency
+access: free # free | premium (premium is never written to public/)
+source: original
+created: 2026-11-29
