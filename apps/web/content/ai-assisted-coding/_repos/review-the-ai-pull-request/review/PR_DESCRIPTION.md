@@ -12,7 +12,7 @@ Relay falls over at peak because the sync processor makes one store call per eve
 - Store calls drop by 25x.
 - All delivery guarantees are preserved: no accepted event is lost, per-key order is kept, and shutdown is
   graceful.
-- **All tests pass** (35 tests, 0 failures).
+- **All tests pass** (40 tests, 0 failures).
 
 ## What changed
 

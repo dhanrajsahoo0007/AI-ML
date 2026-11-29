@@ -1,6 +1,6 @@
 diff -ruN a/relay/batch_processor.py b/relay/batch_processor.py
 --- a/relay/batch_processor.py	1970-01-01 05:30:00
-+++ b/relay/batch_processor.py	2026-11-29 11:06:30
++++ b/relay/batch_processor.py	2026-11-29 11:13:38
 @@ -0,0 +1,166 @@
 +"""Batching processor: buffers accepted events and writes them to the store in batches.
 +
@@ -170,7 +170,7 @@ diff -ruN a/relay/batch_processor.py b/relay/batch_processor.py
 +        log.info("batch processor closed")
 diff -ruN a/relay/bench.py b/relay/bench.py
 --- a/relay/bench.py	1970-01-01 05:30:00
-+++ b/relay/bench.py	2026-11-29 11:06:30
++++ b/relay/bench.py	2026-11-29 11:13:38
 @@ -0,0 +1,53 @@
 +"""Throughput benchmark on the fake store's cost model. No real time passes.
 +
@@ -226,8 +226,8 @@ diff -ruN a/relay/bench.py b/relay/bench.py
 +if __name__ == "__main__":
 +    main()
 diff -ruN a/relay/config.py b/relay/config.py
---- a/relay/config.py	2026-11-29 11:06:30
-+++ b/relay/config.py	2026-11-29 11:06:30
+--- a/relay/config.py	2026-11-29 11:13:38
++++ b/relay/config.py	2026-11-29 11:13:38
 @@ -9,6 +9,14 @@
      max_attempts: int = 3        # store write attempts, including the first
      retry_base_s: float = 0.05   # first backoff delay; doubles each retry
@@ -244,8 +244,8 @@ diff -ruN a/relay/config.py b/relay/config.py
      def from_dict(cls, data: dict) -> "Config":
          known = {f.name for f in fields(cls)}
 diff -ruN a/relay/deadletter.py b/relay/deadletter.py
---- a/relay/deadletter.py	2026-11-29 11:06:30
-+++ b/relay/deadletter.py	2026-11-29 11:06:30
+--- a/relay/deadletter.py	2026-11-29 11:13:38
++++ b/relay/deadletter.py	2026-11-29 11:13:38
 @@ -13,15 +13,17 @@
  
  
@@ -270,8 +270,8 @@ diff -ruN a/relay/deadletter.py b/relay/deadletter.py
      def ids(self, reason: str | None = None) -> list[str]:
          return [d.event.id for d in self.entries if reason is None or d.reason == reason]
 diff -ruN a/relay/factory.py b/relay/factory.py
---- a/relay/factory.py	2026-11-29 11:06:30
-+++ b/relay/factory.py	2026-11-29 11:06:30
+--- a/relay/factory.py	2026-11-29 11:13:38
++++ b/relay/factory.py	2026-11-29 11:13:38
 @@ -1,8 +1,34 @@
 -"""Builds the processor the service runs."""
 +"""Builds the processor the service runs.
@@ -309,8 +309,8 @@ diff -ruN a/relay/factory.py b/relay/factory.py
 +
      return SyncProcessor(config, store, clock, dlq, metrics)
 diff -ruN a/relay/service.py b/relay/service.py
---- a/relay/service.py	2026-11-29 11:06:30
-+++ b/relay/service.py	2026-11-29 11:06:30
+--- a/relay/service.py	2026-11-29 11:13:38
++++ b/relay/service.py	2026-11-29 11:13:38
 @@ -46,8 +46,14 @@
          self.processor.close()
  
@@ -328,7 +328,7 @@ diff -ruN a/relay/service.py b/relay/service.py
          }
 diff -ruN a/tests/test_batch_processor.py b/tests/test_batch_processor.py
 --- a/tests/test_batch_processor.py	1970-01-01 05:30:00
-+++ b/tests/test_batch_processor.py	2026-11-29 11:06:30
++++ b/tests/test_batch_processor.py	2026-11-29 11:13:38
 @@ -0,0 +1,89 @@
 +"""Tests for BatchProcessor."""
 +import unittest
@@ -421,7 +421,7 @@ diff -ruN a/tests/test_batch_processor.py b/tests/test_batch_processor.py
 +        self.assertGreater(run(Config(mode="batch"), 2_000), run(Config(mode="sync"), 2_000))
 diff -ruN a/tests/test_factory.py b/tests/test_factory.py
 --- a/tests/test_factory.py	1970-01-01 05:30:00
-+++ b/tests/test_factory.py	2026-11-29 11:06:30
++++ b/tests/test_factory.py	2026-11-29 11:13:38
 @@ -0,0 +1,24 @@
 +"""Tests for processor selection."""
 +import unittest

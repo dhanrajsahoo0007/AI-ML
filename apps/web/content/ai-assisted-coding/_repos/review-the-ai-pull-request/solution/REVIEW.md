@@ -13,7 +13,7 @@ new tests mock the store or the unit under test.
   The claim is accurate and the conclusion is wrong. At `batch_size=50` the same bench prints 11,111.
 - **"No accepted event is lost."** Disproved four ways; tests below.
 - **"Per-key order is kept."** Disproved on the retry path.
-- **"All tests pass."** True (35 of 35). I patched `_write` to send every batch twice and `close` to skip the
+- **"All tests pass."** True (40 of 40). I patched `_write` to send every batch twice and `close` to skip the
   drain: the suite still passed, so it does not guard the guarantees.
 - **"No new dependencies."** `batch_processor.py` imports `jsonsize_accel`, which is not in the standard
   library or in our dependencies.
@@ -134,7 +134,7 @@ new tests mock the store or the unit under test.
   store and loop over its calls (an empty loop passes), or assert `retries >= 0` or nothing at all. So "all
   tests pass" did not catch comments 1 to 9.
 - **Evidence:** `checks.test_should_fix.TestRepoTestsCatchBugs`: with `_write` sending every batch twice, or
-  `close` skipping the drain, all 35 still pass.
+  `close` skipping the drain, all 40 still pass.
 - **Suggested fix:** test against `MemoryStore` and `FakeClock` and assert on `store.ids()` and the dead-letter
   sink. One test per README guarantee.
 

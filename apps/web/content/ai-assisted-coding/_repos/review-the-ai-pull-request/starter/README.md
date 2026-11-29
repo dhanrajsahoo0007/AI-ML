@@ -69,6 +69,7 @@ From the team's service doc, written before this pull request. Treat these as th
 | `relay/store.py` | The store contract and `MemoryStore`, the fake used by every test |
 | `relay/retry.py` | `backoff_delays` and `call_with_retry` |
 | `relay/deadletter.py` | The dead-letter sink |
+| `relay/replay.py` | Replays dead letters after an incident (operators run it by hand) |
 | `relay/metrics.py` | Counters |
 | `relay/config.py` | `Config` |
 | `relay/sync_processor.py` | The old one-at-a-time processor: reference and fallback |
