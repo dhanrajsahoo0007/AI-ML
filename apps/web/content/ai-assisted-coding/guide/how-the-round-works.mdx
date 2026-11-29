@@ -2,17 +2,304 @@
 title: "How the Round Works"
 description: "What an AI-assisted coding round is: the codebase you get, the tools you may use, how the time splits, and what changes from a classic round."
 icon: compass
-status: outline
+updated: 2026-11-29
 ---
 
-> **Outline.** This topic is planned and will be written up in a future iteration.
+<KeyIdea>
+  An AI-assisted coding round gives you about 60 minutes, a real multi-file codebase and an AI assistant, and grades
+  how you plan, check and explain the work, not how fast the AI types.
+</KeyIdea>
 
 ## What the round is
 
-## What you get
+- **About 60 minutes.** DoorDash says 60 (official, March 2026); candidates report 60 at Meta and Rippling, up to 90
+  at Shopify and Instacart (candidate reports, 2026).
+- **One task that grows.** One problem in three to five parts. Each part adds a rule, a bug or a bigger input, and
+  earlier tests must keep passing.
+- **Realistic code**, in one of three shapes:
+  - extend a multi-file codebase with tests (reported at Meta, Google, Atlassian, DoorDash);
+  - build from an empty repo (reported at Shopify, Canva, Cognition);
+  - fix failing tests first, then build on them (reported for Meta's first phase and Google's pilot).
+- **It replaces one classic round, not all of them.** Canva replaced its CS Fundamentals screen (official, June 2025);
+  Meta, one of two onsite coding rounds (candidate reports). DoorDash says it replaces its algorithmic rounds
+  (official).
+- **AI is allowed, and usually expected.** Canva and Datadog say so in writing (official). Meta's prep material
+  reportedly calls AI optional; two prep sites argue that is misleading in practice.
 
-## How the time splits
+## How it differs from a classic coding round
 
-## What changes from a classic round
+<Compare
+  columns={["", "Classic coding round", "AI-assisted round"]}
+  rows={[
+    ["Task shape", "One or two self-contained puzzles", "One problem in 3 to 5 parts that build on each other"],
+    ["What you start from", "An empty editor and a function signature", "A multi-file repo with tests, or an empty repo to structure"],
+    ["What is graded", "The algorithm, its complexity, clean code", "Planning, owning the code, checking the AI, explaining choices"],
+    ["What failure looks like", "No working solution, or the wrong complexity", "Code you cannot explain, tests never run, later parts never reached"],
+  ]}
+  caption="The algorithm still matters, but most of the score moves to how you direct and check the work."
+/>
+
+## Two ways companies run it
+
+- **Platform assistant.** The round runs on an interview platform (CoderPad, HackerRank or CodeSignal) with a built-in
+  AI chat. The company picks the models and the mode. In some setups the chat can read files but cannot edit them, so
+  you paste its code in yourself; Hello Interview reports this for Meta and LinkedIn.
+- **Your own IDE and AI.** Your laptop, your editor and the AI tool you use every day, over a screen share. The AI can
+  edit files directly.
+
+<AnimatedDiagram
+  spec="animated/ai-coding/tooling-models"
+  stepper
+  minWidth={720}
+  caption="Platform assistant on the left, your own tools on the right. Step through to see each one."
+/>
+
+What to notice: on the left, every prompt goes through a chat the interviewer sees live, and in a no-edit setup code
+reaches the files only through your hands. On the right, the AI edits files itself: faster, but a large unreviewed
+change is easier to miss. Either way the interviewer watches the loop, so how you prompt is evidence.
+
+| Tooling model       | Reported at                                                                                                                                                                  |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Platform assistant  | Meta on CoderPad (confirmed by CoderPad, Oct 2025); LinkedIn on CoderPad, Rippling and Atlassian on HackerRank, Instacart on CodeSignal (candidate reports, 2026); Google, Gemini only (official via the press, May 2026) |
+| Your own IDE and AI | Canva (official, Jun 2025); DoorDash with Cursor, Claude Code or Codex (official, Mar 2026); Shopify and Ramp (candidate reports, 2026)                                           |
+
+The interviewer sets what the platform AI may do (official docs, as of Nov 2026):
+
+- **CoderPad:** on by default, can be turned off per pad; a read-only Ask mode and an Edit mode; every prompt saved.
+- **HackerRank:** a Guarded mode with no full solutions and an open Unguarded mode; the chat is watched live.
+- **CodeSignal:** Full Co-Pilot or lighter Guided Support, with a transcript and replay.
+
+## What 60 minutes looks like
+
+No company publishes a minute-by-minute plan. The split below is **our recommendation, not a company rule**, built
+from what goes wrong: DoorDash's pilot candidates spent 15 to 20 minutes only exploring (official post, read through a
+summary), and candidates often report running out of time on later parts.
+
+<AnimatedDiagram
+  spec="animated/ai-coding/sixty-minute-plan"
+  stepper
+  minWidth={720}
+  caption="Our recommended split of a 60-minute round, drawn to scale. Step through the five phases."
+/>
+
+What to notice: the build block is the widest, 25 of 60 minutes, and it works only because the first 12 went on
+reading and planning. The extend block gets a fixed 15 minutes on purpose: if you are still on part one at minute 37,
+cut scope and move on, because the later parts are where many candidates lose the round.
+
+<StepCards>
+  <StepCard n={1} title="Orient and read (0 to 7 min)">
+    Read the README, the tests and the entry point. Run the tests once to see what fails.
+  </StepCard>
+  <StepCard n={2} title="Clarify and plan (7 to 12 min)">
+    Ask two or three questions. Say your approach and the order of the parts. Decide how you will use the AI.
+  </StepCard>
+  <StepCard n={3} title="Build or fix in small steps (12 to 37 min)">
+    One change per prompt, named by file and function. Read every diff and run the tests after each change.
+  </StepCard>
+  <StepCard n={4} title="Extend (37 to 52 min)">
+    A new rule, a bigger input or a failure case. Keep earlier tests green and add a test for the new part.
+  </StepCard>
+  <StepCard n={5} title="Wrap up (52 to 60 min)">
+    Run the full suite. Say what works, what is left and what could break in production.
+  </StepCard>
+</StepCards>
+
+When late, cut polish first, then extra edge-case tests. Never cut running the existing tests.
+
+## What is graded
+
+Published rubrics and candidate reports converge on four areas:
+
+1. **Scoping and planning:** you break the problem down and say the plan before you prompt.
+2. **Owning the code:** you understand and can explain every line, whoever typed it.
+3. **Verifying the AI's output:** you review, test and debug what comes back.
+4. **Communication:** you explain what you do, including why you prompted what you did.
+
+| Company  | Published graded areas                                                                                | Reliability                                      |
+| -------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| DoorDash | Five signals: orientation, AI use and verification, debugging, scope management, explaining tradeoffs | Official post, read through a summary (Mar 2026) |
+| Canva    | Engineering problem-solving; technical depth and ownership; AI collaboration effectiveness            | Official engineering blog (Oct 2025)             |
+
+DoorDash adds that finishing matters less than "a tight loop and good judgment" (same summary). Datadog says you must
+explain how and why you used AI (official, May 2026).
+
+**Meta's rubric wording is not confirmed by any Meta page.** One newsletter calls its three-part list official without
+a source; Hello Interview reports Meta's four classic-round areas. Treat both as candidate reports.
+
+Weak, pass and strong in each area: [How You Are Graded](/ai-assisted-coding/guide/how-you-are-graded).
+
+## Who runs it, and who does not
+
+"Official" means the company's own page or a spokesperson. Every row says when it was last known to be true.
+
+| Company   | Status                                       | Tooling and rules                                                                         | Since           | Source                       | As of    |
+| --------- | -------------------------------------------- | ----------------------------------------------------------------------------------------- | --------------- | ---------------------------- | -------- |
+| Canva     | Official                                     | Your own tools; told in advance that AI use is expected                                   | Jun 2025        | Canva engineering blog       | Oct 2025 |
+| DoorDash  | Official (read through a summary)            | Your own machine and IDE; Cursor, Claude Code or Codex                                    | About Mar 2026  | DoorDash careers blog        | Mar 2026 |
+| Datadog   | Official                                     | AI rounds for some roles, announced ahead; banned in other live rounds. Ask your recruiter | Not stated | Datadog AI guidelines | May 2026 |
+| Google    | Official (spokesperson; read second-hand)    | Pilot with Gemini only; junior and mid-level, select US teams                             | Second half of 2026 | Entrepreneur              | May 2026 |
+| Meta      | Round confirmed by press; format reported    | CoderPad; the chat reportedly cannot edit files                                           | Oct 2025        | 404 Media, Hello Interview   | Apr 2026 |
+| LinkedIn  | Candidate reports                            | CoderPad; the chat cannot edit code; AI rules vary by interviewer                         | 2026            | Hello Interview              | Nov 2026 |
+| Shopify   | Candidate reports                            | Your own IDE and AI, from an empty repo                                                   | 2026            | Hello Interview              | Nov 2026 |
+| Rippling  | Candidate reports (22 of 42)    | Mostly HackerRank's assistant; AI optional in some reports, required in others            | 2026            | PracHub                      | Nov 2026 |
+| Instacart | Candidate reports (several)                  | 90 minutes on CodeSignal with Claude Code                                                 | 2026            | PracHub                      | Sep 2026 |
+| Stripe    | Conflicting, unverified                      | Reports of a platform assistant; an undated document bans AI unless agreed in writing     | Unknown         | Candidate reports            | Nov 2026 |
+| OpenAI    | Official                                     | Rules vary by interview. Ask your recruiter                                               | Not stated      | OpenAI interview guide       | Nov 2026 |
+| Amazon    | Ban reported by the press                    | No generative AI without explicit permission. No AI unless told otherwise | Mar 2025 | ITPro, citing Business Insider | Mar 2025 |
+| Anthropic | Official                                     | No AI in live interviews unless told otherwise; take-homes AI-free by default             | Jul 2025        | Anthropic candidate guidance | Jul 2025 |
+| Cursor    | Reported by the press (CEO quote)            | First screens: no AI except autocomplete; then a two-day onsite build                     | Jun 2025        | AOL, citing Business Insider | Jun 2025 |
+| Robinhood | Official (seen through a search summary)     | No AI in interviews unless told otherwise                                                 | Jun 2026        | Robinhood careers blog       | Jun 2026 |
+
+- Candidates also report Amazon online assessments with a built-in assistant in 2026, so check the rules per stage.
+- Where rules vary per round, as at Datadog and OpenAI, ask your recruiter about each round. Meta candidates report
+  that recruiters can give you a practice pad.
+
+More companies, including single reports: [Company Formats](/ai-assisted-coding/guide/company-formats).
+
+## How rounds go wrong
+
+| Failure                         | Who reports it                                        | The fix                                                                  |
+| ------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------ |
+| "AI Showcase"                   | Canva (official, Oct 2025)                            | Use the AI where it saves time on the task, not to show off the tool     |
+| "Feature Marathon"              | Canva (official, Oct 2025)                            | Finish and test one part before you start the next                       |
+| "Hands-Off"                     | Canva (official, Oct 2025)                            | Stay in charge: you read, decide and explain; the AI never drives        |
+| Pasting the whole problem in    | Meta and Rippling guides (candidate reports)          | Split the task, then prompt for one piece with the file and contract     |
+| Large unreviewed pastes         | Meta guides: a red flag (candidate reports)            | Ask for small diffs and read each one before it goes in                  |
+| Skipping the read               | Candidate reports across companies                    | Spend the first minutes on the README, the tests and the entry point     |
+| Not running the tests           | An Amazon candidate had no time to (one report)       | Run the tests after every change, not once at the end                    |
+| Running out of time             | Instacart and Amazon candidates (single reports)      | Time-box each part; cut polish before you cut a part                     |
+| Using the AI too late           | Rippling (candidate reports, Nov 2026)                | Decide at the start how you will use it; do not switch in a panic        |
+
+The Canva names are Canva's; the fixes are our reading of them. Single reports add two more: two agents editing the
+same files broke an Instacart candidate's build, and a DoorDash candidate who walked through all of about 10 AI
+suggestions felt it cost points.
+
+## The loop that works
+
+Read, plan, small prompt, review, run, say what you did. Hello Interview's version: prompt, review, run, confirm, move
+on.
+
+<AnimatedDiagram
+  spec="animated/ai-coding/prompt-review-loop"
+  stepper
+  minWidth={640}
+  caption="One lap per change. A failing test sends you back to the prompt, not on to the next part."
+/>
+
+What to notice: two of the six stations come before any prompt and three come after it, so the AI is one station in
+six. The highlighted station, reviewing the diff, is where the interviewer sees you own the code. The red arrow is the
+normal path when a test fails: back to a smaller, sharper prompt.
+
+The commonest way to break the loop is to paste the whole README in.
+
+<PromptExchange
+  verdict="reject"
+  why="It answered every part at once, rewrote files nobody asked about and claimed passing tests it never ran. You cannot review or explain a change this size."
+  tool="Chat assistant"
+>
+  <Prompt>
+    Here is the README for the task. Implement all four parts and make the tests pass. (The full README follows,
+    about 60 lines.)
+  </Prompt>
+  <AiReply>
+    Done. I restructured the project, rewrote `store.py`, `orders.py` and `api.py`, added a `utils/` package and
+    implemented all four parts. All tests should pass now.
+  </AiReply>
+</PromptExchange>
+
+Instead, read first, then send one prompt that names the file, the function, the contract and the test:
+
+```text
+In orders.py, add reserve(item_id, qty) to OrderBook. Raise OutOfStock when
+qty is more than the stock left, and change nothing in that case. Do not
+touch store.py. Show me the diff only; I will run tests/test_part1.py myself.
+```
+
+The full method, with more prompts and a review order: [Working With the AI](/ai-assisted-coding/guide/working-with-the-ai).
+
+## How to use this section
+
+Each [scenario](/ai-assisted-coding/scenarios) is a practice round modelled on reported rounds, with:
+
+- **a page:** the brief, a code map, each part with strong prompts, the traps, a reference solution and a rubric;
+- **a starter repo:** a small Python project with the tests an interviewer would hand you;
+- **a grader suite:** a `checks/` folder you run only at the end. It catches wrong answers the visible tests miss.
+
+Practise in this order:
+
+1. Read this page, [How You Are Graded](/ai-assisted-coding/guide/how-you-are-graded) and
+   [Working With the AI](/ai-assisted-coding/guide/working-with-the-ai).
+2. Do [Payment Rule Engine](/ai-assisted-coding/scenarios/payment-rule-engine), a build round in parts, on a
+   60-minute timer.
+3. Do [Review the AI Pull Request](/ai-assisted-coding/scenarios/review-the-ai-pull-request), where the AI wrote the
+   code and you find what is wrong.
+4. Score yourself with each page's rubric, then pick the next scenario from your weakest area.
+
+## Check yourself
+
+<Quiz>
+  <QuizItem question="Does an AI-assisted round usually replace all of a company's coding rounds?">
+    No, usually one. Meta reportedly swaps one of two onsite coding rounds and Canva swapped one screen. DoorDash is
+    the exception: it says the session replaces its algorithmic coding rounds.
+  </QuizItem>
+  <QuizItem question="Your pad's AI chat cannot edit files. What changes?" hint="Who moves the code into the files?">
+    You paste every change in yourself, so ask for small pieces you can read first. Practise once in a read-only chat.
+  </QuizItem>
+  <QuizItem question="A guide says Meta's rubric is officially three areas. How sure can you be?">
+    Not sure. No Meta page confirms it, the guide cites no source, and Hello Interview reports a different list.
+  </QuizItem>
+  <QuizItem question="It is minute 37 and you are still on part one. What do you do?">
+    Cut polish and extra edge-case tests, keep the existing tests running, say what you are leaving, and move to the
+    next part.
+  </QuizItem>
+</Quiz>
 
 ## Sources
+
+- [404 Media on Meta](https://www.404media.co/meta-is-going-to-let-job-candidates-use-ai-during-coding-tests/): the
+  round exists and why. Press, from internal posts, 29 Jul 2025.
+- [CoderPad on Meta](https://coderpad.io/blog/hiring-developers/ai-in-the-interview-is-not-cheating-it-is-the-job-according-to-meta/):
+  Meta runs it on CoderPad. Official (CoderPad), 30 Oct 2025.
+- [Hello Interview, Meta](https://www.hellointerview.com/blog/meta-ai-enabled-coding): phases, no-edit chat, rhythm,
+  reported areas. Several reports, undated (2025 to 2026).
+- [interviewing.io, Meta](https://interviewing.io/blog/how-to-use-ai-in-meta-s-ai-assisted-coding-interview-with-real-prompts-and-examples):
+  the "optional" claim, do not paste the whole problem. Prep site, 2025 to 2026.
+- [dglearning, Meta](https://dglearning.substack.com/p/inside-metas-new-ai-enabled-coding): a rubric called official
+  with no source. One report, 17 Apr 2026.
+- [Canva, policy](https://canva.dev/blog/engineering/yes-you-can-use-ai-in-our-interviews): own tools, AI expected,
+  the round replaced. Official, 11 Jun 2025.
+- [Canva, interviewer guide](https://www.canva.dev/blog/engineering/ai-interview-success/): three graded areas, three
+  failure modes. Official, 20 Oct 2025.
+- [daily.dev on DoorDash](https://daily.dev/posts/why-doordash-is-rebuilding-its-engineering-interviews-around-ai-7molfavfy):
+  60 minutes, own IDE, criteria. Read second-hand (official post blocked), about 19 Mar 2026.
+- [Aceround on DoorDash](https://www.aceround.app/blog/doordash-ai-assisted-engineering-interview/): five signals, pilot
+  history. Read second-hand, 2026.
+- [Entrepreneur on Google](https://www.entrepreneur.com/business-news/google-is-testing-a-new-rule-transform-job-interviews):
+  Gemini pilot and scope. Read second-hand (Business Insider original unopened), 8 May 2026.
+- [Hello Interview, Shopify](https://www.hellointerview.com/blog/shopify-ai-enabled-coding) and
+  [LinkedIn](https://www.hellointerview.com/blog/linkedin-ai-enabled-coding): own-tools and no-edit CoderPad formats.
+  Candidate reports, 2026.
+- [Datadog AI guidelines](https://careers.datadoghq.com/candidate-experience/interviewing-at-datadog-ai-guidelines/):
+  which rounds allow AI, what is assessed. Official, 13 May 2026.
+- [OpenAI interview guide](https://openai.com/interview-guide/): rules vary by interview. Official, current Nov 2026.
+- [Anthropic candidate guidance](https://www.anthropic.com/candidate-ai-guidance): no AI by default. Official, 10 Jul
+  2025.
+- [ITPro on Amazon](https://www.itpro.com/business/careers-and-training/amazon-bans-ai-tools-during-job-interviews):
+  the ban. Read second-hand (Business Insider), 14 Mar 2025.
+- [AOL on Cursor](https://www.aol.com/inside-cursors-hiring-strategy-no-052015324.html): no-AI screens, two-day onsite.
+  Read second-hand (Business Insider), 12 Jun 2025.
+- [Robinhood careers blog](https://robinhood.com/us/en/careers/blog/everything-you-need-to-know-about-interviewing-at-robinhood/):
+  no AI unless told. Official, seen only via a search summary, Jun 2026.
+- [PracHub, Rippling](https://prachub.com/resources/rippling-ai-coding-interview-how-the-round-works-and-how-to-prepare):
+  22 of 42 reports, HackerRank, decide on AI early. Several reports, 2 Nov 2026.
+- [PracHub, Instacart](https://prachub.com/interview-experiences/instacart-senior-backend-engineer-interview-experience-a-5-part-oa-that-was-basically-vibe-coding-with-claude):
+  90 minutes with Claude Code, two agents breaking the build. One of several reports, 2026.
+- [PracHub, DoorDash onsite](https://prachub.com/interview-experiences/doordash-software-engineer-interview-experience-four-round-onsite-with-an-ai-assisted-coding-round):
+  about 10 AI suggestions. One report, 2026.
+- [PracHub, Amazon assessment](https://prachub.com/interview-experiences/amazon-software-engineer-interview-experience-online-assessment-with-a-bug-fixing-ai-coding-task)
+  and [PracHub, Atlassian](https://prachub.com/resources/atlassian-ai-assisted-coding-interview-guide-2026-repository-tasks-agent-use-and-values):
+  Amazon's assessment with a built-in assistant, Atlassian's HackerRank agent. Candidate reports, 2026.
+- [CoderPad AI Assist](https://coderpad.io/resources/docs/interview/pads/interview-ai-assist/),
+  [HackerRank](https://hackerrank-knowledge-base.help.usepylon.com/articles/5821380141) and
+  [CodeSignal](https://codesignal.com/blog/introducing-ai-assisted-coding-assessments-interviews/): modes, models,
+  playback. Official, current Nov 2026 (CodeSignal about 2025).

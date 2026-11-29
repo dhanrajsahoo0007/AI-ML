@@ -66,3 +66,20 @@ python3 -m unittest discover -s checks -t .
 - Keep the public names the tests use: `screening.parser.parse`, `screening.lexer.tokenize`,
   `screening.engine.RuleEngine`, `screening.errors.RuleSyntaxError`.
 - Talk through your plan before you write code. Ask questions if the brief is unclear.
+
+## Answers to the questions you should ask
+
+In a live round you would ask the interviewer. Write your own questions down first, then read this list. The
+grader suite assumes these answers.
+
+| Question | Answer |
+| --- | --- |
+| Are comparisons case-sensitive? | Values are: `"nz"` is not `"NZ"`. The keywords `and` and `or` and the action words are not: `AND`, `Or` and `BLOCK` are fine. |
+| Can a quoted value contain a quote? | Yes, escaped with a backslash: `"The \"Best\" Deli"`. A backslash itself is written `\\`. |
+| Can a value contain the words `and` or `or`, a colon, or brackets? | Yes. Anything inside the quotes is part of the value. |
+| Can a rule compare two fields? Two constants? | Two fields: yes, if they have the same type. Two constants: no, that is an error. |
+| What should happen to a rule that cannot be read? | Refuse the whole file and report the line. Skipping a broken `block` rule would let fraud through without anyone noticing. |
+| What about an unknown field, or text compared with a number? | Both are errors when the rules load, not when the first transaction arrives. |
+| Can amounts be negative? How many decimals? | Never negative. Any number of decimals; compare exactly. |
+| Is `not` in scope? | No. |
+| How big do the files get? | Hundreds of rules and tens of thousands of transactions in one batch. |

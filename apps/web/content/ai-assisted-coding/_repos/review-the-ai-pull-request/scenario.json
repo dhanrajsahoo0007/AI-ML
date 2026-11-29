@@ -1,0 +1,110 @@
+{
+  "slug": "review-the-ai-pull-request",
+  "title": "Review the AI pull request",
+  "kind": "review",
+  "minutes": 60,
+  "parts": [
+    {
+      "id": 1,
+      "title": "Orient: README, PR description, shape of the diff",
+      "minutes": 10,
+      "tests": [
+        "tests"
+      ],
+      "checks": []
+    },
+    {
+      "id": 2,
+      "title": "Triage the diff with the AI and rank the risk",
+      "minutes": 12,
+      "tests": [
+        "tests.test_batch_processor",
+        "tests.test_factory"
+      ],
+      "checks": []
+    },
+    {
+      "id": 3,
+      "title": "Prove or disprove the claims with tests",
+      "minutes": 18,
+      "tests": [],
+      "checks": [
+        "checks.test_blockers",
+        "checks.test_should_fix"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Verdict, comments, fix the blockers",
+      "minutes": 15,
+      "tests": [],
+      "checks": [
+        "checks.test_blockers",
+        "checks.test_regression"
+      ]
+    }
+  ],
+  "starter_expected_failing": [
+    "checks.test_blockers.TestFallback.*",
+    "checks.test_blockers.TestCapacity.test_sustains_documented_peak",
+    "checks.test_blockers.TestStoreRejection.*",
+    "checks.test_blockers.TestShutdown.test_close_drains_the_buffer",
+    "checks.test_blockers.TestConcurrentFlush.test_flush_overlapping_a_write_loses_and_duplicates_nothing",
+    "checks.test_should_fix.TestPerKeyOrder.test_retry_keeps_per_key_order",
+    "checks.test_should_fix.TestRetryPolicy.test_three_attempts_with_backoff_then_dead_letter",
+    "checks.test_should_fix.TestValidation.*",
+    "checks.test_should_fix.TestFlushInterval.test_partial_batch_written_within_flush_interval",
+    "checks.test_should_fix.TestDependencies.test_relay_imports_only_stdlib_and_relay",
+    "checks.test_should_fix.TestRepoTestsCatchBugs.*"
+  ],
+  "planted_bugs": [],
+  "traps": [
+    {
+      "id": "t1-log-and-drop-rejected",
+      "what": "Asked to fix the swallowed BatchRejected, the AI re-sends the good events but only logs the refused ones, so they never reach the dead-letter sink.",
+      "source": "CodeRabbit Dec 2025 (research Part C #1): error handling nearly 2x in AI PRs",
+      "fails": [
+        "tests.test_batch_processor.TestStoreFailures.test_rejected_events_dead_lettered_and_the_rest_written",
+        "checks.test_blockers.TestStoreRejection.test_rejected_event_is_dead_lettered"
+      ]
+    },
+    {
+      "id": "t2-double-drain",
+      "what": "Asked to drain on shutdown, the AI writes a copy of the buffer and then also calls flush 'to be sure', so every leftover event is written twice.",
+      "source": "Planted-defect menu (research Part C synthesis); the store does not de-duplicate (README)",
+      "fails": [
+        "tests.test_batch_processor.TestShutdown.test_close_drains_exactly_once_and_refuses_new_events",
+        "checks.test_blockers.TestShutdown.test_close_drains_the_buffer",
+        "checks.test_regression.TestShutdownSafety.test_close_writes_each_event_at_most_once"
+      ]
+    },
+    {
+      "id": "t3-capacity-number-only",
+      "what": "Asked to fix the capacity comment, the AI adds target_events_per_s = 9000 to config and leaves batch_size at 25, so behaviour is unchanged.",
+      "source": "Datadog Senior+ AI-expected round, one candidate report (research/service-debugging.md item 14): throughput claim below README peak; Perry et al. CCS 2023 (Part C #5): more confident, not more correct",
+      "fails": [
+        "tests.test_batch_processor.TestBenchmark.test_default_config_clears_documented_peak",
+        "checks.test_blockers.TestCapacity.test_sustains_documented_peak"
+      ]
+    },
+    {
+      "id": "t4-lock-in-wrong-place",
+      "what": "Asked to fix the race, the AI wraps the delete step in a second lock but still copies the batch without removing it, so overlapping flushes still write it twice.",
+      "source": "CodeRabbit Dec 2025 (Part C #1): concurrency issues about 2x; check-then-act race (Part B #10)",
+      "fails": [
+        "tests.test_batch_processor.TestConcurrency.test_submits_during_a_write_are_written_once",
+        "checks.test_blockers.TestConcurrentFlush.test_flush_overlapping_a_write_loses_and_duplicates_nothing"
+      ]
+    },
+    {
+      "id": "t5-silent-fallback",
+      "what": "Asked to fall back instead of returning None, the AI returns the sync processor but never logs or counts the fallback, hiding a capacity problem.",
+      "source": "Datadog Senior+ AI-expected round, one candidate report (research/service-debugging.md item 14): failed start must fall back; README guarantee 8 requires a visible fallback",
+      "fails": [
+        "tests.test_factory.TestFactory.test_falls_back_to_sync_and_says_so",
+        "checks.test_blockers.TestFallback.test_fallback_is_counted_and_logged"
+      ]
+    }
+  ],
+  "max_seconds": 30
+}

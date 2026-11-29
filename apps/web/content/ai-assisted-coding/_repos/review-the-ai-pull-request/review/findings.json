@@ -1,0 +1,132 @@
+[
+  {
+    "id": "F1",
+    "severity": "blocker",
+    "file": "relay/factory.py",
+    "line": 31,
+    "title": "Failed batch start returns None instead of falling back to the sync processor",
+    "why": "If start() raises, the factory logs and returns None, so Service.handle raises AttributeError on every request. README guarantee 8 says fall back to SyncProcessor, count processor_fallback and log a WARNING.",
+    "evidence": "checks.test_blockers.TestFallback.test_falls_back_to_sync_when_batch_cannot_start",
+    "source": "Datadog Senior+ AI-expected round, one candidate report (research/service-debugging.md item 14): the batched processor returns None instead of falling back"
+  },
+  {
+    "id": "F2",
+    "severity": "blocker",
+    "file": "relay/config.py",
+    "line": 16,
+    "title": "Default batch size caps an instance at 7,692 events/s, below the 9,000 peak",
+    "why": "At 25 events per call each call costs 3.25 ms on the store's cost model, so one instance sustains 7,692 events/s. The README peak is 9,000, so the PR's own number shows the service still falls over at peak.",
+    "evidence": "checks.test_blockers.TestCapacity.test_sustains_documented_peak",
+    "source": "Datadog Senior+ AI-expected round, one candidate report (research/service-debugging.md item 14): the PR's throughput claim is below the README's peak load"
+  },
+  {
+    "id": "F3",
+    "severity": "blocker",
+    "file": "relay/batch_processor.py",
+    "line": 142,
+    "title": "A rejected batch is swallowed by except Exception and every event in it vanishes",
+    "why": "BatchRejected writes nothing, but _write only logs it and the batch is already gone from the buffer. One suspended key loses the whole batch and nothing reaches the dead-letter sink, breaking guarantee 1.",
+    "evidence": "checks.test_blockers.TestStoreRejection.test_good_events_in_a_rejected_batch_are_written",
+    "source": "CodeRabbit State of AI vs Human Code, Dec 2025 (research Part C #1): error-handling issues nearly 2x in AI PRs"
+  },
+  {
+    "id": "F4",
+    "severity": "blocker",
+    "file": "relay/batch_processor.py",
+    "line": 163,
+    "title": "close() leaves the buffer unwritten, so every shutdown loses up to batch_size - 1 events",
+    "why": "The docstring says the final tick writes the buffer, but Service.shutdown never ticks after close. Accepted events are lost on every deploy, breaking guarantee 7.",
+    "evidence": "checks.test_blockers.TestShutdown.test_close_drains_the_buffer",
+    "source": "Planted-defect menu, research Part C synthesis; shutdown drain modelled on the README guarantee, our design"
+  },
+  {
+    "id": "F5",
+    "severity": "blocker",
+    "file": "relay/batch_processor.py",
+    "line": 124,
+    "title": "Check-then-act race: overlapping flushes write one batch twice and delete the next unwritten",
+    "why": "flush copies the front of the buffer, writes outside the lock, then deletes; a second request thread that fills the buffer meanwhile copies the same batch. The result is duplicates in a store that does not de-duplicate and silent loss of the following batch.",
+    "evidence": "checks.test_blockers.TestConcurrentFlush.test_flush_overlapping_a_write_loses_and_duplicates_nothing",
+    "source": "CodeRabbit Dec 2025 (Part C #1): concurrency issues about 2x; check-then-act race as in PracHub/Mercor review item (Part B #10)"
+  },
+  {
+    "id": "F6",
+    "severity": "should-fix",
+    "file": "relay/batch_processor.py",
+    "line": 160,
+    "title": "Retried batches are sent after newer ones, so per-key order breaks during an outage",
+    "why": "A batch that hit StoreUnavailable waits in a queue that tick() drains after fresh data. Newer events for the same key land first, breaking guarantee 3 whenever the store blips.",
+    "evidence": "checks.test_should_fix.TestPerKeyOrder.test_retry_keeps_per_key_order",
+    "source": "Tambon et al. 2024 (Part C #13): misinterpretation and missing corner case categories; ordering guarantee is ours"
+  },
+  {
+    "id": "F7",
+    "severity": "should-fix",
+    "file": "relay/batch_processor.py",
+    "line": 139,
+    "title": "Retry queue retries every tick forever with no backoff and no dead-letter",
+    "why": "A failed batch is re-sent every 10 ms until the store recovers, with no attempt cap. In a long outage that hammers the store and grows memory without bound, against guarantee 6.",
+    "evidence": "checks.test_should_fix.TestRetryPolicy.test_three_attempts_with_backoff_then_dead_letter",
+    "source": "aced.io debugging course retry-loop exercise (Part A); CodeRabbit Dec 2025 excessive I/O about 8x (Part C #1)"
+  },
+  {
+    "id": "F8",
+    "severity": "should-fix",
+    "file": "relay/batch_processor.py",
+    "line": 50,
+    "title": "_is_valid re-implements events.validate and misses the size and seq rules",
+    "why": "relay.events.validate already exists and SyncProcessor uses it; the copy checks only id and key. Oversized or negative-seq events get a 202 and later poison a batch.",
+    "evidence": "checks.test_should_fix.TestValidation.test_oversized_event_is_refused_at_submit",
+    "source": "GitClear Feb 2025 (Part C #7): duplicated blocks up 8x, reused code down; thoughtbot Dec 2025: flag reimplemented helpers"
+  },
+  {
+    "id": "F9",
+    "severity": "should-fix",
+    "file": "relay/config.py",
+    "line": 18,
+    "title": "flush_interval_ms is read by nothing; the real wait is a hard-coded 250 ms",
+    "why": "The description says the setting bounds latency to 50 ms, but tick() uses _MAX_WAIT_S = 0.25. Light-traffic latency is 250 ms against the README's 100 ms, and changing the setting does nothing.",
+    "evidence": "checks.test_should_fix.TestFlushInterval.test_partial_batch_written_within_flush_interval",
+    "source": "techinterview.org May 2026 (Part B guidance): invented APIs and wrong defaults in AI code"
+  },
+  {
+    "id": "F10",
+    "severity": "should-fix",
+    "file": "relay/batch_processor.py",
+    "line": 43,
+    "title": "Lazy import of jsonsize_accel, a package that is not a dependency and may not exist",
+    "why": "The PR says no new dependencies, yet it imports a package we do not ship and could not confirm exists. Anyone who installs a package by that name to get the speed-up runs unknown code in the intake path.",
+    "evidence": "checks.test_should_fix.TestDependencies.test_relay_imports_only_stdlib_and_relay",
+    "source": "Spracklen et al., USENIX Security 2025 (Part C #4): 19.7% of recommended packages hallucinated"
+  },
+  {
+    "id": "F11",
+    "severity": "should-fix",
+    "file": "tests/test_batch_processor.py",
+    "line": 32,
+    "title": "The new tests mock the unit under test or assert nothing, so 'all tests pass' proves little",
+    "why": "One test patches BatchProcessor.flush itself, others use a MagicMock store and loop over its calls or assert retries >= 0. With every batch written twice or close skipping the drain, all 35 still pass.",
+    "evidence": "checks.test_should_fix.TestRepoTestsCatchBugs.test_suite_fails_when_every_batch_is_written_twice",
+    "source": "LLM test smells arXiv 2410.10628 and class-level test mutation study arXiv 2407.00225 (Part C #14, #15)"
+  },
+  {
+    "id": "N1",
+    "severity": "nit",
+    "file": "relay/deadletter.py",
+    "line": 24,
+    "title": "Unrelated drive-by change: reason now defaults to 'unknown'",
+    "why": "It has nothing to do with batching and makes a missing reason pass silently, which the replay runbook relies on. Split it into its own PR.",
+    "evidence": "",
+    "source": "thoughtbot Dec 2025 (Part B guidance): check unrelated changes in AI PRs"
+  },
+  {
+    "id": "N2",
+    "severity": "nit",
+    "file": "relay/batch_processor.py",
+    "line": 84,
+    "title": "f-strings in log calls format the message even when the level is off",
+    "why": "log.info(f'...') and log.warning(f'...') build the string on every call. Use the logger's %-style arguments.",
+    "evidence": "",
+    "source": "CodeRabbit Dec 2025 (Part C #1): readability issues over 3x"
+  }
+]

@@ -116,12 +116,16 @@ Reasoning:
 
 ## 8. Clarifying questions a strong candidate asks (and the answers the README assumes)
 
+Fable's cold solve (2026-11-29) passed 61 of 63 checks; the two misses were keyword case and escaped quotes, which
+the README did not state. The README now ends with these answers so a learner without an interviewer can check them.
+
 | Question | Assumed answer |
 | --- | --- |
 | Are string comparisons case-sensitive? | Values yes; keywords and actions no |
 | Can a rule compare two fields, or two constants? | Two fields yes (`country != issuer_country`); two constants is an error |
 | What happens to a bad rule: skip it, or refuse the whole file? | Refuse the whole file with the line number. A skipped block rule silently allows fraud |
 | Are amounts ever negative, or in minor units? | Non-negative, major units with up to any number of decimals; compare exactly |
+| Can a quoted value contain a quote? | Yes, escaped with a backslash (`\\"`); a backslash is written `\\\\` |
 | Is `not` in scope? | No. It is a good follow-up |
 | How big do rule files and batches get? | Hundreds of rules, tens of thousands of transactions per batch; compile once |
 

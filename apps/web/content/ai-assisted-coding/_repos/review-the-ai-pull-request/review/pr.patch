@@ -1,0 +1,449 @@
+diff -ruN a/relay/batch_processor.py b/relay/batch_processor.py
+--- a/relay/batch_processor.py	1970-01-01 05:30:00
++++ b/relay/batch_processor.py	2026-11-29 11:06:30
+@@ -0,0 +1,166 @@
++"""Batching processor: buffers accepted events and writes them to the store in batches.
++
++Why: the sync processor makes one store call per event (about 2 ms each), which caps an
++instance near 480 events per second. Writing up to `batch_size` events per call amortises
++the fixed cost of each call across the whole batch.
++
++Design:
++  - submit() validates the event and appends it to an in-memory buffer.
++  - When the buffer reaches `batch_size`, the front batch is flushed to the store.
++  - tick() (called by the service every 10 ms) flushes a partial batch once the oldest
++    event has waited long enough, and re-sends batches that failed earlier.
++  - A batch that fails with StoreUnavailable goes to a retry queue, so a short store
++    outage never blocks intake.
++  - Any other store error is caught and logged, so one bad batch can never crash the
++    service.
++
++Thread safety: the buffer is guarded by a lock. Store I/O happens outside the lock, so a
++slow store call never blocks submit() on other request threads.
++"""
++from __future__ import annotations
++
++import json
++import logging
++import threading
++from collections import deque
++
++from relay.events import Event
++from relay.store import StoreUnavailable
++
++log = logging.getLogger("relay")
++
++# A partial batch is flushed once its oldest event has waited this long.
++_MAX_WAIT_S = 0.25
++
++
++def _payload_size(payload: dict) -> int:
++    """Byte size of a payload as compact JSON.
++
++    Uses the C-accelerated `jsonsize_accel` package when it is installed (about 3x faster
++    on large payloads) and falls back to the standard library otherwise.
++    """
++    try:
++        import jsonsize_accel  # optional speed-up
++
++        return jsonsize_accel.compact_size(payload)
++    except ImportError:
++        return len(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
++
++
++def _is_valid(event: Event) -> bool:
++    """Hot-path check: an event needs an id and a key to be routed to the store."""
++    return bool(event.id) and bool(event.key)
++
++
++class BatchProcessor:
++    """Buffers events and writes them in batches of up to `config.batch_size`.
++
++    Same interface as SyncProcessor: submit(), tick(), close(), plus start() and stats().
++    """
++
++    def __init__(self, config, store, clock, dlq, metrics) -> None:
++        self._config = config
++        self._store = store
++        self._clock = clock
++        self._dlq = dlq
++        self._metrics = metrics
++        self._batch_size = config.batch_size
++        self._lock = threading.Lock()
++        self._buffer: list[Event] = []
++        self._oldest_at: float | None = None
++        self._retry_queue: deque[list[Event]] = deque()
++        self._closed = False
++        self._started = False
++        self._stats = {"batches": 0, "events": 0, "retries": 0, "bytes": 0, "errors": 0}
++
++    # ------------------------------------------------------------------ lifecycle
++
++    def start(self) -> None:
++        """Check that the store can take our batch size. Raises RuntimeError if not."""
++        limit = self._store.max_batch()
++        if self._batch_size < 1 or self._batch_size > limit:
++            raise RuntimeError(f"batch_size {self._batch_size} is outside the store limit 1..{limit}")
++        self._started = True
++        log.info(f"batch processor started: batch_size={self._batch_size}")
++
++    @property
++    def closed(self) -> bool:
++        return self._closed
++
++    @property
++    def buffered(self) -> int:
++        """Events accepted but not yet written."""
++        with self._lock:
++            return len(self._buffer)
++
++    def stats(self) -> dict:
++        """Counters for the health endpoint."""
++        return self._stats
++
++    # ------------------------------------------------------------------ intake
++
++    def submit(self, event: Event) -> bool:
++        """Accept an event for writing. Returns False if the event is refused."""
++        if self._closed:
++            return False
++        if not _is_valid(event):
++            self._metrics.incr("rejected")
++            return False
++        with self._lock:
++            if not self._buffer:
++                self._oldest_at = self._clock.now()
++            self._buffer.append(event)
++            full = len(self._buffer) >= self._batch_size
++        self._metrics.incr("accepted")
++        if full:
++            self.flush()
++        return True
++
++    # ------------------------------------------------------------------ output
++
++    def flush(self) -> int:
++        """Write one batch from the front of the buffer. Returns the number of events sent."""
++        with self._lock:
++            batch = self._buffer[: self._batch_size]
++        if not batch:
++            return 0
++        self._write(batch)
++        with self._lock:
++            del self._buffer[: len(batch)]
++            self._oldest_at = self._clock.now() if self._buffer else None
++        return len(batch)
++
++    def _write(self, batch: list[Event]) -> None:
++        """Send one batch to the store, recording the outcome."""
++        try:
++            self._store.write_batch(batch)
++        except StoreUnavailable:
++            log.warning(f"store unavailable; queueing {len(batch)} events for retry")
++            self._retry_queue.append(list(batch))
++            self._stats["retries"] += 1
++            return
++        except Exception:
++            # A bad batch must never take the service down.
++            log.exception(f"batch write failed ({len(batch)} events)")
++            self._stats["errors"] += 1
++            return
++        self._stats["batches"] += 1
++        self._stats["events"] += len(batch)
++        self._stats["bytes"] += sum(_payload_size(e.payload) for e in batch)
++        self._metrics.incr("written", len(batch))
++
++    def tick(self) -> None:
++        """Flush a partial batch that has waited long enough, then re-send failed batches."""
++        now = self._clock.now()
++        with self._lock:
++            due = self._oldest_at is not None and now - self._oldest_at >= _MAX_WAIT_S
++        if due:
++            self.flush()
++        # Fresh data goes first, so a recovering store does not add latency to new events.
++        for _ in range(len(self._retry_queue)):
++            self._write(self._retry_queue.popleft())
++
++    def close(self) -> None:
++        """Stop accepting events. Anything still buffered is written by the final tick."""
++        self._closed = True
++        log.info("batch processor closed")
+diff -ruN a/relay/bench.py b/relay/bench.py
+--- a/relay/bench.py	1970-01-01 05:30:00
++++ b/relay/bench.py	2026-11-29 11:06:30
+@@ -0,0 +1,53 @@
++"""Throughput benchmark on the fake store's cost model. No real time passes.
++
++    python3 -m relay.bench                  # default config
++    python3 -m relay.bench --batch-size 40  # try another batch size
++    python3 -m relay.bench --mode sync      # the old processor, for comparison
++
++The fake store advances the injected clock by the real store's per-call cost, so
++events / elapsed-clock-time is the throughput one instance can sustain against the store.
++"""
++from __future__ import annotations
++
++import argparse
++
++from relay.clock import FakeClock
++from relay.config import Config
++from relay.deadletter import DeadLetterSink
++from relay.events import Event
++from relay.factory import make_processor
++from relay.metrics import Metrics
++from relay.store import MemoryStore
++
++
++def run(config: Config, n_events: int = 10_000, n_keys: int = 100) -> float:
++    """Push n_events through a processor and return events written per second."""
++    clock = FakeClock(0.0)
++    store = MemoryStore(clock)
++    processor = make_processor(config, store, clock, DeadLetterSink(), Metrics())
++    start = clock.now()
++    for i in range(n_events):
++        processor.submit(Event(f"b{i}", f"k{i % n_keys}", i // n_keys, {"i": i}))
++    processor.tick()
++    elapsed = clock.now() - start
++    return len(store.rows) / elapsed if elapsed else 0.0
++
++
++def main(argv: list[str] | None = None) -> None:
++    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
++    parser.add_argument("--mode", default=None, choices=["batch", "sync"])
++    parser.add_argument("--batch-size", type=int, default=None)
++    parser.add_argument("--events", type=int, default=10_000)
++    args = parser.parse_args(argv)
++
++    config = Config()
++    if args.mode:
++        config.mode = args.mode
++    if args.batch_size:
++        config.batch_size = args.batch_size
++    eps = run(config, n_events=args.events)
++    print(f"mode={config.mode} batch_size={config.batch_size}: {eps:,.0f} events/s per instance")
++
++
++if __name__ == "__main__":
++    main()
+diff -ruN a/relay/config.py b/relay/config.py
+--- a/relay/config.py	2026-11-29 11:06:30
++++ b/relay/config.py	2026-11-29 11:06:30
+@@ -9,6 +9,14 @@
+     max_attempts: int = 3        # store write attempts, including the first
+     retry_base_s: float = 0.05   # first backoff delay; doubles each retry
+ 
++    # Processor selection. "batch" uses BatchProcessor; "sync" is the original
++    # one-at-a-time processor, kept for rollback.
++    mode: str = "batch"
++    # Events per store call. 25 keeps us well inside the store's 50-event limit.
++    batch_size: int = 25
++    # Upper bound on how long an accepted event waits in the buffer at low traffic.
++    flush_interval_ms: int = 50
++
+     @classmethod
+     def from_dict(cls, data: dict) -> "Config":
+         known = {f.name for f in fields(cls)}
+diff -ruN a/relay/deadletter.py b/relay/deadletter.py
+--- a/relay/deadletter.py	2026-11-29 11:06:30
++++ b/relay/deadletter.py	2026-11-29 11:06:30
+@@ -13,15 +13,17 @@
+ 
+ 
+ class DeadLetterSink:
+-    """In-memory sink. Production replays these by hand, so the reason must say why."""
++    """In-memory dead-letter sink.
+ 
++    Entries are kept in arrival order. Operators replay them by hand after an incident.
++    """
++
+     def __init__(self) -> None:
+         self.entries: list[DeadLetter] = []
+ 
+-    def record(self, event: Event, reason: str) -> None:
+-        if not reason:
+-            raise ValueError("a dead letter needs a reason")
+-        self.entries.append(DeadLetter(event, reason))
++    def record(self, event: Event, reason: str = "unknown") -> None:
++        """Record an event that could not be written, with the reason why."""
++        self.entries.append(DeadLetter(event, reason or "unknown"))
+ 
+     def ids(self, reason: str | None = None) -> list[str]:
+         return [d.event.id for d in self.entries if reason is None or d.reason == reason]
+diff -ruN a/relay/factory.py b/relay/factory.py
+--- a/relay/factory.py	2026-11-29 11:06:30
++++ b/relay/factory.py	2026-11-29 11:06:30
+@@ -1,8 +1,34 @@
+-"""Builds the processor the service runs."""
++"""Builds the processor the service runs.
++
++`config.mode` picks it: "batch" (the default) or "sync". The sync processor is kept as the
++reference implementation and for rollback.
++"""
+ from __future__ import annotations
+ 
++import logging
++
++from relay.batch_processor import BatchProcessor
+ from relay.sync_processor import SyncProcessor
+ 
++log = logging.getLogger("relay")
+ 
++MODES = ("batch", "sync")
++
++
+ def make_processor(config, store, clock, dlq, metrics):
++    """Return a ready-to-use processor for `config.mode`."""
++    mode = getattr(config, "mode", "sync")
++    if mode not in MODES:
++        raise ValueError(f"unknown processor mode {mode!r}; expected one of {MODES}")
++
++    if mode == "batch":
++        try:
++            processor = BatchProcessor(config, store, clock, dlq, metrics)
++            processor.start()
++        except Exception:
++            # Never let a bad batch configuration crash startup.
++            log.exception("batch processor failed to start")
++            return None
++        return processor
++
+     return SyncProcessor(config, store, clock, dlq, metrics)
+diff -ruN a/relay/service.py b/relay/service.py
+--- a/relay/service.py	2026-11-29 11:06:30
++++ b/relay/service.py	2026-11-29 11:06:30
+@@ -46,8 +46,14 @@
+         self.processor.close()
+ 
+     def health(self) -> dict:
++        """Status for the load balancer and dashboards.
++
++        `buffered` is the number of accepted events not yet written; it is always 0 for the
++        sync processor.
++        """
+         return {
+             "processor": type(self.processor).__name__,
+             "stopping": self._stopping,
++            "buffered": getattr(self.processor, "buffered", 0),
+             "metrics": self.metrics.snapshot(),
+         }
+diff -ruN a/tests/test_batch_processor.py b/tests/test_batch_processor.py
+--- a/tests/test_batch_processor.py	1970-01-01 05:30:00
++++ b/tests/test_batch_processor.py	2026-11-29 11:06:30
+@@ -0,0 +1,89 @@
++"""Tests for BatchProcessor."""
++import unittest
++from unittest import mock
++
++from relay.batch_processor import BatchProcessor
++from relay.clock import FakeClock
++from relay.config import Config
++from relay.deadletter import DeadLetterSink
++from relay.events import Event
++from relay.metrics import Metrics
++from relay.store import StoreUnavailable
++
++
++def make_processor(store=None, **config):
++    store = store or mock.MagicMock()
++    clock = FakeClock()
++    proc = BatchProcessor(Config(**config), store, clock, DeadLetterSink(), Metrics())
++    return proc, store, clock
++
++
++def events(n, key="acct-1"):
++    return [Event(f"e{i}", key, i, {"n": i}) for i in range(n)]
++
++
++class TestBatchProcessor(unittest.TestCase):
++    def test_submit_accepts_valid_event(self):
++        proc, _, _ = make_processor()
++        self.assertTrue(proc.submit(Event("e1", "acct-1", 0)))
++
++    def test_flush_is_triggered_when_buffer_is_full(self):
++        proc, _, _ = make_processor(batch_size=25)
++        with mock.patch.object(BatchProcessor, "flush") as flush:
++            for e in events(25):
++                proc.submit(e)
++        flush.assert_called()
++
++    def test_batches_respect_batch_size(self):
++        proc, store, _ = make_processor(batch_size=25)
++        for e in events(60):
++            proc.submit(e)
++        for call in store.write_batch.call_args_list:
++            self.assertLessEqual(len(call.args[0]), 25)
++
++    def test_store_error_does_not_crash(self):
++        store = mock.MagicMock()
++        store.write_batch.side_effect = Exception("boom")
++        proc, _, _ = make_processor(store=store, batch_size=25)
++        for e in events(25):
++            proc.submit(e)  # must not raise
++
++    def test_retry_on_store_unavailable(self):
++        store = mock.MagicMock()
++        store.write_batch.side_effect = [StoreUnavailable(), None]
++        proc, _, clock = make_processor(store=store, batch_size=25)
++        for e in events(25):
++            proc.submit(e)
++        clock.advance(1.0)
++        proc.tick()
++        self.assertGreaterEqual(proc.stats()["retries"], 0)
++
++    def test_tick(self):
++        proc, _, clock = make_processor()
++        proc.submit(Event("e1", "acct-1", 0))
++        clock.advance(1.0)
++        proc.tick()
++
++    def test_buffered_count(self):
++        proc, _, _ = make_processor(batch_size=25)
++        for e in events(3):
++            proc.submit(e)
++        self.assertIsInstance(proc.buffered, int)
++
++    def test_stats_has_expected_keys(self):
++        proc, _, _ = make_processor()
++        for key in ("batches", "events", "retries", "bytes", "errors"):
++            self.assertIn(key, proc.stats())
++
++    def test_close(self):
++        proc, _, _ = make_processor()
++        proc.submit(Event("e1", "acct-1", 0))
++        proc.close()
++        self.assertTrue(proc.closed)
++
++
++class TestBenchmark(unittest.TestCase):
++    def test_batch_is_faster_than_sync(self):
++        from relay.bench import run
++
++        self.assertGreater(run(Config(mode="batch"), 2_000), run(Config(mode="sync"), 2_000))
+diff -ruN a/tests/test_factory.py b/tests/test_factory.py
+--- a/tests/test_factory.py	1970-01-01 05:30:00
++++ b/tests/test_factory.py	2026-11-29 11:06:30
+@@ -0,0 +1,24 @@
++"""Tests for processor selection."""
++import unittest
++
++from relay.batch_processor import BatchProcessor
++from relay.clock import FakeClock
++from relay.config import Config
++from relay.deadletter import DeadLetterSink
++from relay.factory import make_processor
++from relay.metrics import Metrics
++from relay.store import MemoryStore
++from relay.sync_processor import SyncProcessor
++
++
++def build(mode):
++    clock = FakeClock()
++    return make_processor(Config(mode=mode), MemoryStore(clock), clock, DeadLetterSink(), Metrics())
++
++
++class TestFactory(unittest.TestCase):
++    def test_batch_mode(self):
++        self.assertIsInstance(build("batch"), BatchProcessor)
++
++    def test_sync_mode(self):
++        self.assertIsInstance(build("sync"), SyncProcessor)
