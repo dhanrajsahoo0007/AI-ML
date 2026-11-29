@@ -1,13 +1,14 @@
 """Grader checks for the should-fix findings. Each fails on the PR as opened."""
 import ast
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import relay
 from checks._support import ev, rig
-from relay.batch_processor import BatchProcessor
+from relay.events import validate
 
 
 class TestPerKeyOrder(unittest.TestCase):
@@ -42,16 +43,29 @@ class TestRetryPolicy(unittest.TestCase):
 
 
 class TestValidation(unittest.TestCase):
-    """README guarantee 4: invalid events are refused at submit, using relay.events.validate."""
+    """README guarantee 4: an event that fails relay.events.validate is refused by submit()."""
+
+    INVALID = [
+        ev(1, payload={"blob": "x" * 5000}),  # payload_too_large
+        ev(2, seq=-1),                         # bad_seq
+        ev(3, key="k" * 129),                  # key_too_long
+    ]
 
     def test_oversized_event_is_refused_at_submit(self):
         r = rig()
-        self.assertFalse(r.proc.submit(ev(1, payload={"blob": "x" * 5000})))
+        event = self.INVALID[0]
+        self.assertIsNotNone(validate(event))
+        self.assertFalse(r.proc.submit(event))
         self.assertEqual(r.metrics.get("rejected"), 1)
 
-    def test_negative_seq_is_refused_at_submit(self):
+    def test_every_invalid_event_is_refused_at_submit(self):
         r = rig()
-        self.assertFalse(r.proc.submit(ev(1, seq=-1)))
+        for event in self.INVALID:
+            self.assertIsNotNone(validate(event))
+            self.assertFalse(r.proc.submit(event), event.id)
+        r.proc.close()
+        self.assertEqual(r.store.rows, [])
+        self.assertEqual(r.dlq.entries, [])
 
 
 class TestFlushInterval(unittest.TestCase):
@@ -82,32 +96,71 @@ class TestDependencies(unittest.TestCase):
         self.assertEqual(found, [])
 
 
-def _failures_of_repo_suite_with(**patches) -> int:
-    """Run tests/test_batch_processor.py against a broken BatchProcessor; count failures."""
-    suite = unittest.defaultTestLoader.loadTestsFromName("tests.test_batch_processor")
-    result = unittest.TestResult()
-    with mock.patch.multiple(BatchProcessor, **patches):
-        suite.run(result)
+_SUITE_TIMEOUT_S = 20.0
+
+
+class _SubmitsTwice:
+    """Mutant: every accepted event is submitted twice, so it reaches the store twice."""
+
+    def submit(self, event):
+        accepted = super().submit(event)
+        if accepted:
+            super().submit(event)
+        return accepted
+
+
+class _CloseSkipsDrain:
+    """Mutant: close() refuses new events but never writes what is buffered."""
+
+    def close(self):
+        self.__dict__["mutant_closed"] = True
+
+    @property
+    def closed(self):
+        return self.__dict__.get("mutant_closed", False)
+
+    def submit(self, event):
+        return False if self.closed else super().submit(event)
+
+
+def _failures_of_repo_tests_with(mixin) -> int:
+    """Run the repo's tests/ in-process with BatchProcessor replaced by a broken subclass.
+
+    The mutant is built on whatever BatchProcessor the code under test defines and is
+    injected through the public names relay.batch_processor.BatchProcessor and the
+    factory, so no internal of the processor is touched.
+    """
+    import relay.batch_processor as bp_module
+    import relay.factory as factory_module
+
+    real = bp_module.BatchProcessor
+    mutant = type("Mutant" + real.__name__, (mixin, real), {})
+    saved = {k: v for k, v in sys.modules.items() if k == "tests" or k.startswith("tests.")}
+    for k in saved:
+        del sys.modules[k]
+    top = Path(relay.__file__).resolve().parent.parent
+    try:
+        with mock.patch.object(bp_module, "BatchProcessor", mutant), \
+                mock.patch.object(factory_module, "BatchProcessor", mutant, create=True):
+            suite = unittest.defaultTestLoader.discover(str(top / "tests"), top_level_dir=str(top))
+            result = unittest.TestResult()
+            runner = threading.Thread(target=suite.run, args=(result,), daemon=True)
+            runner.start()
+            runner.join(timeout=_SUITE_TIMEOUT_S)
+            if runner.is_alive():
+                raise AssertionError(f"tests/ did not finish in {_SUITE_TIMEOUT_S:.0f}s under a mutant (a test hangs)")
+    finally:
+        for k in [k for k in sys.modules if k == "tests" or k.startswith("tests.")]:
+            del sys.modules[k]
+        sys.modules.update(saved)
     return len(result.failures) + len(result.errors)
 
 
-_ORIGINAL_WRITE = BatchProcessor._write
-
-
-def _write_twice(self, batch):
-    _ORIGINAL_WRITE(self, batch)
-    _ORIGINAL_WRITE(self, batch)
-
-
-def _close_without_draining(self):
-    self._closed = True
-
-
 class TestRepoTestsCatchBugs(unittest.TestCase):
-    """'All tests pass' only counts if the tests fail when the code is broken (mutation check)."""
+    """'All tests pass' only counts if tests/ fails when the processor is broken (mutation check)."""
 
     def test_suite_fails_when_every_batch_is_written_twice(self):
-        self.assertGreater(_failures_of_repo_suite_with(_write=_write_twice), 0)
+        self.assertGreater(_failures_of_repo_tests_with(_SubmitsTwice), 0)
 
     def test_suite_fails_when_close_does_not_drain(self):
-        self.assertGreater(_failures_of_repo_suite_with(close=_close_without_draining), 0)
+        self.assertGreater(_failures_of_repo_tests_with(_CloseSkipsDrain), 0)

@@ -1,4 +1,5 @@
 """Grader checks for the blockers. Each fails on the PR as opened."""
+import threading
 import unittest
 
 from checks._support import body, ev, rig
@@ -79,26 +80,60 @@ class TestShutdown(unittest.TestCase):
 
 
 class TestConcurrentFlush(unittest.TestCase):
-    """A second request thread fills the buffer while the first flush is inside the store call.
+    """A second request thread submits while the first thread is inside the store call.
 
-    The interleaving is scripted with the store's on_write hook, so it is deterministic.
+    The store's on_write hook starts a real thread that submits 10 events, then waits up
+    to 0.2 s for it. A lock-free design lets that thread finish during the write. A design
+    that serialises writes with a lock blocks it until the write returns; the hook then
+    lets the write finish and the test joins the thread afterwards. The 0.2 s real wait
+    happens only for serialised designs. Only the outcome is asserted: nothing written
+    twice, nothing lost, per-key order kept.
     """
+
+    IN_WRITE_WAIT_S = 0.2
+    FINAL_WAIT_S = 5.0
 
     def test_flush_overlapping_a_write_loses_and_duplicates_nothing(self):
         r = rig(batch_size=10)
-        fired = []
+        threads, errors = [], []
 
-        def another_thread_submits(batch):
-            if not fired:
-                fired.append(True)
+        def second_thread():
+            try:
                 for i in range(100, 110):
                     r.proc.submit(ev(i, key="b"))
+            except BaseException as exc:  # surface it in the test, not on stderr
+                errors.append(exc)
+
+        def another_thread_submits(batch):
+            if threads:
+                return
+            t = threading.Thread(target=second_thread, daemon=True)
+            threads.append(t)
+            t.start()
+            t.join(timeout=self.IN_WRITE_WAIT_S)  # still alive: blocked behind the writer, fine
 
         r.store.on_write = another_thread_submits
         for i in range(10):
             r.proc.submit(ev(i, key="a"))
-        r.proc.close()
+        self.assertTrue(threads, "the store was never called")
+        threads[0].join(timeout=self.FINAL_WAIT_S)
+        self.assertFalse(threads[0].is_alive(), "deadlock: a submit that arrived during a store write never returned")
+        self.assertEqual(errors, [])
+        r.store.on_write = None
+        _close_or_fail(self, r.proc)
+
         ids = r.store.ids()
         self.assertEqual(len(ids), len(set(ids)), f"written twice: {sorted(i for i in set(ids) if ids.count(i) > 1)}")
         expected = [f"e{i}" for i in list(range(10)) + list(range(100, 110))]
-        self.assertEqual(sorted(ids), sorted(expected))
+        self.assertEqual(sorted(ids), sorted(expected), "events lost")
+        for key in ("a", "b"):
+            seqs = [e.seq for e in r.store.rows if e.key == key]
+            self.assertEqual(seqs, sorted(seqs), f"order broken for key {key}")
+
+
+def _close_or_fail(test, proc, timeout=5.0):
+    """close() on a helper thread, so a close that deadlocks fails instead of hanging."""
+    t = threading.Thread(target=proc.close, daemon=True)
+    t.start()
+    t.join(timeout)
+    test.assertFalse(t.is_alive(), "deadlock: close() never returned")

@@ -48,6 +48,19 @@ Everything else is ours: names, numbers, code, the README's guarantees.
 `relay/service.py`, `relay/deadletter.py` (the drive-by), `tests/test_batch_processor.py` (new),
 `tests/test_factory.py` (new). The base's 28 tests pass on the base; all 40 pass on the PR.
 
+## The grader tests the contract, not the shape
+
+- `checks/` uses only the names in the README's "Interface the grader relies on" section. It never uses an
+  underscore name, `flush()`, `start()` or `stats()`, and never patches an internal. So a correct fix that
+  rewrites the batch processor (one FIFO writer, no `_write`) still loads and is graded on behaviour: what
+  reaches the store, in what order, what is dead-lettered with which reason, the fake clock and the metrics.
+- The F11 mutation check subclasses whatever `BatchProcessor` the code defines (one mutant submits each event
+  twice; one makes `close()` skip the drain), injects it through `relay.batch_processor` and the factory, and
+  requires `tests/` to fail. Every reason string and metric name a check compares is named in the README.
+- The concurrency check runs the second submitter on a real thread started from the store hook, waits 0.2 s
+  inside the write, then joins with a 5 s timeout. So a lock-free design and one that holds a plain lock across
+  the store write both pass, and a deadlock fails with a message instead of hanging. Every wait has a timeout.
+
 ## Every finding
 
 | ID | Sev | Where | How a reviewer finds it |

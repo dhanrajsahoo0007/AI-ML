@@ -1,4 +1,5 @@
 """Tests for BatchProcessor, against the real fake store: no mocks of the store or the unit."""
+import threading
 import unittest
 
 from relay.batch_processor import BatchProcessor
@@ -86,18 +87,25 @@ class TestStoreFailures(unittest.TestCase):
 
 class TestConcurrency(unittest.TestCase):
     def test_submits_during_a_write_are_written_once(self):
+        # A real second thread submits while the first is inside the store call. It either
+        # finishes during the write, or waits behind it if writes are serialised.
         r = Rig(batch_size=10)
-        fired = []
+        threads = []
 
         def other_thread(batch):
-            if not fired:
-                fired.append(True)
-                r.submit(10, key="b", start=10)
+            if not threads:
+                t = threading.Thread(target=r.submit, args=(10,), kwargs={"key": "b", "start": 10}, daemon=True)
+                threads.append(t)
+                t.start()
+                t.join(timeout=0.2)
 
         r.store.on_write = other_thread
         r.submit(10)
+        threads[0].join(timeout=5)
+        self.assertFalse(threads[0].is_alive(), "deadlock")
         r.proc.close()
-        self.assertEqual(r.store.ids(), ids(0, 20))
+        self.assertEqual(sorted(r.store.ids()), sorted(ids(0, 20)))
+        self.assertEqual(len(r.store.ids()), 20)
 
 
 class TestBenchmark(unittest.TestCase):

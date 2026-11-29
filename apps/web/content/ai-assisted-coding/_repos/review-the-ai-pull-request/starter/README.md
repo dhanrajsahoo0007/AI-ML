@@ -40,7 +40,8 @@ From the team's service doc, written before this pull request. Treat these as th
 - A payload may be at most **4,096 bytes** of compact JSON.
 - `StoreUnavailable`: the store is briefly down. Nothing from that call was written. Safe to retry.
 - `BatchRejected`: the store refused one or more events (for example a suspended tenant key). It names the bad
-  ids and writes **nothing** from that call. The other events in the call are fine to send again.
+  ids and writes **nothing** from that call. The other events in the call are fine to send again. A refused
+  event goes to the dead-letter sink with reason `store_rejected`.
 - The store does **not** de-duplicate. An event written twice is counted twice in billing.
 
 **Delivery guarantees**
@@ -50,9 +51,10 @@ From the team's service doc, written before this pull request. Treat these as th
 2. **No event is written twice.**
 3. **Order per key.** Events with the same `key` reach the store in the order they were accepted.
 4. **Invalid events are refused at the door.** `submit()` returns `False` (HTTP 400) for an event that fails
-   `relay.events.validate`. Refused events are never accepted.
+   `relay.events.validate`, and increments the `rejected` metric. Refused events are never accepted.
 5. **Latency.** An accepted event reaches the store within **100 ms**, even when traffic is light.
-6. **Retries.** At most **3 attempts** per write, with exponential backoff starting at 50 ms. After the last
+6. **Retries.** At most **3 attempts** per write (`max_attempts`), sleeping on the injected clock between
+   them: 50 ms, then 100 ms (`retry_base_s`, doubling, as `relay.retry.call_with_retry` does). After the last
    attempt the events go to the dead-letter sink with reason `store_unavailable`.
 7. **Shutdown.** `close()` returns only after every accepted event is written or dead-lettered. After
    `close()`, `submit()` returns `False`.
@@ -78,6 +80,30 @@ From the team's service doc, written before this pull request. Treat these as th
 | `relay/service.py` | The HTTP-facing entry point: `handle`, `tick`, `shutdown`, `health` |
 | `tests/` | The repo's tests, including the ones this PR adds |
 | `checks/` | The grader suite. Run it only at the end |
+
+## Interface the grader relies on
+
+`checks/` tests behaviour through these names only. Keep each one's name and meaning:
+
+- `relay.factory.make_processor(config, store, clock, dlq, metrics)`: returns a processor, never `None`.
+- `relay.batch_processor.BatchProcessor` and `relay.sync_processor.SyncProcessor`, each built as
+  `Cls(config, store, clock, dlq, metrics)`, with `submit(event) -> bool`, `tick()`, `close()` and the
+  read-only property `closed`.
+- `relay.config.Config` fields: `mode`, `batch_size`, `flush_interval_ms`, `max_attempts`, `retry_base_s`.
+- `relay.events`: `Event`, `validate`.
+- `relay.store.MemoryStore(clock, max_batch=50)`: `rows`, `ids()`, `calls`, `batch_sizes`, `fail_next(n)`,
+  `reject_keys`, `on_write`.
+- `relay.clock.FakeClock`: `now()`, `advance(s)`, `sleep(s)`, `sleeps`.
+- `relay.deadletter.DeadLetterSink`: `entries`, `ids(reason=None)`. Reasons the checks compare:
+  `store_unavailable`, `store_rejected`.
+- `relay.metrics.Metrics.get(name)`. Names the checks compare: `processor_fallback`, `rejected`.
+- `relay.service.Service(store, clock=...)`: `handle(raw) -> int`, `shutdown()`, `health()` with key
+  `buffered`.
+- `tests/` is run by one check against deliberately broken processors; it must fail when they are broken.
+- `relay/` may import only the standard library and `relay`.
+
+Everything else is free to change: every underscore name, `flush()`, `start()`, the retry queue, and the
+whole internal structure of the batch processor. Rewrite it if that is the cleanest fix.
 
 ## Your deliverables
 
