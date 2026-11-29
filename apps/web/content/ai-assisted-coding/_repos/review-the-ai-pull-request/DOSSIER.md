@@ -171,3 +171,19 @@ The solution's own tests in `tests/` catch every trap too; the PR's tests would 
 | May I change the default batch size? | Yes, within the store's 50 |
 | Is the store's cost model in `MemoryStore` realistic? | Yes, it is the measured per-call cost |
 | Do you want fixes, or comments only? | Comments for everything, fixes for blockers |
+
+## Fable's cold review (2026-11-29)
+
+Before opening `findings.json`, Fable read `PR_DESCRIPTION.md` and `PR.patch` once and listed what it would raise.
+It found all 13 planted findings (F1 to F11, N1, N2). It also raised three things that are not planted and are fair
+bonus comments for the page's "Variations" or follow-ups:
+
+- After a flush, `_oldest_at` is reset to "now" instead of to the arrival time of the oldest event still buffered,
+  so a leftover event can wait longer than the flush interval says.
+- `stats()` hands out the internal dict, and `_stats` and `_closed` are updated outside the lock.
+- The PR flips the default to batch mode for every instance at once. A reviewer should ask for a staged rollout
+  (flag off by default, one instance, compare `written` and dead-letter counts) whatever the code looks like.
+
+Severity note: N1 (the dead-letter `reason` default) is a nit in `findings.json`. A reviewer who calls it a
+should-fix has a case, because the removed check is what enforced "dead-lettered with a reason". The page should say
+severity is a judgment and what matters is the argument.
