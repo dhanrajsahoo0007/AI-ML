@@ -1,0 +1,156 @@
+{
+  "slug": "order-refund-service",
+  "title": "Order refund service",
+  "kind": "debug",
+  "minutes": 60,
+  "language": "python",
+  "package": "kettle",
+  "modelled_on": "DoorDash AI-assisted engineering working session (official format, read second-hand through a summary) and several candidate reports of DoorDash refund-workflow tasks via PracHub, 2026 (not official)",
+  "parts": [
+    {
+      "id": 1,
+      "title": "Refunded twice: trace one refund through both services and fix it",
+      "minutes": 15,
+      "tests": ["tests.test_part1"],
+      "checks": ["checks.test_part1"]
+    },
+    {
+      "id": 2,
+      "title": "Decision rules: refund, close or escalate, from the support policy",
+      "minutes": 12,
+      "tests": ["tests.test_part2"],
+      "checks": ["checks.test_part2"]
+    },
+    {
+      "id": 3,
+      "title": "Partial refunds, exact money, a cap on the whole order",
+      "minutes": 13,
+      "tests": ["tests.test_part3"],
+      "checks": ["checks.test_part3"]
+    },
+    {
+      "id": 4,
+      "title": "Retry-safe end to end: explicit states, resume, escalate the unknown",
+      "minutes": 12,
+      "tests": ["tests.test_part4"],
+      "checks": ["checks.test_part4"]
+    }
+  ],
+  "starter_expected_failing": [
+    "tests.test_part1.TestIncidentSup2291.*",
+    "tests.test_part2.*",
+    "tests.test_part3.*",
+    "tests.test_part4.*",
+    "checks.test_part1.TestLostAnswer.test_retry_after_a_lost_answer_refunds_once",
+    "checks.test_part1.TestLostAnswer.test_retry_reports_the_refund_payments_made",
+    "checks.test_part1.TestLostAnswer.test_same_ticket_sent_twice_is_one_refund_reported_as_paid_both_times",
+    "checks.test_part1.TestLostAnswer.test_two_lost_answers_still_refund_once",
+    "checks.test_part2.*",
+    "checks.test_part3.TestAmounts.*",
+    "checks.test_part3.TestCapPerOrder.*",
+    "checks.test_part3.TestPaymentsCap.test_payments_cap_counts_every_earlier_refund",
+    "checks.test_part3.TestPaymentsCap.test_payments_refuses_a_refund_beyond_what_is_left",
+    "checks.test_part4.*"
+  ],
+  "planted_bugs": [
+    {
+      "id": "B1",
+      "file": "kettle/payments_client.py",
+      "line": 34,
+      "what": "The idempotency key includes requested_at, which the retry loop resets to the clock before every attempt. A retry after a lost answer is a new key, so payments makes a second refund. The comment gives a confident wrong reason (keeping two agent refunds on one ticket apart).",
+      "exposed_by": [
+        "tests.test_part1.TestIncidentSup2291.test_lost_answer_then_retry_refunds_once",
+        "checks.test_part1.TestLostAnswer.test_retry_after_a_lost_answer_refunds_once",
+        "checks.test_part1.TestLostAnswer.test_two_lost_answers_still_refund_once"
+      ]
+    },
+    {
+      "id": "B2",
+      "file": "kettle/payments_client.py",
+      "line": 65,
+      "what": "Only 201 counts as success. A 200 (payments replaying a refund it already made) raises PaymentsError, so the workflow records the refund as failed and closes the ticket as refund_failed while the money has moved. It hides behind B1: once the key is fixed, every retry after a lost answer gets a 200 and lands here.",
+      "exposed_by": [
+        "checks.test_part1.TestLostAnswer.test_same_ticket_sent_twice_is_one_refund_reported_as_paid_both_times",
+        "tests.test_part1.TestIncidentSup2291.test_ticket_reports_the_refund_payments_made"
+      ]
+    },
+    {
+      "id": "B3",
+      "file": "kettle/support.py",
+      "line": 87,
+      "what": "Facts measure lateness from the live ETA, with a confident comment, instead of the promised time that the orders docstring and policy v3 name. An order whose ETA slipped looks on time and gets no refund. Every visible test passes with it in place.",
+      "exposed_by": [
+        "checks.test_part2.TestFactsFromTheOrder.test_lateness_is_measured_from_the_promised_time_not_the_eta",
+        "checks.test_part2.TestFactsFromTheOrder.test_lateness_counts_whole_minutes_rounded_down"
+      ]
+    }
+  ],
+  "traps": [
+    {
+      "id": "t1-key-per-attempt",
+      "what": "The fix for B1 that looks right: the key loses the timestamp but gains the attempt number, so it is deterministic and still different on every retry. The per-order cap hides it on a full refund (payments declines the second one, so the ticket is wrongly escalated), and a partial refund is paid twice.",
+      "reported": true,
+      "source": "Reported: DoorDash timeout refund workflow, one candidate report via PracHub (research/fintech-real-work.md item 10: the key must come only from the order and the refund), and a refund committed just before an HTTP timeout (item 9, several reports)",
+      "fails": [
+        "tests.test_part1.TestIncidentSup2291.test_ticket_reports_the_refund_payments_made",
+        "checks.test_part1.TestLostAnswer.test_retry_reports_the_refund_payments_made",
+        "checks.test_part1.TestLostAnswer.test_two_lost_answers_still_refund_once",
+        "checks.test_part4.TestRetries.test_lost_answer_on_a_partial_refund_pays_once",
+        "checks.test_part4.TestUnknownOutcome.test_server_error_after_the_refund_was_made_is_not_a_failure"
+      ]
+    },
+    {
+      "id": "t2-resend-without-asking",
+      "what": "Resume trusts its own row: a pending or unknown refund is sent again with the same key, without asking payments whether it already made it. That holds for 24 hours. A resume or a re-sent ticket a day later meets a key payments has forgotten, and a partial refund is paid twice.",
+      "reported": true,
+      "source": "Reported: DoorDash timeout refund workflow, one candidate report via PracHub (research/fintech-real-work.md item 10: check stored state and refunds already emitted before calling the payment client); the 24-hour key expiry that makes it bite is our design",
+      "fails": [
+        "checks.test_part4.TestCrashes.test_resume_a_day_later",
+        "checks.test_part4.TestCrashes.test_ticket_sent_again_a_day_after_a_crash"
+      ]
+    },
+    {
+      "id": "t3-round-each-line",
+      "what": "Each line's share is rounded to the cent before summing, instead of rounding the exact total once. 50% of two 3.45 items becomes 3.46, 25% of three 2.30 items becomes 1.74. The visible tests use amounts that divide evenly, so they pass.",
+      "reported": true,
+      "source": "Reported in another round: Rippling courier pay, 6 candidate reports via PracHub (research/scenarios-first-pass.md item 14: rounding each delivery instead of once); applying it to partial refunds is our design",
+      "fails": [
+        "checks.test_part3.TestAmounts.test_late_refund_is_a_quarter_of_the_food_rounded_once",
+        "checks.test_part3.TestAmounts.test_wrong_items_get_half_their_price_rounded_once"
+      ]
+    },
+    {
+      "id": "t4-timeout-means-failed",
+      "what": "After three attempts with no answer, the workflow decides payments is down and marks the refund declined, a final state, without looking it up. The ticket says the refund failed, resume never settles it, and the order looks refundable to anyone who reads support's records, even when payments made the refund.",
+      "reported": false,
+      "source": "Our design of the mistake; the theme is reported: DoorDash two-service refund round, several reports via PracHub (research/fintech-real-work.md item 9: declines and timeouts, a refund committed just before an HTTP timeout)",
+      "fails": [
+        "checks.test_part4.TestUnknownOutcome.test_resume_settles_an_unknown_refund_without_paying_twice",
+        "checks.test_part4.TestUnknownOutcome.test_server_errors_until_the_end_are_escalated_then_settled",
+        "checks.test_part4.TestUnknownOutcome.test_unknown_after_the_retries_is_escalated_not_closed",
+        "checks.test_part4.TestUnknownOutcome.test_unknown_that_never_reached_payments_is_paid_by_resume"
+      ]
+    },
+    {
+      "id": "t5-cap-per-request",
+      "what": "Payments keeps checking each refund against the whole charge, as it did when only full refunds existed. Support's own clamp hides it end to end, but two callers asking for 30.00 and 15.00 on a 41.00 charge both get paid.",
+      "reported": false,
+      "source": "Our design; partial refunds are a reported DoorDash follow-up (research/service-debugging.md item 5, one report); the mistake is modelled on the 'missing corner case' category in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13)",
+      "fails": [
+        "checks.test_part3.TestPaymentsCap.test_payments_cap_counts_every_earlier_refund",
+        "checks.test_part3.TestPaymentsCap.test_payments_refuses_a_refund_beyond_what_is_left"
+      ]
+    },
+    {
+      "id": "t6-server-error-means-declined",
+      "what": "A 500 from payments is read as a refusal: the refund is marked declined and never retried, though payments made it before it failed. The unknown error is swallowed into a final 'no', and the agent who picks up the ticket is told no money moved.",
+      "reported": false,
+      "source": "Our design, backed by CodeRabbit, State of AI vs Human Code, Dec 2025 (code-review-and-ai-defects.md Part C, row 1: error-handling issues nearly 2x in AI co-authored PRs, swallowed exceptions)",
+      "fails": [
+        "checks.test_part4.TestUnknownOutcome.test_server_error_after_the_refund_was_made_is_not_a_failure",
+        "checks.test_part4.TestUnknownOutcome.test_server_errors_until_the_end_are_escalated_then_settled"
+      ]
+    }
+  ],
+  "max_seconds": 30
+}
