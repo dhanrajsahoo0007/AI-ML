@@ -1,0 +1,7 @@
+title: "Library app: the layers a request passes, and what each part touches"
+alt: "A grid with twelve rows and five columns. The rows follow one GET /books request outside in: the front end, which renders the summary as sent; app.py's Library.handle; api.py's list_books; web.py's params and error body; search.py, a stub for LIB-204; service.py, which builds the rows and hides the Reserve Vault; metrics.py, the summary line; models.py, with a LIB-158 note; config.py and textutil.py, the codes and fold; store.py and the data files, 57 of 60 titles shown; tests and checks, 5 of 17 tests erroring; and DECISIONS.md. Column one is the reading pass. Part 1 reuses the error body, keeps the vault scope, sends codes not labels and marks each decision asked or assumed. Part 2 filters before the total in list_books and adds Criteria and a parser in search.py, reusing ParamError and fold, with 5 search tests. Part 3 rules out the front end, reads the ticket's two suspects, metrics.py and models.py, and traces all five numbers in list_books, where a ring marks the place to look; a note says LIB-212 has two causes on this path. Part 4 adds unit tests, a fixture and a mutation check that wraps Library.handle."
+caption: "Which layers each part touches, outside in. Part 3 marks where to look, not what is wrong."
+tags:
+  - ai-assisted-coding
+  - codebase-map
+created: 2026-11-30

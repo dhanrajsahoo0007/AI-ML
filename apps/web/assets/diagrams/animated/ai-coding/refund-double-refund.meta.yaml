@@ -1,0 +1,10 @@
+title: "SUP-2291: commit, lost answer, retry with a new key"
+alt: "A sequence with four lanes: order-support, PaymentsClient, the fake network and payments, for ticket SUP-2291 on order K-10482, a full refund of 39.84. Step 1, the starter: attempt 1 sends key ending 1794945130000; payments commits refund rf_0001, but the answer is lost after 2 seconds. The client sleeps 0.5 seconds, sets requested_at to the clock again and sends attempt 2 with a key ending 1794945132500. Payments sees a new key and commits rf_0002, so the ledger holds two refunds of 39.84, and support records rf_0002 as done. Step 2, with only the key fixed: attempt 2 sends the same key, payments answers 200 with a replay of rf_0001, the client raises PaymentsError because it accepts only 201, and the ticket is closed as refund_failed although the money moved. Step 3, the fix: the key is rf:K-10482:SUP-2291 on every attempt, the 200 replay counts as success, and the ticket reports rf_0001, the one refund in the ledger."
+caption: "SUP-2291 traced: the refund commits, the answer is lost, the retry carries a new key. Steps 2 and 3 are the bug behind it and the fix."
+tags:
+  - ai-assisted-coding
+  - idempotency
+  - debugging
+access: free # free | premium (premium is never written to public/)
+source: original
+created: 2026-11-30

@@ -2,27 +2,926 @@
 title: "Library App: Debug and Extend"
 description: "Clarify vague requirements, build search filters, fix a metric that comes out wrong, and add the tests that prove it."
 icon: book-open
-status: outline
+updated: 2026-11-30
 ---
 
-> **Outline.** This topic is planned and will be written up in a future iteration.
+<InterviewPrompt
+  prompt="Librarians at Wrenfield Libraries say the book table is too long. Product sent a note, PRODUCT_REQUEST.md, and nobody from product is free today, so turn its gaps into written decisions first. Then add a text search and two dropdowns to GET /books, fix bug LIB-212 (the numbers above the table are wrong when a filter is on) without changing the response, and leave tests that would have caught it. Use any AI; be ready to say what you checked first."
+  level="Senior"
+  minutes={60}
+  tests={[
+    "Turning a vague request into decisions",
+    "Filtering before counting and paging",
+    "Debugging through the right layer",
+    "Tests that fail when the bug returns",
+  ]}
+  clarify={[
+    { q: "Is a blank search or dropdown a filter?", a: "No. Blank, or the param left out, means All." },
+    { q: "How long may the search text be?", a: "100 characters after trimming; longer is a 400 naming q." },
+    { q: "Can a search reveal stock held only in the Reserve Vault?", a: "Never." },
+    { q: "Is a copy due today overdue?", a: "No. Overdue means due before today." },
+    { q: "May I change any module?", a: "Yes, except the names in the README's interface." },
+  ]}
+  outOfScope={["Saved searches, column sorting and ISBN search", "The dropdown labels and the front end", "A search index"]}
+/>
 
 ## The round at a glance
 
+| Item | This scenario |
+| --- | --- |
+| Modelled on | An online assessment reported at Instacart by three candidates, May to September 2026. Candidate reports via PracHub; not official |
+| Reported shape | Five parts in 90 minutes on a large library app: an "AI product manager" chat, search and two dropdowns, a wrong metric to debug, then reminders and holds (several reports; the debugging part, one to three) |
+| Tooling model | Reported: CodeSignal, Claude Code required. Here: your own editor and AI |
+| Minutes and parts | 60 minutes, 4 parts: the first three reported parts in Python, plus a tests part |
+| What the AI may do | Here: anything you can explain. Reported: no pasting the AI PM's answers into Claude, and no AI in the debugging part (one research pass) |
+| What is graded | Reported: opaque; scores of 844 and 650 (several reports). Here: decisions that hold, the right layer, tests that catch the bug |
+| What is ours | Wrenfield Libraries, `wrenlib`, all data and code, a written request in place of the AI PM, the 60-minute cut, and AI in the debugging part |
+
+New to the format? Read [How the Round Works](/ai-assisted-coding/guide/how-the-round-works).
+
 ## The codebase
+
+<FileTree
+  root="library-app-debug-and-extend/"
+  items={[
+    { path: "README.md", note: "The brief, ticket LIB-212, the interface; ends with answers", tag: "read" },
+    { path: "PRODUCT_REQUEST.md", note: "LIB-204: the request from product", tag: "read" },
+    { path: "DECISIONS.md", note: "Your Part 1 template", tag: "edit" },
+    { path: "wrenlib/app.py", note: "create_app, Library.handle and the routes", tag: "read" },
+    { path: "wrenlib/api.py", note: "One handler per route; list_books is the table", tag: "bug" },
+    { path: "wrenlib/service.py", note: "The query layer: visibility, branch, order, pages", tag: "read" },
+    { path: "wrenlib/metrics.py", note: "The summary line and the managers' reports", tag: "read" },
+    { path: "wrenlib/models.py", note: "Records; Loan.is_overdue carries a LIB-158 note", tag: "read" },
+    { path: "wrenlib/search.py", note: "LIB-204: a stub that refuses q, genre and format", tag: "edit" },
+    { path: "wrenlib/web.py", note: "Param parsing and the shared error body", tag: "read" },
+    { path: "wrenlib/textutil.py", note: "fold(): the case-free, accent-free form of a string", tag: "read" },
+    { path: "wrenlib/config.py", note: "Page sizes, genre and format codes", tag: "read" },
+    { path: "wrenlib/store.py", note: "Loads and checks the four data files" },
+    { path: "wrenlib/__main__.py", note: "Sends one request from the shell" },
+    { path: "data/books.json", note: "60 titles; 57 are on public shelves" },
+    { path: "tests/test_books_api.py", note: "12 tests for what is live: all pass", tag: "test" },
+    { path: "tests/test_search.py", note: "5 tests for LIB-204: error until built", tag: "test" },
+    { path: "checks/test_part3_summary.py", note: "Grader: 51 checks in 4 files, run at the end", tag: "test" },
+    { path: "checks/mutant_runner.py", note: "Puts LIB-212 back for the Part 4 check", tag: "test" },
+  ]}
+/>
+
+`wrenlib/` is 725 lines in 12 files; the reference changes two.
+
+| File | Lines | Changed in the reference |
+| --- | --- | --- |
+| `api.py` | 111 | Parts 2 and 3 |
+| `search.py` | 13 | Part 2 |
+| `service.py`, `metrics.py`, `models.py` | 115, 85, 65 | No |
+| `web.py`, `textutil.py`, `config.py` | 60, 18, 15 | No; reused in Part 2 |
+
+<Download id="downloads/ai-coding-library-app-debug-and-extend-starter" />
+
+From the unzipped folder, Python 3.10 or newer, no installs:
+
+```bash
+python3 -m unittest discover -s tests -t .     # the team's tests: on the starter, 17 run, 5 errors
+python3 -m unittest discover -s checks -t .    # the grader suite: 51 checks, only at the end
+```
+
+<AnimatedDiagram
+  spec="animated/ai-coding/library-codebase-map"
+  stepper
+  minWidth={720}
+  caption="The layers one GET /books request passes, outside in, and what each part touches. Step 4 marks where to look."
+/>
+
+What to notice: the rows follow one request from the browser to the data files, so the map doubles as a reading
+order. Every code change lands in `search.py`, `api.py` or `tests/`. Step 4 rings the handler that builds the five
+numbers; the ticket's two suspects are marked to read, not to fix.
 
 ## Read before you prompt
 
+1. **The README, up to its answers table.** Write your own questions first.
+2. **`PRODUCT_REQUEST.md`.** Mark the labels: "crime", "kids' books", "print", "audio", "fast".
+3. **The team's tests, then the README's example request.** 12 pass, 5 error. Read every number it returns.
+4. **`api.list_books`, then `service.visible_rows`.** Note the order of the steps and the rows each number uses.
+5. **`web.py` and `config.py`.** Blank means "All"; a bad value is a 400 with `invalid_param`.
+6. **The ticket's suspects, `metrics.py` and `models.py`.** Judge them after step 4.
+
+What a strong candidate notices:
+
+- The request speaks in labels; `config.GENRES` stores codes such as `mystery`.
+- 13 copies sit in a staff-only Reserve Vault; any filter runs inside that scope.
+- `service.search_titles` looks reusable. Read its body first.
+- The 12 live tests pass with LIB-212 in place.
+
+| Ask in minutes 0 to 5 | Assumed answer |
+| --- | --- |
+| Which fields does the search cover? Do case and accents matter? | Title and author; neither matters |
+| How do the search, the dropdowns and the branch picker combine? | AND |
+| What do the dropdowns send? | Codes from `config.py`; labels are undecided |
+| What should the five numbers above the table cover? | Every matching title, on every page |
+| May the response change shape? | No |
+
+<PremiumBreak />
+
+## Part 1: Pin down the request in DECISIONS.md
+
+**Goal.** Each gap in `PRODUCT_REQUEST.md` as one written decision, marked asked or assumed.
+
+**Time.** 8 minutes, then stop.
+
+**Do by hand**
+
+- Every decision and its mark.
+- Labels into codes: "crime" is `mystery`; "print" is no code at all.
+
+**Delegate**
+
+- Reading the conventions the code already has.
+
+<PromptExchange
+  verdict="reject"
+  why="The README forbids it, and the reported round banned pasting the AI PM's answers into Claude. Our runs, given the whole brief, decided every question silently and asked none."
+  tool="Any assistant"
+>
+  <Prompt>
+    Here is PRODUCT_REQUEST.md. Fill in DECISIONS.md with sensible answers. (The whole request follows.)
+  </Prompt>
+  <AiReply>
+    Every line filled in, confidently. None is marked asked.
+  </AiReply>
+</PromptExchange>
+
+<PromptExchange
+  verdict="accept"
+  why="A reading task you check line by line. Three decisions become what the code already does, which is easier to defend than a guess."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `web.py`, `config.py` and `service.visible_rows`, list with line numbers: what a blank param means, the error
+    body, the genre and format codes, and which branches never show. Change nothing.
+  </Prompt>
+  <AiReply>
+    Blank is the default, or "All" for `branch_param`; a bad value is a 400 with `invalid_param`; `config.py` lines
+    14 and 15 hold the codes; only public branches count.
+  </AiReply>
+</PromptExchange>
+
+From request to decision:
+
+| The request says | Decision | What it changes |
+| --- | --- | --- |
+| "part of a title (or the author, if that is easy)" | Title and author (asked) | What `matches()` reads |
+| "narrows down as you type" | No case or accents; every word must appear (asked) | `fold()` on both sides, `all()` over words |
+| "crime, sci-fi, kids' books" | Codes from `config.GENRES` (asked) | `genre=crime` is a 400 |
+| Nothing | AND, with the branch picker too (asked) | No `any()` anywhere |
+| "It has to feel fast" | On the server, before pages (assumed) | The filter runs before `total` |
+| Nothing | The five numbers follow every filter (asked) | Where the summary is computed |
+| Nothing | Over 100 characters after trimming is a 400 (assumed) | `ParamError` naming `q` |
+
+The reference's 11 lines are 7 asked and 4 assumed. Its dropdowns, lines 17 to 24:
+
+```markdown
+## The two dropdowns
+
+- Which field each one filters, and the values it sends: `genre` and `format`, sending the codes already in
+  `config.GENRES` and `config.FORMATS`. The request's words ("crime", "kids", "print", "audio") are labels, not
+  codes; labels are undecided, so the API must not depend on them. **Asked.**
+- "All", or nothing picked: blank or missing means any, the same convention as the existing branch picker.
+  **Assumed**, from `web.branch_param`.
+- Together with each other, with the search and with the branch picker: AND. **Asked.**
+```
+
+**Verify.** No test grades this file. Read the answers table: a wrong line marked assumed did its job.
+
+**What the interviewer is watching**
+
+- Questions said with the code they change.
+- The stop at minute 8.
+
+<Callout title="Trap: the requirements part eats the round" tone="orange" icon="triangle-alert">
+  One candidate's report says they spent too long on requirements. Stop at 8 minutes and mark the rest assumed.
+</Callout>
+
+## Part 2: Search and two dropdowns on GET /books
+
+**Goal.** `q`, `genre` and `format` filtered on the server before pagination, joined with AND, ignoring case and
+accents.
+
+**Time.** 20 minutes.
+
+**Do by hand**
+
+- Where the filter runs: inside the scope, before `total` and the page cut.
+- The contract: `parse_criteria(query)` returns a `Criteria` or raises `ParamError`.
+
+**Delegate**
+
+- `Criteria.matches()` and the dropdown check, modelled on `web.branch_param`.
+
+<PromptExchange
+  verdict="accept"
+  why="One file, the decisions as a contract, the helpers named. Trimming first matters: our large-model run, without the answers table, failed the grader's 100-character check on that boundary."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `wrenlib/search.py`, add a frozen `Criteria(words, genre, format)` with `matches(row)`, and
+    `parse_criteria(query)`. Text: trim, then at most 100 characters, else `ParamError("q", ...)`; fold with
+    `textutil.fold`; every word must appear in the title or author. Dropdowns: blank is `None`, else a code from
+    `config.GENRES` or `config.FORMATS`, else `ParamError`. All AND. No other file.
+  </Prompt>
+  <AiReply>
+    `matches()` checks genre, then format, then every word in the folded title and author; `_choice()` reads both
+    dropdowns. 58 lines.
+  </AiReply>
+</PromptExchange>
+
+<PromptExchange
+  verdict="fix"
+  why="True, and q=harbour now shows 3 rows under a summary of 57 titles: the ticket's own words. The summary is still computed above every filter. Say so, commit, and make it Part 3's first fix."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `api.list_books`, call `search.parse_criteria(query)` inside the existing `try`, delete `refuse_new_params`,
+    and keep only rows where `criteria.matches(row)`, before `total` and the page cut. Run `tests.test_search`.
+  </Prompt>
+  <AiReply>
+    Added the filter under the branch filter. `tests.test_search`: 5 of 5 pass, and all 17 team tests pass.
+  </AiReply>
+</PromptExchange>
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_search -v              # Ran 5 tests ... OK
+python3 -m wrenlib "GET /books?q=calderon"            # total 4: two titles, each in two formats
+python3 -m wrenlib "GET /books?genre=crime"           # status 400, invalid_param, param genre
+```
+
+**What the interviewer is watching**
+
+- "Before pagination", said before the AI writes it.
+- `fold` and `ParamError` reused, not rewritten.
+
+<Callout title="Traps: filtering one page, and OR between the dropdowns" tone="orange" icon="triangle-alert">
+  Both reported (several reports). Filtering while the page is built shows 2 of 3 `harbour` titles, with `total` 57;
+  the team's tests catch it. `any()` over the dropdowns gives 16 rows for mystery with audiobook, not 1; no team test
+  sets both.
+</Callout>
+
+## Part 3: Bug LIB-212, the numbers above the table
+
+**Goal.** Rows, `total` and all five numbers agree under every filter and on every page.
+
+**Time.** 15 minutes.
+
+**Do by hand**
+
+- Reproduce before reading the ticket's theory; check all five numbers.
+- The fix: two lines move.
+
+**Delegate**
+
+- The trace: which rows each number comes from.
+
+<PromptExchange
+  verdict="reject"
+  why="It may well be right: both our runs found both causes from one prompt. But the README forbids pasting the ticket, and you could not say what you checked first, or why."
+  tool="Any assistant"
+>
+  <Prompt>
+    Here is ticket LIB-212. Fix it. (The whole ticket follows.)
+  </Prompt>
+  <AiReply>
+    Moved the summary below the filters; overdue now covers every matching row. All tests pass.
+  </AiReply>
+</PromptExchange>
+
+<PromptExchange
+  verdict="accept"
+  why="The AI reads and you decide. Each claim is a line you check in seconds, and the fix stays yours to explain."
+  tool="IDE assistant"
+>
+  <Prompt>
+    Read `api.list_books` only. For `total` and each key of `summary`, give the line that computes it and the rows it
+    is computed from at that point. Change nothing.
+  </Prompt>
+  <AiReply>
+    `titles` to `on_loan`: line 36, while `filtered` still holds every visible title. `total`: after the filters.
+    `overdue`: a sum over `page_rows`, the current page.
+  </AiReply>
+</PromptExchange>
+
+The trace, from the wrong number on the screen to the line (starter line numbers):
+
+1. **The screen.** Elm Street picked: 23 rows under "57 titles".
+2. **Rule out the front end.** It renders `body.summary` as sent, so ask the backend:
+
+```bash
+python3 -m wrenlib "GET /books?branch=elm&page_size=5"   # starter: total 23, summary.titles 57, overdue 1
+python3 -m wrenlib "GET /reports/branches"               # Elm Street: 26 copies, 18 available, 8 on loan, 4 overdue
+```
+
+3. **Find who writes the numbers.** `grep -n "summary" wrenlib/*.py` prints five lines, all in `api.py`.
+4. **Read lines 35 to 43.** Line 36 counts before the branch filter, and a search added below line 38 lands after it
+   too. Line 43 sums overdue over one page: 7 on page 1, against 15 in the branch report.
+
+```python
+    filtered = service.visible_rows(app.catalog, app.today)
+    summary = metrics.header_counts(filtered)
+    if branch is not None:
+        filtered = service.visible_rows(app.catalog, app.today, branch=branch.id)
+
+    total = len(filtered)
+    page_rows = service.paginate(filtered, page, page_size)
+    # LIB-171: overdue joined the summary line in October. The rows already carry it.
+    summary["overdue"] = sum(row.overdue for row in page_rows)
+```
+
+5. **Clear the suspects.** `metrics.header_counts` sums what it is given: right function, wrong rows. The list never
+   calls `Loan.is_overdue`. Reverting LIB-158 moves the network's overdue from 15 to 17, fails the team's
+   `test_branch_report_network_totals`, and leaves LIB-212 as it was.
+
+Why the first suspicion is the wrong layer: a wrong number comes from the code that shows it, computes it, or picks
+its input. The ticket blames the first two; only the handler picks the rows. Reports describe a candidate who blamed
+the front end first (one to three reports).
+
+<AnimatedDiagram
+  spec="animated/ai-coding/library-filter-aggregate-paginate"
+  stepper
+  minWidth={720}
+  caption="The README's example request through both orders. Only filter, then count, then page matches the rows."
+/>
+
+What to notice: in step 2 the starter counts before the branch filter, then sums overdue over the five rows on
+screen, so two numbers are wrong for two different reasons. Step 3 feeds `total`, the summary and the page from one
+list. Step 4 checks the fixed row against a source that never passes through `list_books`.
+
+The fix is the reported order, filter, then aggregate, then paginate (one to three reports), in the same response
+shape. Lines 39 to 51 of `solution/wrenlib/api.py`:
+
+```python
+    rows = service.visible_rows(app.catalog, app.today, branch=branch.id if branch else None)
+    rows = [row for row in rows if criteria.matches(row)]
+
+    summary = metrics.header_counts(rows)
+    summary["overdue"] = sum(row.overdue for row in rows)  # LIB-171, over every matching row
+    page_rows = service.paginate(rows, page, page_size)
+    return ok({
+        "items": [book_item(row) for row in page_rows],
+        "page": page,
+        "page_size": page_size,
+        "total": len(rows),
+        "summary": summary,
+    })
+```
+
+**Verify**
+
+```bash
+python3 -m wrenlib "GET /books?branch=elm&page_size=5"   # total 23, summary 23, 26, 18, 8, 4
+python3 -m unittest tests.test_books_api -v              # Ran 12 tests ... OK, unchanged
+```
+
+**What the interviewer is watching**
+
+- What you checked first, and why.
+- Five numbers checked against a second source.
+
+<Callout title="Traps: fixing it where the ticket points, and counting the page" tone="orange" icon="triangle-alert">
+  Reported (one to three reports): duplicated filter logic, aggregating after pagination, a changed response. Filters
+  copied into `metrics.py` with `lower()` drift: `q=calderon` shows 4 rows above 0 titles. A summary of `page_rows`
+  changes as you page.
+</Callout>
+
+## Part 4: Tests that would have caught it
+
+**Goal.** Unit tests for the filter rules, and endpoint tests through `create_app(...).handle(...)` on a fixture
+where every filter changes the summary.
+
+**Time.** 12 minutes.
+
+**Do by hand**
+
+- The fixture: for each filter, a book it removes with a copy on loan.
+- The bug put back once, by hand.
+
+**Delegate**
+
+- The unit-test tables, and the fixture JSON once you have said what it holds.
+
+<PromptExchange
+  verdict="fix"
+  why="Both books match every filter, so the summaries are equal and every test passes with LIB-212 put back. This is trap t7, which our runs avoided. Ask for a book each filter removes."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `tests/test_summary_regression.py`, write LIB-212 regression tests: a small fixture in a temporary folder,
+    `create_app(folder, TODAY).handle(...)`, and the whole summary checked for `genre`, `format`, `q` and `branch`.
+  </Prompt>
+  <AiReply>
+    Two poetry audiobooks by Ada Moss, both with "Garden" in the title, at one branch. Nine tests; all pass.
+  </AiReply>
+</PromptExchange>
+
+Reports name such a fixture as a grading point (one to three reports). The reference's, lines 1 to 13:
+
+```python
+"""LIB-212 regression tests: the summary above the table follows every filter, on every page.
+
+They go through create_app(...).handle(...), the way the front end does. The fixture is built so that every
+filter used here changes every summary it touches: with the summary computed before the filters, each of
+these tests fails.
+
+    R4 Garden of Clocks   Clara Jiménez  mystery  book       south x2   K6 due today
+    R1 River Songs        Ada Moss       poetry   book       north x2   K1 overdue
+    R2 River Songs        Ada Moss       poetry   audiobook  south      K3 on loan
+    R5 Stone and Salt     Dev Rana       history  dvd        north
+    R3 The Night Garden   Ben Okoro      fiction  book       north, south   K5 overdue
+    R6 Old Maps           Eve Lund       history  book       store only (never shown)
+"""
+```
+
+- Each filter removes a book with a copy on loan, so `on_loan` moves, not only `titles`.
+- Overdue sits on R1 and R3, so a one-row page never holds both.
+- K6 is due on `TODAY` and is not overdue; R6 never shows.
+
+The fixture also tests itself (lines 71 to 74):
+
+```python
+    def test_the_fixture_makes_every_filter_change_the_summary(self):
+        self.assertEqual(self.books()["summary"], EVERYTHING)
+        for query in ({"genre": "poetry"}, {"q": "garden"}, {"format": "audiobook"}, {"branch": "north"}):
+            self.assertNotEqual(self.books(**query)["summary"], EVERYTHING, query)
+```
+
+**The mutation idea.** A regression test proves something only if it fails when the bug comes back. Move the
+`header_counts` line above the filter: 6 of the reference's 41 tests fail.
+
+**The grader's check.** `checks/test_part4_your_tests.py` runs your `tests/` in a fresh process (30 seconds at
+most), clean and on two copies from `checks/mutant_runner.py`:
+
+| Run | What the copy does | Reference tests that fail |
+| --- | --- | --- |
+| Clean | Nothing | 0 of 41 |
+| `every` | Returns the summary of the same request without `branch`, `q`, `genre` and `format` | 8 |
+| `search` | The same without `q`, `genre` and `format` | 7 |
+
+A test catches the bug if it passes clean and fails on a copy; each copy needs one. Only `Library.handle` is
+replaced, so a test that mocks `header_counts` never sees it.
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_search_logic tests.test_summary_regression -v   # Ran 24 tests ... OK
+python3 -m unittest checks.test_part4_your_tests -v                           # Ran 2 tests ... OK
+python3 -m unittest discover -s checks -t .                                   # at minute 58: Ran 51 tests ... OK
+```
+
+**What the interviewer is watching**
+
+- The fixture explained book by book.
+- The mutation shown, not claimed.
+
+<Callout title="Trap: the blind fixture" tone="orange" icon="triangle-alert">
+  A fixture where every book matches every filter passes with LIB-212 put back. Only the two mutation checks see it.
+</Callout>
+
 ## Where the AI goes wrong
+
+**Not where the reports suggest.** On 30 November 2026 we gave two models the starter without `checks/` or the
+answers table, and one instruction: do the task, ask nothing. One run of two models, not a benchmark.
+
+Both finished from that one prompt: Claude Haiku passed 51 of 51 checks, Claude Opus 50 of 51. Both went straight
+to the handler in `api.py`, found both defects and fell into **none of the seven traps** below. Both proved their own
+tests by putting the bug back.
+
+What our runs got wrong:
+
+| What happened | Small model | Large model | Why it costs points |
+| --- | --- | --- | --- |
+| Open product questions | Decided 7, silently | Decided 9, adding rules on control characters and `all` | Asking them is Part 1's job |
+| A boundary the brief never states | Passed | Failed `test_search_text_up_to_100_characters_is_accepted` | The answer: 100 characters after trimming |
+
+Their answers matched the table. In a live round, those are the questions the interviewer waits to hear.
+
+What candidates report, and the wrong answers in `traps/` (our runs made none):
+
+| Trap | Source | Looks like | The check that catches it | Team tests |
+| --- | --- | --- | --- | --- |
+| t1 Filter the loaded page | Several reports | 2 of 3 `harbour` titles, `total` 57 | `test_total_counts_every_match_not_one_page` | Catch it |
+| t2 OR between dropdowns | Several reports | Mystery with audiobook: 16 rows, not 1 | `test_both_dropdowns_must_match` | Miss it |
+| t3 Filters copied into `metrics.py` | One to three reports | 4 rows above 0 titles | `test_search_narrows_the_summary` | Miss it |
+| t4 Summary from the page | One to three reports | Numbers change as you page | `test_summary_is_the_same_on_every_page` | Miss it |
+| t5 Case-sensitive search | Our design, after a study | `harbour` finds nothing | `test_a_title_word_matches_in_any_case` | Miss it |
+| t6 Old numbers kept, nested | Reported rule; nesting ours | `summary.titles` is gone | `test_summary_keys_and_types_are_unchanged` | Catch it |
+| t7 Blind fixture | Reported grading point | Tests pass with the bug back | Both mutation checks | Miss it |
+
+Lessons, each from one candidate's account:
+
+| Lesson | Reliability | Here |
+| --- | --- | --- |
+| Too long on requirements | One report | An 8-minute stop |
+| Running every test froze the page | One report, both research passes | One module at a time |
+| Two agents in the same files broke the build | One report, both research passes | One AI session |
+| Commit after every feature | One report | A commit per part |
+
+What studies say (studies, not our observations):
+
+- **GitClear, Feb 2025** (vendor study): duplicated code blocks up 8x in 2024 (t3).
+- **Tambon et al., Mar 2024** (333 bugs from three code models): "missing corner case" and "non-prompted
+  consideration" among 10 categories (t5, t6).
+- **Test-smell studies, 2024** (preprints): weak assertions; one generated suite scored 0% on mutation testing (t7).
+
+The conclusion: a current model writes this search and finds this bug from one prompt, so **the round is not won
+there**. It is won on what the models skipped: the questions, a trace you can say aloud, and tests proved by putting
+the bug back.
+
+An assistant's summary of a LIB-212 fix. Pick the sentences you would not accept.
+
+<SpotTheFlag
+  title="Spot the red flags in the AI's summary"
+  prompt="Summarise your fix for LIB-212."
+  sentences={[
+    {
+      text: "Root cause: metrics.header_counts ignored the filters, so it now applies q, genre and format itself.",
+      flag: "header_counts is correct; its caller passed the wrong rows. A second copy of the rules drifts: q=calderon shows 4 rows above 0 titles.",
+    },
+    {
+      text: "I moved the summary below the filters in list_books, so it counts exactly the rows behind total.",
+      note: "Right layer, right order: filter, then count, then page.",
+    },
+    {
+      text: "Overdue now sums the rows on the current page, so it always matches the table on screen.",
+      flag: "That is the second defect made total. Overdue must cover every matching title, on every page.",
+    },
+    {
+      text: "To be safe, the response keeps the old network-wide numbers too, under summary.overall.",
+      flag: "A new shape. The front end reads summary.titles and would show nothing.",
+    },
+    {
+      text: "All 17 team tests pass, so the fix is verified.",
+      flag: "All 17 also pass with both defects in place once the search is built. Only a test that fails with the bug put back verifies a fix.",
+    },
+    {
+      text: "For Elm Street, 57 titles became 23 and overdue 1 became 4, matching the branch report.",
+      note: "Evidence: a reproduction, every number, and a second source.",
+    },
+  ]}
+/>
 
 ## Reference solution
 
+From `solution/`, copied exactly, trimmed where marked.
+
+<Tabs title="solution/">
+  <Tab label="wrenlib/search.py">
+
+```python
+"""Book table search (LIB-204): a text box and two dropdowns. See PRODUCT_REQUEST.md and DECISIONS.md.
+
+- The text matches title and author only, ignoring case and accents. Every word must appear in one of the
+  two fields; a word may be part of a longer word.
+- `genre` and `format` take the codes in config.GENRES and config.FORMATS. Blank means any.
+- Everything combines with AND, with each other and with the branch picker.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from . import config
+from .textutil import fold
+from .web import ParamError
+
+MAX_QUERY_LENGTH = 100
+
+
+@dataclass(frozen=True)
+class Criteria:
+    """What the search box and the two dropdowns ask for. The empty Criteria matches every row."""
+
+    words: tuple[str, ...] = ()
+    genre: str | None = None
+    format: str | None = None
+
+    def matches(self, row) -> bool:
+        book = row.book
+        if self.genre is not None and book.genre != self.genre:
+            return False
+        if self.format is not None and book.format != self.format:
+            return False
+        if self.words:
+            text = fold(book.title) + " " + fold(book.author)
+            return all(word in text for word in self.words)
+        return True
+
+
+def _choice(query: dict, name: str, allowed: tuple[str, ...]) -> str | None:
+    """A dropdown value: one of `allowed`, or None when blank (the "All" option)."""
+    raw = str(query.get(name) or "").strip()
+    if not raw:
+        return None
+    if raw not in allowed:
+        raise ParamError(name, f"{name} must be one of {', '.join(allowed)}, not {raw!r}")
+    return raw
+
+
+def parse_criteria(query: dict) -> Criteria:
+    """Read q, genre and format from the query. Raises ParamError, which the handler turns into a 400."""
+    text = str(query.get("q") or "").strip()
+    if len(text) > MAX_QUERY_LENGTH:
+        raise ParamError("q", f"q must be at most {MAX_QUERY_LENGTH} characters")
+    return Criteria(
+        words=tuple(fold(text).split()),
+        genre=_choice(query, "genre", config.GENRES),
+        format=_choice(query, "format", config.FORMATS),
+    )
+```
+
+  </Tab>
+  <Tab label="wrenlib/api.py">
+
+Lines 23 to 51, `list_books`; the other handlers are unchanged.
+
+```python
+def list_books(app, request: dict) -> dict:
+    """GET /books: one page of the book table and the summary line above it.
+
+    The order is the contract (LIB-212): scope and filter, then count, then cut the page. `total` and the
+    summary describe every matching title, never only the page on screen.
+    """
+    query = request.get("query") or {}
+    try:
+        page = int_param(query, "page", default=1, minimum=1)
+        page_size = int_param(query, "page_size", default=config.DEFAULT_PAGE_SIZE,
+                              minimum=1, maximum=config.MAX_PAGE_SIZE)
+        branch = branch_param(query, app.catalog)
+        criteria = search.parse_criteria(query)
+    except ParamError as exc:
+        return bad_param(exc)
+
+    rows = service.visible_rows(app.catalog, app.today, branch=branch.id if branch else None)
+    rows = [row for row in rows if criteria.matches(row)]
+
+    summary = metrics.header_counts(rows)
+    summary["overdue"] = sum(row.overdue for row in rows)  # LIB-171, over every matching row
+    page_rows = service.paginate(rows, page, page_size)
+    return ok({
+        "items": [book_item(row) for row in page_rows],
+        "page": page,
+        "page_size": page_size,
+        "total": len(rows),
+        "summary": summary,
+    })
+```
+
+  </Tab>
+  <Tab label="tests/test_summary_regression.py">
+
+Lines 22 to 49 and 63 to 107; the class line and the folder set-up are omitted.
+
+```python
+TODAY = date(2026, 4, 20)
+BRANCHES = [{"id": "north", "name": "North", "public": True}, {"id": "south", "name": "South", "public": True},
+            {"id": "store", "name": "Store", "public": False}]
+BOOKS = [
+    {"id": "R1", "title": "River Songs", "author": "Ada Moss", "genre": "poetry", "format": "book", "year": 2019},
+    {"id": "R2", "title": "River Songs", "author": "Ada Moss", "genre": "poetry", "format": "audiobook",
+     "year": 2020},
+    {"id": "R3", "title": "The Night Garden", "author": "Ben Okoro", "genre": "fiction", "format": "book",
+     "year": 2018},
+    {"id": "R4", "title": "Garden of Clocks", "author": "Clara Jiménez", "genre": "mystery", "format": "book",
+     "year": 2021},
+    {"id": "R5", "title": "Stone and Salt", "author": "Dev Rana", "genre": "history", "format": "dvd",
+     "year": 2015},
+    {"id": "R6", "title": "Old Maps", "author": "Eve Lund", "genre": "history", "format": "book", "year": 1990},
+]
+COPIES = [{"id": f"K{n}", "book_id": book, "branch_id": branch} for n, book, branch in (
+    (1, "R1", "north"), (2, "R1", "north"), (3, "R2", "south"), (4, "R3", "north"), (5, "R3", "south"),
+    (6, "R4", "south"), (7, "R4", "south"), (8, "R5", "north"), (9, "R6", "store"))]
+LOANS = [{"id": f"L{n}", "copy_id": copy, "patron": "P-1", "out": out, "due": due, "returned": None}
+         for n, copy, out, due in ((1, "K1", "2026-03-20", "2026-04-10"), (2, "K3", "2026-04-04", "2026-04-25"),
+                                   (3, "K5", "2026-03-29", "2026-04-19"), (4, "K6", "2026-03-30", "2026-04-20"),
+                                   (5, "K9", "2026-02-08", "2026-03-01"))]
+
+EVERYTHING = {"titles": 5, "copies": 8, "available": 4, "on_loan": 4, "overdue": 2}
+
+
+def summary(titles, copies, available, on_loan, overdue):
+    return {"titles": titles, "copies": copies, "available": available, "on_loan": on_loan, "overdue": overdue}
+```
+
+```python
+    def setUp(self):
+        self.app = create_app(self.folder.name, TODAY)
+
+    def books(self, **query):
+        response = self.app.handle({"method": "GET", "path": "/books", "query": {k: str(v) for k, v in query.items()}})
+        self.assertEqual(response["status"], 200, response)
+        return response["body"]
+
+    def test_the_fixture_makes_every_filter_change_the_summary(self):
+        self.assertEqual(self.books()["summary"], EVERYTHING)
+        for query in ({"genre": "poetry"}, {"q": "garden"}, {"format": "audiobook"}, {"branch": "north"}):
+            self.assertNotEqual(self.books(**query)["summary"], EVERYTHING, query)
+
+    def test_genre(self):
+        self.assertEqual(self.books(genre="poetry")["summary"], summary(2, 3, 1, 2, 1))
+
+    def test_format(self):
+        self.assertEqual(self.books(format="audiobook")["summary"], summary(1, 1, 0, 1, 0))
+
+    def test_search(self):
+        self.assertEqual(self.books(q="garden")["summary"], summary(2, 4, 2, 2, 1))
+        self.assertEqual(self.books(q="JIMENEZ")["summary"], summary(1, 2, 1, 1, 0))
+
+    def test_branch_picker(self):
+        self.assertEqual(self.books(branch="north")["summary"], summary(3, 4, 3, 1, 1))
+
+    def test_branch_picker_and_search_together(self):
+        self.assertEqual(self.books(branch="south", q="garden")["summary"], summary(2, 3, 1, 2, 1))
+
+    def test_both_dropdowns_together(self):
+        self.assertEqual(self.books(genre="poetry", format="book")["summary"], summary(1, 2, 1, 1, 1))
+
+    def test_summary_and_total_are_the_same_on_every_page(self):
+        for page in range(1, 4):
+            body = self.books(q="garden", page=page, page_size=1)
+            self.assertEqual((body["total"], body["summary"]), (2, summary(2, 4, 2, 2, 1)), page)
+
+    def test_overdue_counts_every_page_not_the_one_on_screen(self):
+        self.assertEqual(self.books(page_size=1)["summary"]["overdue"], 2)
+        self.assertEqual(self.books(page=5, page_size=1)["summary"], EVERYTHING)
+
+    def test_response_shape_is_unchanged(self):
+        body = self.books(genre="poetry", page_size=1)
+        self.assertEqual(set(body), {"items", "page", "page_size", "total", "summary"})
+        self.assertEqual(set(body["summary"]), {"titles", "copies", "available", "on_loan", "overdue"})
+```
+
+  </Tab>
+  <Tab label="tests/test_search_logic.py">
+
+Lines 45 to 80, the matching tests; `row()` and `matches()` (lines 9 to 14) build a one-book row.
+
+```python
+    def test_empty_criteria_matches_every_row(self):
+        self.assertTrue(Criteria().matches(row()))
+
+    def test_a_word_in_the_title_or_the_author(self):
+        self.assertTrue(matches({"q": "orchard"}, title="The Salt Orchard"))
+        self.assertTrue(matches({"q": "holt"}, author="Maren Holt"))
+        self.assertFalse(matches({"q": "orchard"}, title="Empires of Salt"))
+
+    def test_case_and_accents_are_ignored_on_both_sides(self):
+        for q in ("calderon", "CALDERÓN", "Calderón"):
+            self.assertTrue(matches({"q": q}, author="Inés Calderón"), q)
+        self.assertTrue(matches({"q": "zoë"}, author="Zoe Hart"))
+
+    def test_every_word_must_appear_somewhere(self):
+        self.assertTrue(matches({"q": "calderon saffron"}, title="Saffron and Smoke", author="Inés Calderón"))
+        self.assertTrue(matches({"q": "smoke saffron"}, title="Saffron and Smoke"))
+        self.assertFalse(matches({"q": "saffron orchard"}, title="Saffron and Smoke"))
+
+    def test_a_word_may_be_part_of_a_longer_word(self):
+        self.assertTrue(matches({"q": "harb"}, title="Death at Harbour Gate"))
+
+    def test_genre_format_and_year_are_not_searched_as_text(self):
+        self.assertFalse(matches({"q": "mystery"}, title="Cold Water", genre="mystery"))
+        self.assertFalse(matches({"q": "audiobook"}, title="Cold Water", fmt="audiobook"))
+
+    def test_both_dropdowns_must_match(self):
+        query = {"genre": "mystery", "format": "audiobook"}
+        self.assertTrue(matches(query, genre="mystery", fmt="audiobook"))
+        self.assertFalse(matches(query, genre="mystery", fmt="book"))
+        self.assertFalse(matches(query, genre="poetry", fmt="audiobook"))
+
+    def test_text_and_dropdowns_combine_with_and(self):
+        query = {"q": "glass", "genre": "mystery"}
+        self.assertTrue(matches(query, title="Glass Harbour", genre="mystery"))
+        self.assertFalse(matches(query, title="Glass Harbour", genre="poetry"))
+        self.assertFalse(matches(query, title="Iron Harbour", genre="mystery"))
+```
+
+  </Tab>
+</Tabs>
+
+**Why this shape**
+
+- **One list feeds every number**, so `total`, the summary and the page cannot disagree.
+- **The order is in the docstring**: scope and filter, count, then cut the page.
+- **One copy of the rules**, `Criteria.matches`, with the table's own `fold`.
+- **The house error shape**: a bad dropdown gets the same 400 as a bad page.
+
+**What you would say about production**
+
+- Visibility and the branch picker become `WHERE` clauses, before any handler.
+- A sampled invariant, `summary.titles == total`, with an alert.
+- Fold titles once at load; a text index when measured.
+
 ## The 60-minute plan
+
+| Minutes | Work | Done when |
+| --- | --- | --- |
+| 0 to 5 | README, team's tests, example request | Every number read |
+| 5 to 13 | Part 1 | Every line marked |
+| 13 to 33 | Part 2 | 5 search tests pass; `genre=crime` is a 400 |
+| 33 to 48 | Part 3 | Elm Street reads 23, 26, 18, 8 and 4 |
+| 48 to 60 | Part 4, `checks/` at 58 | Both copies break a test; 51 checks pass |
+
+<AnimatedDiagram
+  spec="animated/ai-coding/library-sixty-minute-plan"
+  stepper
+  minWidth={720}
+  caption="The scenario's budget, drawn to scale: 5 minutes reading, then the README's four parts, with checks/ at 58."
+/>
+
+What to notice: Part 1 is ringed because one candidate reports it running long, and no test stops you there. Part 2
+is the widest block, mostly review. The reading minutes pay off in Part 3: having read `list_books`, you know where
+to look before the ticket arrives.
+
+When late, trim the unit tests to AND, accents and blanks. Never cut the fixture, the mutation run or the five-number
+check.
 
 ## How you are graded
 
+| Area | Weak | Pass | Strong |
+| --- | --- | --- | --- |
+| Scoping and planning | Pastes the request into the AI; Part 1 runs to minute 25 | The main rules written, few marked | Stops at 8 minutes; labels become codes; asks if the numbers follow the filters |
+| Owning the code | Fixes `metrics.py` because the ticket points there | Moves the summary after the filters | Names both defects, clears `metrics.py` and LIB-158, keeps the shape |
+| Verifying the AI's output | Trusts 17 green team tests | Reproduces before and after | Five numbers against the branch report; the bug put back, their tests failing |
+| Communication | "The AI fixed it" | Narrates the trace | What was checked first and why; each silent decision named as assumed |
+
 ## Follow-ups interviewers ask
+
+### What breaks if you filter only the page you loaded?
+
+- `total` and the pager count the unfiltered list.
+- Later matches vanish: `harbour` shows 2 of its 3 titles.
+- The summary disagrees with the rows: LIB-212 again.
+
+### The search fires on every keystroke. How do you stop a stale response winning?
+
+- Debounce the input; cancel the previous request.
+- Number each request; apply only the latest answer.
+- Keep filter state in the URL, so a reload shows the same table.
+
+### Which tests should use real request handling instead of mocks?
+
+- The LIB-212 tests: the bug is the order of steps in the handler, invisible to a mocked `header_counts`.
+- Every test of the contract: keys, types, error body.
+- Mock only what is slow or outside the process; here, nothing.
+
+### How would you detect this bug in production?
+
+- A sampled invariant, `summary.titles == total`, plus a nightly recount, with an alert.
+- Log filter params with each response's totals, to replay a mismatch.
+- Dashboards miss it: each number looks plausible alone.
+
+### Should any number stay network-wide? Where must the vault scope run?
+
+- The five numbers describe the table, so they follow it; the branch report is network-wide on purpose.
+- If product wants both, that is two named fields, agreed with the front end.
+- Visibility belongs in the query layer, like a tenant filter.
+
+### 40,000 titles, searched as you type: is it fast enough?
+
+- Measure first. Ours, one laptop, 40,000 synthetic titles: about 66 ms per request to build the rows, 54 ms more
+  to match the text, mostly folding every title again.
+- Folded once at load, the same match takes about 7 ms.
+- Past that, a database index on the folded text, same contract.
 
 ## Variations
 
+| Variation | Reliability | What changes |
+| --- | --- | --- |
+| The full assessment, five parts | Several reports | Reminders and holds, where most ran out of time: [Idempotent Reminders](/ai-assisted-coding/scenarios/idempotent-reminders) |
+| A live "AI product manager" | Several reports | Ask in a chat; never paste its answers into the AI |
+| The front-end half | Several reports | Debounce, reset, stale responses and URL state become code |
+
+**By level** (our expectation): mid, Parts 1 to 3; senior, all four, the fixture proved by mutation; staff, all four
+by minute 50, then production detection.
+
+**Without AI.** One research pass says the reported debugging part allowed no AI. Do Part 3 once with the AI closed.
+More debugging rounds: [Watchlist API Bug Hunt](/ai-assisted-coding/scenarios/watchlist-api-bug-hunt) and
+[Order Refund Service](/ai-assisted-coding/scenarios/order-refund-service).
+
 ## Sources
+
+- PracHub, Instacart reports:
+  [Senior Backend](https://prachub.com/interview-experiences/instacart-senior-backend-engineer-interview-experience-a-5-part-oa-that-was-basically-vibe-coding-with-claude),
+  [Full-Stack](https://prachub.com/interview-experiences/instacart-full-stack-engineer-interview-experience-a-90-minute-ai-assisted-oa-and-next-day-rejection)
+  and [Software Engineer](https://prachub.com/interview-experiences/instacart-software-engineer-interview-experience-five-round-ai-online-assessment):
+  the five parts, the AI PM chat, the paste ban, the scores, the lessons. Three candidate reports, May to September
+  2026.
+- [PracHub, search filters](https://prachub.com/interview-questions/clarify-and-implement-search-filters-for-a-library-table)
+  and [metrics bug](https://prachub.com/interview-questions/debug-metrics-computed-before-filtering): traps,
+  follow-ups and grading points behind Parts 1 to 3. Question pages, 2026.
+- [PracHub, notifications](https://prachub.com/interview-questions/design-idempotent-due-date-and-hold-notifications):
+  the reported parts 4 and 5. Question page, 2026.
+- [PracHub, five-phase version](https://prachub.com/interview-questions/library-catalog-and-lending-system-five-phase-engineering-assessment):
+  the same app described in five phases. Question page, August 2026.
+- [GitClear](https://www.gitclear.com/ai_assistant_code_quality_2025_research): duplication, behind t3. Vendor study,
+  search summary only, February 2025.
+- [Tambon et al., arXiv 2403.08937](https://arxiv.org/abs/2403.08937): bug categories, behind t5 and t6. Study,
+  abstract read, March 2024.
+- [arXiv 2410.10628](https://arxiv.org/abs/2410.10628) and [arXiv 2407.00225](https://arxiv.org/html/2407.00225v3):
+  weak generated tests, behind t7. Preprints, summaries only, 2024.
+- Our one-shot runs: two models, 51 checks each. Our data, 30 November 2026.

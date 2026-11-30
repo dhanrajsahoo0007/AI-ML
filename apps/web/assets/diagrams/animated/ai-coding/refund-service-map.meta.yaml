@@ -1,0 +1,9 @@
+title: "Order-support, payments and the fake network"
+alt: "The order refund service in five steps. Step 1 is the request path the starter runs: a ticket reaches SupportService.handle_ticket, which reads the order, builds facts for decide(), whose rules are version 1, and hands the plan to RefundWorkflow. The workflow writes a row to the support database first, then PaymentsClient, which builds the key and makes up to 3 attempts, calls the fake network over HTTP, and the network delivers the call to PaymentsService, which writes the refund to its ledger. Both services write one event log. Step 2, part 1, adds the SUP-2291 incident log, the timeout_after fault that lets payments commit and then loses the answer, and payments' table of idempotency keys, kept 24 hours. Step 3, part 2, adds support policy v3 from docs/ feeding the rules. Step 4, part 3, adds a cap inside payments on what is left to refund, answered with 422 when a refund is larger. Step 5, part 4, adds resume(), which reads open rows from the support database and finishes them through the client, and a lookup of refunds by reference in payments."
+caption: "The two services and the fake network between them. Step 1 is the request path; steps 2 to 5 add what each part touches."
+tags:
+  - ai-assisted-coding
+  - codebase-map
+access: free # free | premium (premium is never written to public/)
+source: original
+created: 2026-11-30

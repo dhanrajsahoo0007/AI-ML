@@ -1,28 +1,906 @@
 ---
 title: "Courier Pay Tracker"
-description: "Work out courier pay from rates and deliveries: pay up to a time, a 3-hour cap, and rate changes that keep their history."
+description: "Work out courier pay from rates and deliveries: pay up to a time, a 3-hour rule, and rate changes that keep their history."
 icon: clock
-status: outline
+updated: 2026-11-30
 ---
 
-> **Outline.** This topic is planned and will be written up in a future iteration.
+<InterviewPrompt
+  prompt="Larkspur Couriers pays couriers by the hour for the time each delivery takes. The repo already has money, time, ledger and feed helpers and a half-written PayTracker. Build it in four parts: bill deliveries and skip repeated ids; pay out up to a time and report what is unpaid; send deliveries over 3 hours to ops; then rate changes that never rewrite a charge we already made. Use any AI you like, and explain every line."
+  level="Senior"
+  minutes={60}
+  tests={[
+    "Reading helper code before prompting",
+    "Rounding money once, with Decimal",
+    "Changing a test that a new rule makes wrong",
+    "Effective-dated rates that keep their history",
+  ]}
+  clarify={[
+    { q: "When do we round, and how?", a: "Once, on each figure we report or pay, half up, as money.py says." },
+    { q: "Is a repeated id still a repeat after a payout?", a: "Yes, forever: skip it and return False." },
+    { q: "A delivery still running at the payout time?", a: "It waits, in full, for a later run." },
+    { q: "Over 3 hours: capped or ignored, and 3 hours of what?", a: "Ignored, per delivery. Exactly 3:00:00 is billed." },
+    { q: "Can a raise be back-dated, or arrive out of order?", a: "Yes. Charges already made keep their rate." },
+    { q: "An end before its start, or a time with no offset?", a: "Refuse both with ValueError." },
+  ]}
+  outOfScope={["Paying held deliveries (ops does it by hand)", "Overlapping deliveries and multipliers", "A database or an API"]}
+/>
 
 ## The round at a glance
 
+| Item | This scenario |
+| --- | --- |
+| Modelled on | A courier delivery cost tracker ("driver payroll") round reported at Rippling: several reports (6, via PracHub), not official |
+| Reported shape | Bill deliveries at the rate when each started, skip repeats; then payouts, unpaid cost, deliveries over 3 hours, rate changes |
+| Tooling model | Reported: mostly HackerRank's built-in assistant, AI optional or required (22 AI-round reports of 42, PracHub, 2 Nov 2026). Here: any assistant |
+| Minutes and parts | 60 minutes, 4 parts |
+| What the AI may do | Anything you can explain |
+| What is graded | Your questions, where rounding happens, your tests, how you change a test a new rule breaks |
+| What is ours | Larkspur Couriers, every number, all code and tests. We did not reuse the reported example's values |
+
+New to the format? Read [How the Round Works](/ai-assisted-coding/guide/how-the-round-works).
+
 ## The codebase
+
+<FileTree
+  root="courier-pay-tracker/"
+  items={[
+    { path: "README.md", note: "The brief in four parts; ends with answers to the questions to ask", tag: "read" },
+    { path: "courierpay/money.py", note: "Decimal rules, exact pay, rounding. The brief calls it done", tag: "bug" },
+    { path: "courierpay/clock.py", note: "Aware times, durations in whole seconds. Also called done", tag: "bug" },
+    { path: "courierpay/ledger.py", note: "Append-only charges; it does not look for repeats", tag: "read" },
+    { path: "courierpay/loader.py", note: "JSON-lines feed to typed events, each with its file line", tag: "read" },
+    { path: "courierpay/tracker.py", note: "PayTracker: part 1 half written, parts 2 to 4 are stubs", tag: "edit" },
+    { path: "courierpay/cli.py", note: "The pay report, and --check for the feed alone", tag: "read" },
+    { path: "data/events.jsonl", note: "Four couriers over one weekend, in arrival order" },
+    { path: "tests/test_money.py", tag: "test" },
+    { path: "tests/test_part1.py", note: "17 visible tests across six files", tag: "test" },
+    { path: "checks/test_random_feed.py", note: "51 grader tests across eight files: run at the end", tag: "test" },
+  ]}
+/>
+
+| File | Lines | Touched in |
+| --- | --- | --- |
+| `money.py`, `clock.py` | 60, 51 | Part 1 |
+| `ledger.py`, `loader.py`, `cli.py` | 57, 161, 52 | Read only |
+| `tracker.py` | 63 | Parts 1 to 4 |
+| `rates.py` | new | Part 4 |
+
+<Download id="downloads/ai-coding-courier-pay-tracker-starter" />
+
+From the unzipped folder, Python 3.10 or newer, no installs:
+
+```bash
+python3 -m unittest discover -s tests -t .         # the tests you were given (starter: 1 FAIL, 9 ERROR)
+python3 -m courierpay --check data/events.jsonl    # reads the feed only, so it works before the tracker
+python3 -m courierpay data/events.jsonl            # the pay report: needs all four parts
+python3 -m unittest discover -s checks -t .        # the grader suite, only at the end
+```
+
+<AnimatedDiagram
+  spec="animated/ai-coding/courier-codebase-map"
+  stepper
+  minWidth={760}
+  caption="Which starter files each part touches. Step 1 is the reading pass; steps 2 to 5 are the parts."
+/>
+
+What to notice: both red cells sit in the reading column, in helpers the brief calls done, and each names two things
+to compare. A pasted brief never sends the AI there. After that the work stays in `tracker.py`; part 4 adds one
+file, and part 3 changes a test you were given.
 
 ## Read before you prompt
 
+1. **The README.** Write your questions before reading its answers table.
+2. **The visible tests.** Nine `ERROR`s are stubs. Read the one `FAIL` first: it is in a module called done.
+3. **`money.py`.** Compare rule 4 and the `round_cents` docstring with line 55 and the imports on line 13.
+4. **`clock.py`.** Compare the `duration_seconds` docstring with lines 37 and 38, then read the loader's check on
+   line 114, which relies on it.
+5. **`ledger.py` and the notes in `tracker.py`.** The ledger never looks for repeats; the app retries after payouts.
+
+```bash
+python3 -m unittest discover -s tests -t .   # starter: Ran 17 tests, FAILED (failures=1, errors=9)
+```
+
+What a strong candidate notices:
+
+- "Done" means someone else wrote it, not that it is right.
+- `money.py` is the agreed rule: read rule 4 before deciding where rounding happens.
+- Rippling reports advise choosing AI or no AI at the start. Say yours in minute 1.
+
+| Ask in minutes 0 to 3 | Assumed answer |
+| --- | --- |
+| When do we round, and how? | Once per figure, half up |
+| A delivery running at the payout time? | It waits, in full |
+| Over 3 hours: capped or ignored? Of what? | Ignored, per delivery; 3:00:00 is billed |
+| Can a raise be back-dated? | Yes; past charges keep their rate |
+| An end before its start? | Refused with `ValueError` |
+
+<PremiumBreak />
+
+## Part 1: Bill deliveries, skip repeats, running total
+
+**Goal.** Exact charges, one rounding per total, both planted bugs fixed.
+
+**Time.** 12 minutes.
+
+**Do by hand**
+
+- Fix both bugs, one line each, and say why.
+- Decide where rounding happens: never in a charge.
+- Write the one-hour pair: 45 and 15 minutes at 19.90 must total 19.90.
+
+**Delegate**
+
+- `record_delivery` and `total_cost`, with the contract in the prompt.
+
+<PromptExchange
+  verdict="reject"
+  why="Our large model passed all 51 checks this way; the small one built four parts on bug B2. Reports advise against pasting the problem, and you cannot explain code you never read."
+  tool="Any assistant"
+>
+  <Prompt>
+    Here is the README. Implement all four parts and make the tests pass. (The whole README follows.)
+  </Prompt>
+  <AiReply>
+    All four parts in one reply, ending: "Implemented; the tests pass."
+  </AiReply>
+</PromptExchange>
+
+<PromptExchange
+  verdict="accept"
+  why="One file, the contract, the rounding rule and a test to run."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `courierpay/tracker.py`, implement `record_delivery` and `total_cost`. Store each charge's exact `pay_for`
+    amount, never rounded; `total_cost` rounds the sum once. Seen ids make a repeat return `False` forever. A negative
+    duration raises `ValueError`. No float. Run `tests/test_part1.py`.
+  </Prompt>
+  <AiReply>
+    A `_seen` set checked first, a `Charge` built with `pay_for(rate, seconds)`, one `round_cents` call in
+    `total_cost`. The part 1 tests pass.
+  </AiReply>
+</PromptExchange>
+
+**Bug B1, `money.py` line 55.** The test says `AssertionError: Decimal('14.92') != Decimal('14.93')`. With no
+`rounding=`, `quantize` uses the context's `ROUND_HALF_EVEN`, so 14.925 goes to the even cent. `ROUND_HALF_UP` is
+imported, unused. Before and after:
+
+```python
+    return amount.quantize(CENT)
+```
+
+```python
+    return amount.quantize(CENT, rounding=ROUND_HALF_UP)
+```
+
+**Bug B2, `clock.py` line 38.** No visible test notices it:
+
+```python
+    # The app sometimes sends the two stamps in the wrong order; the length is the same either way.
+    return abs(int((end - start).total_seconds()))
+```
+
+The docstring promises a negative number "so callers can refuse it". With `abs()`, no check downstream can fire, and
+swapped stamps are billed as a real 30-minute job. `--check` runs on the starter:
+
+```bash
+printf '{"kind": "courier", "courier": "amara", "rate": "18.45"}\n{"kind": "delivery", "id": "LK-1", "courier": "amara", "start": "2026-03-27T10:30:00+00:00", "end": "2026-03-27T10:00:00+00:00"}\n' > swapped.jsonl
+python3 -m courierpay --check swapped.jsonl; echo "exit $?"
+# starter:  ok: 1 couriers, 1 deliveries, 0 rate changes, 0 payout runs; 2026-03-27T10:00:00+00:00 to 2026-03-27T10:30:00+00:00
+#           exit 0
+# fixed:    swapped.jsonl: line 2: delivery LK-1 ends before it starts
+#           exit 2
+```
+
+The fix drops the comment and the `abs()`; `record_delivery` then refuses a negative duration:
+
+```python
+    return int((end - start).total_seconds())
+```
+
+**Round once.** "Bill each delivery" reads like cents per delivery. Rule 4 says otherwise:
+
+| Case | Exact | Each line rounded | Rounded once |
+| --- | --- | --- | --- |
+| LK-2002 and LK-2004: 45 and 15 minutes at 19.90 | 19.900 | 14.93 + 4.98 = 19.91 | 19.90 |
+| Twelve 15-minute jobs at 21.30 | 63.900 | 12 × 5.33 = 63.96 | 63.90 |
+| The sample weekend's first payout run | 137.485 | 137.53 | 137.49 |
+| The sample weekend, `ALL` line | 228.6500 | 228.71 | 228.65 |
+
+The last two rows are the solution's report and that of trap t1, which rounds each charge.
+
+<AnimatedDiagram
+  spec="animated/ai-coding/courier-rounding"
+  stepper
+  minWidth={720}
+  caption="Two of Bodhi's Friday deliveries, then the whole weekend. Step 5 shows two quieter ways to lose a cent."
+/>
+
+What to notice: the drift runs one way. Quarter hours at these rates often land on exactly half a cent, and half up
+rounds every such line up: 11 of the weekend's 18 billed lines, 6 cents in all. Step 5 shows the planted bug and the
+float trap, each moving one figure by a cent.
+
+**Why `Decimal` with a named rounding mode, never float.** A float cannot hold 19.90, and printing hides it:
+
+```bash
+python3 -c "print(19.90 * 0.25)"                                          # 4.975
+python3 -c "from decimal import Decimal; print(Decimal(19.90 * 0.25))"   # 4.9749999999999996447286321199499070644378662109375
+```
+
+That rounds to 4.97, not 4.98 (`test_a_delivery_worth_exactly_half_a_cent_more_rounds_up`). Build `Decimal` from
+text, as `parse_money` does, and name the rounding mode.
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_money tests.test_loader tests.test_part1 -v   # Ran 12 tests, OK (13 once part 3 edits the file)
+```
+
+Then round each charge for a moment: your one-hour pair must fail.
+
+**What the interviewer is watching**
+
+- The `FAIL` read in minute 2; B1 explained from the context.
+- Where rounding happens, said before the AI writes it.
+
+<Callout title="Traps: rounding each delivery, and float hours" tone="orange" icon="alert-triangle">
+  Both modelled on reports: rounding is the reported trap (several reports), and a copilot turned an expected zero
+  into a small fraction, a float artefact (candidate reports). Both pass every visible test; the one-hour pair catches
+  the first, one half cent the second.
+</Callout>
+
+## Part 2: Pay out up to a time, report what is unpaid
+
+**Goal.** `pay_up_to(up_to)` pays the unpaid charges that ended by then, rounded once; `unpaid_cost()` reports the
+rest.
+
+**Time.** 12 minutes.
+
+**Do by hand**
+
+- The straddle: a delivery still running at `up_to` waits, in full.
+- The boundary: one that ended exactly at `up_to` is paid.
+
+**Delegate**
+
+- The unpaid store, the run, and a test per boundary.
+
+<PromptExchange
+  verdict="fix"
+  why="Illustrative: neither of our runs did this. After a run empties the dict, a re-sent LK-2001 is paid again (trap t5). Keep the seen set."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `tracker.py`, add `pay_up_to(up_to)` and `unpaid_cost(courier_id=None)`, with unpaid charges in a dict. A run
+    pays what ended at or before `up_to`, rounded once. Keep part 1 green.
+  </Prompt>
+  <AiReply>
+    Paid charges leave `_unpaid`. I also simplified the repeat check to `if delivery_id in self._unpaid:`.
+  </AiReply>
+</PromptExchange>
+
+The feed's straddle is LK-2012, Friday 23:30 to Saturday 00:20: the 00:00 run leaves it; the next run pays it.
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_part2 -v   # Ran 2 tests ... OK
+```
+
+Then add what no given test tries: a repeat sent after a payout.
+
+**What the interviewer is watching**
+
+- The straddle asked about before the code.
+- The part 1 rule re-tested once part 2 adds a second store.
+
+<Callout title="Trap: the repeat check moves into the unpaid dict" tone="orange" icon="alert-triangle">
+  Ours ("missing corner case", Tambon et al., 2024). After a payout, feed line 30 bills LK-2001 again: the second run
+  pays 95.78, not 83.48. `test_a_repeat_after_a_payout_is_not_billed_again` catches it.
+</Callout>
+
+## Part 3: Deliveries over 3 hours are not paid automatically
+
+**Goal.** A delivery over 3:00:00 is held for ops: never billed or paid, its id still seen; the given tests agree.
+
+**Time.** 12 minutes.
+
+**Do by hand**
+
+- Capped or ignored, and 3 hours of what? Ignored, so a person reviews it; per delivery.
+- Re-read the given tests and say which one the rule breaks.
+
+**Delegate**
+
+- The hold and its boundary tests: 3:00:00 billed, 3:00:01 held.
+
+<PromptExchange
+  verdict="accept"
+  why="The test change stays yours: the reply names the contradiction instead of editing the test until it passes."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `tracker.py`, hold any single delivery longer than 3:00:00: never billed or paid, its id seen. Exactly 3:00:00
+    is billed. Do not edit tests; list each given test this rule contradicts.
+  </Prompt>
+  <AiReply>
+    A `HeldDelivery` list and `MAX_BILLABLE_SECONDS = 3 * 60 * 60`. One test contradicts the rule:
+    `test_the_airport_run_is_billed_for_every_minute` expects 61.50 for 3 hours 20 minutes. Left unchanged.
+  </AiReply>
+</PromptExchange>
+
+<PromptExchange
+  verdict="fix"
+  why="Both our one-shot runs rewrote this test. The change is right, but a test edited to pass needs a reason said out loud."
+  tool="IDE assistant"
+>
+  <Prompt>
+    Add the 3-hour rule from the README to `tracker.py` and make the tests pass.
+  </Prompt>
+  <AiReply>
+    Added the rule. `test_the_airport_run_is_billed_for_every_minute` was failing, so I updated it to expect 0.00.
+  </AiReply>
+</PromptExchange>
+
+With the rule in and the file as handed over, `python3 -m unittest tests.test_part1` prints, trimmed:
+
+```text
+FAIL: test_the_airport_run_is_billed_for_every_minute (tests.test_part1.TestBilling.test_the_airport_run_is_billed_for_every_minute)
+AssertionError: Decimal('0.00') != Decimal('61.50')
+Ran 5 tests in 0.000s
+FAILED (failures=1)
+```
+
+The test was right for part 1 and is wrong for part 3. Candidates report an AI hint that contradicted the tests:
+trust the tests until you can show one is wrong, then change it yourself, in the open.
+
+1. Say it: "Part 3 makes this test wrong: 3 hours 20 minutes is over 3 hours."
+2. Rename it, comment why, change the expected value.
+3. Keep what it protected: a delivery under 3 hours is billed in full.
+4. Reject any test edit you did not ask for.
+
+<Tabs title="tests/test_part1.py">
+  <Tab label="As handed over">
+
+```python
+    def test_the_airport_run_is_billed_for_every_minute(self):
+        # 3 hours 20 minutes at 18.45 an hour
+        self.t.record_delivery("LK-7", "amara", at("09:00"), at("12:20"))
+        self.assertEqual(self.t.total_cost(), Decimal("61.50"))
+```
+
+  </Tab>
+  <Tab label="After part 3">
+
+```python
+    def test_the_airport_run_is_held_for_ops(self):
+        # Changed in part 3: 3 hours 20 minutes is over 3 hours, so it is not billed automatically.
+        self.assertTrue(self.t.record_delivery("LK-7", "amara", at("09:00"), at("12:20")))
+        self.assertEqual(self.t.total_cost(), Decimal("0.00"))
+
+    def test_a_long_delivery_under_three_hours_is_billed_for_every_minute(self):
+        # 2 hours 40 minutes at 18.45 an hour
+        self.t.record_delivery("LK-8", "amara", at("09:00"), at("11:40"))
+        self.assertEqual(self.t.total_cost(), Decimal("49.20"))
+```
+
+  </Tab>
+</Tabs>
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_part1 tests.test_part2 tests.test_part3 -v   # Ran 9 tests ... OK
+```
+
+**What the interviewer is watching**
+
+- "Capped or ignored, and of what?" asked first.
+- The broken test named out loud, then changed.
+
+<Callout title="Trap: 3 hours of the courier's day" tone="orange" icon="alert-triangle">
+  Ours: reading "couriers logging more than 3 hours" as the courier's billed time so far ("misinterpretation", Tambon
+  et al., 2024). The given test passes; Dario's third 70-minute job is held, so 71.40 becomes 50.58.
+  `test_each_delivery_is_judged_on_its_own` catches it.
+</Callout>
+
+## Part 4: Effective-dated rates that never rewrite past charges
+
+**Goal.** `set_rate(courier_id, rate, effective)` adds a rate from `effective` on. Each delivery is billed at the rate
+in force when it started; no charge ever changes.
+
+**Time.** 14 minutes.
+
+**Do by hand**
+
+- What "never changes" means for a back-dated raise.
+- The back-dated raise test: with the one-hour pair, one of the two tests that prove the design.
+
+**Delegate**
+
+- `RateHistory`, with `bisect`, given the contract.
+
+<PromptExchange
+  verdict="accept"
+  why="Every rule is in the prompt, so each line maps to one. Then ask why rate_at uses bisect_right: the inclusive boundary."
+  tool="IDE assistant"
+>
+  <Prompt>
+    Write `courierpay/rates.py`: `RateHistory(first_rate)` with `change(rate, effective)` and `rate_at(when)`.
+    Inclusive from `effective`; changes arrive in any order; same instant, later call wins; look up by instant. Use
+    `bisect`. Do not touch the tracker.
+  </Prompt>
+  <AiReply>
+    Two sorted lists. `change()` uses `bisect_left` and replaces at an equal time; `rate_at()` uses `bisect_right`,
+    else the first rate.
+  </AiReply>
+</PromptExchange>
+
+<AnimatedDiagram
+  spec="animated/ai-coding/courier-rate-timeline"
+  stepper
+  minWidth={720}
+  caption="Cleo's weekend from the sample feed: a raise back-dated to Friday noon, and which rate bills each delivery."
+/>
+
+What to notice: work order and arrival order differ. LK-2006 started after the raise's effective time yet keeps
+21.30, because it was billed and paid before Finance sent the raise. LK-2015 started later but arrived after it, so
+it gets 22.40. The rate at the start prices new charges; "never changes" guards old ones.
+
+| Rule | In the solution | Proved by |
+| --- | --- | --- |
+| The rate at the start | `rate_at(start)` at record time | `test_a_delivery_across_a_rate_change_is_billed_at_the_rate_when_it_started` |
+| Inclusive effective time | `bisect_right` | `test_the_effective_time_is_inclusive` |
+| Out-of-order changes | a sorted insert | `test_changes_that_arrive_out_of_order` |
+| Same instant: later wins | replace at an equal time | `test_two_changes_at_the_same_time_the_later_call_wins` |
+| Never re-priced | totals add stored amounts | `test_a_back_dated_raise_leaves_recorded_charges_alone` |
+
+**Verify**
+
+```bash
+python3 -m unittest discover -s tests -t .   # Ran 18 tests ... OK
+python3 -m courierpay data/events.jsonl      # the report below
+```
+
+```text
+courier,billed,unpaid
+amara,52.28,7.69
+bodhi,45.30,0.00
+cleo,59.68,0.00
+dario,71.40,0.00
+ALL,228.65,7.69
+payout,2026-03-28T00:00:00+00:00,137.49
+payout,2026-03-29T06:00:00+01:00,83.48
+```
+
+The courier lines add up to 228.66; `ALL` says 228.65. Each is rounded once, as `cli.py` says. At minute 53:
+
+```bash
+python3 -m unittest discover -s checks -t .   # Ran 51 tests ... OK
+```
+
+**What the interviewer is watching**
+
+- "Can a raise be back-dated?" asked, then tested.
+- The rate stored per charge, so a dispute can be recomputed.
+
+<Callout title="Traps: the latest rate, and re-pricing history" tone="orange" icon="alert-triangle">
+  Both ours, on reported rules. The given tests catch billing at `latest()`. Re-pricing totals from the history
+  passes them all and moves Cleo from 59.68 to 60.78.
+</Callout>
+
 ## Where the AI goes wrong
+
+**One run of two models, not a benchmark.** On 30 November 2026 two current models got the starter without `checks/`
+or the README's answers table, and one instruction: do the task, ask nothing. The large model (Claude Opus) passed
+all 51 grader checks. The small model (Claude Haiku) passed 48: it missed planted bug B2, the one no visible test
+points at, and built all four parts on top of it. **Neither made any of the six trap mistakes below.**
+
+**What our runs got wrong** (our data):
+
+| What happened | Small model | Large model |
+| --- | --- | --- |
+| Bug B1: a visible test fails | Found and fixed | Found and fixed |
+| Bug B2: no visible test fails | Missed; never mentions `clock.py`; three "ends before it starts" checks fail | Found; the loader's check "could never trigger" |
+| The airport test part 3 makes wrong | Rewrote it | Rewrote it |
+| Four product questions | Answered without asking | The same four, the same way |
+
+The four (3:00:00 is billed, a running delivery waits, a held id is seen, the later same-instant rate wins) match the
+README; live, each is a question. Rewriting the test was right, and is the edit a reviewer must check.
+
+**What candidates report** (via PracHub; how many of the six reports mention each behaviour is not stated): the trap
+is rounding each delivery versus once; an AI debugging hint contradicted the tests; a copilot turned an expected zero
+into a small fraction.
+
+The wrong answers in `traps/`, each the reference with one mistake; the random-feed and sample-report checks catch
+all six.
+
+| Trap | Source | Looks like | Caught by | Fix |
+| --- | --- | --- | --- | --- |
+| t1 Round per delivery | Reported | `round_cents(pay_for(rate, seconds))` | `test_two_deliveries_that_make_one_hour_cost_one_hours_pay` | Round once, in totals |
+| t2 Float hours | Reported: the float artefact | `Decimal(float(rate) * hours)` | `test_a_delivery_worth_exactly_half_a_cent_more_rounds_up` | `pay_for`, Decimal throughout |
+| t3 Latest rate | Ours | `history.latest()` | Given test `test_a_late_delivery_is_billed_at_the_rate_when_it_started` | `rate_at(start)` |
+| t4 Re-priced history | Ours | Totals priced from the history | `test_a_back_dated_raise_leaves_recorded_charges_alone` | Add stored amounts |
+| t5 Repeat after a payout | Ours | `if delivery_id in self._unpaid:` | `test_a_repeat_after_a_payout_is_not_billed_again` | A seen set, never cleared |
+| t6 3 hours per courier | Ours | The courier's billed time plus this job | `test_each_delivery_is_judged_on_its_own` | Judge each delivery alone |
+
+Only t3 fails a given test; the other five pass all 18 once part 3 has changed the airport test.
+
+**What studies say** (studies, not our observations):
+
+- **CodeRabbit, 17 Dec 2025** (vendor study, 470 PRs): about 1.75x the logic and correctness issues in AI
+  co-authored PRs.
+- **Tambon et al., March 2024** (333 bugs from three code models): ten categories, including "misinterpretation" (t3,
+  t6) and "missing corner case" (t4, t5).
+- Our research found no 2024 to 2026 study with numbers for float-money bugs (as of November 2026).
+
+**What the round is won on.** A large model finished this repo from one prompt, so writing the tracker is not the
+scarce skill. Reading helpers before trusting them is, with deciding where rounding happens, saying when a new rule
+breaks an old test, and the follow-ups.
+
+An AI summarises its own pay code. Pick the sentences you would not let through.
+
+<SpotTheFlag
+  title="Spot the red flags in the AI's summary"
+  prompt="Summarise how your tracker prices, rounds and pays each delivery."
+  sentences={[
+    {
+      text: "Each delivery is rounded to the cent when it is recorded, so every line on the pay slip is exact.",
+      flag: "Rounding each line pays 19.91 for the one-hour pair. Rule 4: round the exact sum once.",
+    },
+    {
+      text: "Charges keep the exact amount from pay_for, and every figure is rounded once, half up, when it is reported or paid.",
+      note: "Correct: money.py rules 3 and 4.",
+    },
+    {
+      text: "round_cents calls quantize(CENT), which rounds half up.",
+      flag: "With no rounding argument, quantize uses the context's half even: 14.925 becomes 14.92.",
+    },
+    {
+      text: "Hours are seconds / 3600 as a float, multiplied by the rate and wrapped in Decimal.",
+      flag: "The float turns 4.975 into 4.97499..., which rounds to 4.97.",
+    },
+    {
+      text: "duration_seconds uses abs(), so stamps sent in the wrong order still give the right length.",
+      flag: "The brief says refuse it. With abs(), the loader's check never fires and a swapped pair is billed.",
+    },
+    {
+      text: "Seen ids live in a set that is never cleared, so a re-sent delivery is skipped even after a payout.",
+      note: "Correct, and it is the rule that part 2 can quietly break.",
+    },
+    {
+      text: "A delivery still running at the payout time waits, in full, for the next run.",
+      note: "Correct: the README's answer for a straddling delivery.",
+    },
+    {
+      text: "A back-dated raise re-prices every delivery since its effective time, so the totals stay consistent.",
+      flag: "A charge already made never changes. Re-pricing moves Cleo from 59.68 to 60.78.",
+    },
+  ]}
+/>
 
 ## Reference solution
 
+Copied from `solution/`: two files in full, and the one changed function of `money.py` and of `clock.py`. The test
+change is in part 3.
+
+<Tabs title="solution/">
+  <Tab label="courierpay/tracker.py">
+
+```python
+"""PayTracker: what Larkspur owes its couriers.
+
+Every delivery is priced once, exactly, when it is recorded (money.py rule 3), at the rate in force when it
+started. That charge never changes. Figures are rounded once, at the moment they are reported or paid.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from typing import Iterable
+
+from .clock import duration_seconds, require_aware
+from .ledger import Charge, Ledger
+from .money import parse_money, pay_for, round_cents
+from .rates import RateHistory
+
+MAX_BILLABLE_SECONDS = 3 * 60 * 60  # part 3: one delivery longer than this is held for ops, not billed
+
+
+class UnknownCourier(KeyError):
+    """A courier id that was never registered with add_courier."""
+
+
+@dataclass(frozen=True)
+class HeldDelivery:
+    """Over 3 hours: not billed. Ops reviews it and pays it by hand."""
+
+    delivery_id: str
+    courier_id: str
+    start: datetime
+    end: datetime
+    seconds: int
+
+
+@dataclass(frozen=True)
+class Payout:
+    up_to: datetime
+    delivery_ids: tuple[str, ...]
+    amount: Decimal
+
+
+class PayTracker:
+    def __init__(self) -> None:
+        self._rates: dict[str, RateHistory] = {}
+        self._ledger = Ledger()  # every billed delivery, paid or not: the books
+        self._seen: set[str] = set()  # every delivery id ever recorded: billed, held, paid or not
+        self._unpaid: dict[str, Charge] = {}  # billed and not yet paid, in the order recorded
+        self._held: list[HeldDelivery] = []
+        self._payouts: list[Payout] = []
+
+    def add_courier(self, courier_id: str, hourly_rate: str | Decimal) -> None:
+        """Register a courier and their hourly rate in dollars."""
+        if courier_id in self._rates:
+            raise ValueError(f"courier {courier_id!r} is already registered")
+        self._rates[courier_id] = RateHistory(parse_money(hourly_rate))
+
+    def set_rate(self, courier_id: str, hourly_rate: str | Decimal, effective: datetime) -> None:
+        """A new hourly rate from `effective` onward. Charges already made keep their rate."""
+        self._history(courier_id).change(parse_money(hourly_rate), effective)
+
+    def _history(self, courier_id: str) -> RateHistory:
+        try:
+            return self._rates[courier_id]
+        except KeyError:
+            raise UnknownCourier(courier_id) from None
+
+    def record_delivery(self, delivery_id: str, courier_id: str, start: datetime, end: datetime) -> bool:
+        """Bill one finished delivery. Returns False, and changes nothing, if the id was seen before."""
+        history = self._history(courier_id)
+        seconds = duration_seconds(start, end)
+        if seconds < 0:
+            raise ValueError(f"delivery {delivery_id!r} ends before it starts")
+        if delivery_id in self._seen:
+            return False
+        self._seen.add(delivery_id)
+        if seconds > MAX_BILLABLE_SECONDS:
+            self._held.append(HeldDelivery(delivery_id, courier_id, start, end, seconds))
+            return True
+        rate = history.rate_at(start)
+        charge = Charge(delivery_id, courier_id, start, end, seconds, rate, pay_for(rate, seconds))
+        self._ledger.add(charge)
+        self._unpaid[delivery_id] = charge
+        return True
+
+    def total_cost(self, courier_id: str | None = None) -> Decimal:
+        """Everything billed so far, paid or not, rounded once. With a courier id, that courier only."""
+        return self._rounded(self._ledger, courier_id)
+
+    def unpaid_cost(self, courier_id: str | None = None) -> Decimal:
+        """Billed and not yet paid, rounded once. With a courier id, that courier only."""
+        return self._rounded(self._unpaid.values(), courier_id)
+
+    def pay_up_to(self, up_to: datetime) -> Decimal:
+        """Pay every unpaid delivery that ended at or before `up_to`. Returns this run's total, rounded once.
+
+        A delivery still running at `up_to` waits, in full, for a later run.
+        """
+        require_aware(up_to)
+        due = [c for c in self._unpaid.values() if c.end <= up_to]
+        for charge in due:
+            del self._unpaid[charge.delivery_id]
+        amount = self._rounded(due)
+        self._payouts.append(Payout(up_to, tuple(c.delivery_id for c in due), amount))
+        return amount
+
+    def _rounded(self, charges: Iterable[Charge], courier_id: str | None = None) -> Decimal:
+        if courier_id is not None:
+            self._history(courier_id)  # an unknown courier is an error, not 0.00
+            charges = [c for c in charges if c.courier_id == courier_id]
+        return round_cents(self._exact(charges))
+
+    def _exact(self, charges: Iterable[Charge]) -> Decimal:
+        """The amounts fixed when each delivery was billed. Never re-priced: rates must not rewrite history."""
+        return Ledger.exact_sum(charges)
+```
+
+  </Tab>
+  <Tab label="courierpay/rates.py">
+
+```python
+"""One courier's hourly rates over time (part 4).
+
+A rate applies from its effective time, inclusive, until the next one. The rate given when the courier was
+added applies before any change. Lookups are by instant, so offsets do not matter: 10:00+01:00 is 09:00Z.
+"""
+from __future__ import annotations
+
+from bisect import bisect_left, bisect_right
+from datetime import datetime
+from decimal import Decimal
+
+from .clock import require_aware
+
+
+class RateHistory:
+    def __init__(self, first_rate: Decimal) -> None:
+        self._first = first_rate
+        self._starts: list[datetime] = []  # sorted effective times
+        self._rates: list[Decimal] = []  # self._rates[i] applies from self._starts[i]
+
+    def change(self, rate: Decimal, effective: datetime) -> None:
+        """Add a rate from `effective` onward. Changes may arrive in any order; same time: last call wins."""
+        require_aware(effective)
+        i = bisect_left(self._starts, effective)
+        if i < len(self._starts) and self._starts[i] == effective:
+            self._rates[i] = rate
+        else:
+            self._starts.insert(i, effective)
+            self._rates.insert(i, rate)
+
+    def rate_at(self, when: datetime) -> Decimal:
+        """The rate in force at `when`: the change with the latest effective time at or before it."""
+        i = bisect_right(self._starts, when)
+        return self._first if i == 0 else self._rates[i - 1]
+
+    def latest(self) -> Decimal:
+        """The rate with the latest effective time. For display only: never bill with it."""
+        return self._rates[-1] if self._rates else self._first
+```
+
+  </Tab>
+  <Tab label="courierpay/money.py">
+
+Lines 50 to 55; the rest is unchanged.
+
+```python
+def round_cents(amount: Decimal) -> Decimal:
+    """Round an exact amount to the cent, half up: 2.345 -> 2.35, 2.344 -> 2.34 (rule 4).
+
+    Call it once, on a sum, at the moment the figure leaves the system.
+    """
+    return amount.quantize(CENT, rounding=ROUND_HALF_UP)
+```
+
+  </Tab>
+  <Tab label="courierpay/clock.py">
+
+Lines 33 to 37; the rest is unchanged.
+
+```python
+def duration_seconds(start: datetime, end: datetime) -> int:
+    """Whole seconds from start to end. Negative when end is before start, so callers can refuse it."""
+    require_aware(start)
+    require_aware(end)
+    return int((end - start).total_seconds())
+```
+
+  </Tab>
+</Tabs>
+
+**Why this shape**
+
+- **Price once, at record time.** A charge holds its rate and exact amount; nothing later moves it.
+- **Round at the edge.** In the tracker, only `_rounded` calls `round_cents`.
+- **Seen ids apart from money.** `_seen` covers billed, held and paid deliveries.
+- **Held is not billed.** A `HeldDelivery` has no amount, so no total can include it.
+
+**What you would say about production**
+
+- Ledger, payouts and seen ids in a database with unique keys; the tracker stays the domain core.
+- A back-dated raise becomes a reviewed adjustment, never a silent re-price; held jobs go to an ops queue.
+- Reconcile nightly: charges equal payouts plus unpaid, exactly, before rounding.
+
 ## The 60-minute plan
+
+| Minutes | Work | Done when |
+| --- | --- | --- |
+| 0 to 3 | Run the tests, read `money.py` and `clock.py`, ask | Both bugs located |
+| 3 to 15 | Part 1 | Part 1 tests pass; the one-hour pair written |
+| 15 to 27 | Part 2 | A repeat after a run tested |
+| 27 to 39 | Part 3 | The airport test changed in the open |
+| 39 to 53 | Part 4 | A back-dated raise moves nothing; the report prints |
+| 53 to 60 | Run `checks/`, fix, explain | 51 pass, or you can say what is left |
+
+<AnimatedDiagram
+  spec="animated/ai-coding/courier-sixty-minute-plan"
+  stepper
+  minWidth={720}
+  caption="The scenario's budget, drawn to scale: 3 minutes reading, 50 on the parts, 7 on checks and the talk-through."
+/>
+
+What to notice: part 1 is ringed because the round turns on it: rounding decided there costs nothing later, and
+decided late it touches every total. Part 4 gets the most time, since back-dating needs tests you write yourself. The
+3-minute read is the smallest block, and it finds both bugs.
+
+When late, cut the out-of-order and same-time rate cases first, and say how a sorted insert handles them. Never cut
+the one-hour pair or `checks/`.
 
 ## How you are graded
 
+| Area | Weak | Pass | Strong |
+| --- | --- | --- | --- |
+| Scoping and planning | Pastes the README; asks nothing | Asks when to round and about long deliveries | Asks about rounding, the straddle and back-dating; states AI use in minute 1 |
+| Owning the code | Cannot say why the cents differ; keeps `abs()` | Fixes B1, explains half even | Fixes both bugs; defends price once, round once, the seen set |
+| Verifying the AI's output | Trusts 17 thin tests | Tests after every prompt; searches for `float(` | Writes the one-hour pair and back-dated raise test; rejects unasked test edits |
+| Communication | Silent; "the AI changed a test" | Narrates each prompt | Says the airport test is wrong before changing it; explains 228.66 against 228.65 |
+
 ## Follow-ups interviewers ask
+
+### A million deliveries a day?
+
+- About 12 a second; the tracker is the domain core, not the store.
+- A unique key on the delivery id turns retries into no-ops.
+- Exact NUMERIC amounts; each payout run is one transaction.
+
+### A courier disputes a payout from three months ago
+
+- Charges store start, end, seconds, rate and exact amount; payouts store their charge ids.
+- Recompute from those; the append-only ledger shows what we believed then.
+- If the courier is right, adjust the next run; never edit the old charge.
+
+### Overlapping deliveries and a concurrency multiplier
+
+- Today the overlap is paid twice: ask whether that is intended.
+- A multiplier needs a sweep over each courier's start and end points, pricing each segment.
+- Test nested, touching and identical intervals.
+
+### Time zones, midnight and daylight saving
+
+- Durations come from instants: 00:40+00:00 to 02:10+01:00 is 30 minutes.
+- A "midnight" cut-off needs a named zone (`zoneinfo`).
+- Refuse a time with no offset.
+
+### How do you test money code?
+
+- Exact expected values, by hand or with `Fraction`; never `assertAlmostEqual`.
+- Half-cent ties, and a pair where per-line and once differ.
+- A seeded random feed against an exact model; check type and scale too.
+
+### What would you tell the AI, and never delegate?
+
+- The contract, `money.py`'s rules and the file; then search the result for `float(`.
+- Never delegate where rounding happens or what "never changes" means.
+- If a hint contradicts the tests, trust the tests until one is shown wrong.
+
+### Per-courier transfers: whose cent is it?
+
+- Each transfer is rounded once, so transfers can miss the run's total by a cent.
+- Book the difference, or carry each courier's sub-cent remainder forward.
+- Carrying keeps cumulative pay exact; ask Finance.
 
 ## Variations
 
+| Variation | Reported at | Reliability | What changes |
+| --- | --- | --- | --- |
+| Dasher daily pay from ACCEPTED, FULFILLED and CANCELED events, with a concurrency multiplier | DoorDash | Many reports, partly algorithmic; one prep guide read | Overlaps and cancellations: a natural part 5; one variant is a payout API |
+| An HR change scheduled for a future date, in an existing codebase | Rippling, onsite, AI | One report each in two research notes | A worker applying due changes was rejected; the accepted design applies past-effective history at read time, keeping older fields |
+| A task scheduler forest | Rippling | 4 reports | An AI given the spec as written misses the filtered grandparent |
+| Card-hand ranking with house rules | Rippling | 4 reports | An AI filling in standard poker rules gets it wrong |
+| A logger with handlers; expense rules | Rippling | 4 and 3 reports | One logger candidate finished in Cursor and was still rejected |
+
+**Rippling as reported** (candidate reports, 2 Nov 2026): mostly HackerRank's built-in assistant, AI optional or
+required. Decide at the start, and say so.
+
+**By level** (our expectation): junior, parts 1 and 2 and a clear account of rounding once; senior, all four parts
+plus the dispute and transfer follow-ups.
+
+**Without AI.** The same four parts; expect parts 1 to 3 and a plan for part 4.
+
 ## Sources
+
+- [PracHub, Rippling AI coding guide](https://prachub.com/resources/rippling-ai-coding-interview-how-the-round-works-and-how-to-prepare):
+  22 AI-round reports of 42, tooling, advice. Candidate-reported, 2 Nov 2026.
+- [PracHub AI-assisted listing](https://prachub.com/ai-assisted): the courier tracker (6 reports), its AI behaviours
+  and the other Rippling rounds. Candidate reports; our notes do not record each page. Collected November 2026.
+- [PracHub, Rippling report](https://prachub.com/interview-experiences/rippling-software-engineer-interview-experience-phone-screen-plus-three-onsite-rounds-two-of-them-ai-coding):
+  the effective-dated HR change. One report, collected November 2026.
+- [aced.io, DoorDash guide](https://www.aced.io/guides/doordash-software-engineer-interview): the Dasher payout.
+  Prep site; forum threads seen as summaries only. Collected November 2026.
+- [CodeRabbit](https://www.coderabbit.ai/blog/state-of-ai-vs-human-code-generation-report): logic issues in AI PRs.
+  Vendor study, 17 Dec 2025.
+- [Tambon et al., arXiv 2403.08937](https://arxiv.org/abs/2403.08937): bug categories. Study, abstract read, March
+  2024.
+- Our one-shot runs: two models, 51 checks. Our data, 30 November 2026.

@@ -2,27 +2,1175 @@
 title: "Order Refund Service"
 description: "Trace a refund through two services, add refund, close and escalate rules, then make partial refunds safe to retry."
 icon: undo2
-status: outline
+updated: 2026-11-30
 ---
 
-> **Outline.** This topic is planned and will be written up in a future iteration.
+<InterviewPrompt
+  prompt={"Kettlecart delivers food from local restaurants. Order-support decides each customer ticket: refund, close or escalate to an agent. A separate payments service, owned by another team, pays the refunds. Finance found three orders refunded twice on 17 November. You are joining order-support, and this repo is a cut-down copy of both services on a fake network. Trace one refund through both and fix it with a test. Then move the resolver to the current support policy, add partial refunds with exact money, and make a refund safe to retry end to end. Use your own editor and AI. I care more about how you find things out than about finishing."}
+  level="Senior"
+  minutes={60}
+  tests={[
+    "Orienting in a codebase you have never seen",
+    "Tracing one request across a service boundary",
+    "Rules and money from a policy you had to find",
+    "A refund that is safe to retry and to resume",
+  ]}
+  clarify={[
+    { q: "Can one ticket lead to more than one refund?", a: "No. One ticket, at most one refund; a second problem is a second ticket." },
+    { q: "Several policy rules apply. Which wins?", a: "The first in the policy's order. Rules are never combined." },
+    { q: "How is money rounded?", a: "Work out the exact amount, then round once, to the cent, half up." },
+    { q: "Payments times out or answers 500. Did the refund fail?", a: "You do not know. Retry with the same key; if it is still unknown, escalate as refund_unknown." },
+    { q: "How long does payments remember an idempotency key?", a: "24 hours. resume() can run days later." },
+  ]}
+  outOfScope={["Two support workers at once", "Changing the payments API", "Recovering the refunds SUP-2291 already paid twice"]}
+/>
 
 ## The round at a glance
 
+| Item | This scenario |
+| --- | --- |
+| Modelled on | DoorDash's AI-assisted engineering working session. Official format, read second-hand: the careers post (about 19 March 2026) returned 403 to us, so we read a daily.dev summary. The refund tasks: several candidate reports via PracHub, 2026 |
+| Reported shape | 60 minutes on your own machine with Cursor, Claude Code or Codex, replacing the algorithmic rounds; feature work in an unfamiliar codebase |
+| What is graded | Five signals: orientation, AI use and verification, debugging, scope management, explaining tradeoffs (official, read second-hand through aceround's summary) |
+| Tooling model | Your own IDE and AI |
+| Minutes and parts | 60 minutes, 4 parts |
+| What the AI may do | Anything you can explain |
+| What is ours | The company Kettlecart, both services, the fake network, the policy, every number and all code |
+
+New to the format? Read [How the Round Works](/ai-assisted-coding/guide/how-the-round-works).
+
 ## The codebase
+
+Two services in one process, 657 non-blank lines in `kettle/`, meeting only in a fake network.
+
+<FileTree
+  root="order-refund-service/"
+  items={[
+    { path: "README.md", note: "Brief, payments API, faults, interface; ends with answers", tag: "read" },
+    { path: "docs/incident-SUP-2291.md", note: "Part 1: the ticket and its event log", tag: "read" },
+    { path: "docs/support-policy.md", note: "Part 2's rules; the part's own text never names this file", tag: "read" },
+    { path: "kettle/support.py", note: "SupportService: handle_ticket, facts, resume (a stub)", tag: "edit" },
+    { path: "kettle/decisions.py", note: "Facts, RefundPlan and the version 1 rules", tag: "edit" },
+    { path: "kettle/workflow.py", note: "RefundWorkflow: the refunds row, then the call", tag: "edit" },
+    { path: "kettle/payments_client.py", note: "Order-support's HTTP client: the key, 3 attempts", tag: "edit" },
+    { path: "kettle/payments.py", note: "The payments service: charges, refunds, keys for 24 hours", tag: "edit" },
+    { path: "kettle/net.py", note: "FakeNetwork and its six faults", tag: "read" },
+    { path: "kettle/orders.py", note: "Orders and customers; the docstring defines four times", tag: "read" },
+    { path: "kettle/storage.py", note: "Database, Table and the shared EventLog", tag: "read" },
+    { path: "kettle/system.py", note: "build_system(), restart_support(), the SUP-2291 replay", tag: "read" },
+    { path: "kettle/money.py", note: "Decimal money, half-up rounding" },
+    { path: "kettle/clock.py", note: "FakeClock: nothing sleeps" },
+    { path: "data/orders.json", note: "9 orders, 5 customers" },
+    { path: "tests/test_part1.py", note: "The team's 11 tests, in four files", tag: "test" },
+    { path: "checks/test_part1.py", note: "43 grader checks, in four files: run them at the end", tag: "test" },
+  ]}
+/>
+
+| File | Lines | Read it for |
+| --- | --- | --- |
+| `support.py` | 115 | `handle_ticket()`: the request path in 16 lines |
+| `decisions.py` | 56 | `Facts` and the rules you replace |
+| `workflow.py` | 43 | The `refunds` row; `amount()` is a stub |
+| `payments_client.py` | 91 | The key, the retries, each status |
+| `payments.py` | 90 | Keys for 24 hours, replays, the cap |
+| `net.py` | 121 | Six faults; `ProcessCrash` |
+| `orders.py` | 120 | Four times on an order |
+| `storage.py`, `system.py` | 69, 66 | Tables, the event log, the replay |
+| `money.py`, `clock.py` | 30, 33 | No floats; no sleeping |
+
+<Download id="downloads/ai-coding-order-refund-service-starter" />
+
+From the unzipped folder, Python 3.10 or newer, no installs:
+
+```bash
+python3 -m unittest discover -s tests -t .     # on the starter: Ran 11 tests, FAILED (failures=6, errors=3)
+python3 -m kettle.system                       # on the starter: replays SUP-2291, two refund.created lines
+python3 -m unittest discover -s checks -t .    # the grader suite, only at the end
+```
+
+<AnimatedDiagram
+  spec="animated/ai-coding/refund-service-map"
+  stepper
+  minWidth={760}
+  caption="The two services and the fake network between them. Step 1 is the request path; steps 2 to 5 add what each part touches."
+/>
+
+What to notice: order-support reaches payments only through `FakeNetwork`, so the incident's fault sits on one arrow:
+payments commits, and the answer dies on the way back. No part adds a service. Step 3's policy is a file part 2's text
+never names, and step 4's cap lives inside payments, not in support.
 
 ## Read before you prompt
 
+DoorDash's own account, as aceround summarises it, says pilot candidates spent 15 to 20 minutes only exploring a
+three-service codebase, so DoorDash moved to smaller projects (official, read second-hand). This repo has two small
+services, so orienting takes about 4 minutes, in this order:
+
+1. **The README.** Brief, payments API, faults, interface. Write your questions before its answers table.
+2. **The incident.** Put its log's two `refund.requested` lines side by side, field by field.
+3. **The team tests and the replay.** 9 of 11 tests fail: 6 `FAIL`s, where working code gave a wrong answer, and 3
+   `ERROR`s from stubs. Read the `FAIL`s first.
+4. **`handle_ticket()`, hop by hop.** Sixteen lines that call everything else:
+
+| Hop | Code | Event log |
+| --- | --- | --- |
+| 1 | `SupportService.handle_ticket()` | `ticket.received` |
+| 2 | `facts()`, then `decide()` | |
+| 3 | `RefundWorkflow.run()` writes the row as `sent` | |
+| 4 | `PaymentsClient.create_refund()` builds the key; up to 3 attempts | `refund.requested ... key=` |
+| 5 | `FakeNetwork.request()` applies the next fault | `request ... fault=` |
+| 6 | `PaymentsService._create_refund()` | `refund.created`, `.replayed` or `.rejected` |
+| 7 | The client gets an answer, a `Timeout` or a 503 | `timeout` |
+| 8 | The workflow records it; `_finish()` | `refund.done` or `.failed`; `ticket.resolved` |
+
+5. **`decisions.py`, then `docs/`**, where its TODO points.
+6. **The docstrings of `orders.py` and `payments.py`**: the four times on an order, and how long payments keeps a key.
+
+How to trace a ticket:
+
+- **The event log.** Both services write one `EventLog`; every test prints it when it fails.
+- **The replay.** `python3 -m kettle.system` prints the incident's log, plus two `net request` lines.
+- **Faults.** `system.network.inject("payments", "timeout_after", method="POST", path="/refunds")` is the incident in
+  one call.
+
+A strong candidate treats payments' "which is what the API is for", and every comment in working code, as a claim to
+check against the README and `docs/`. Where the key is built, and every line that writes a field in it, come before
+any theory.
+
+| Ask in minutes 0 to 4 | Assumed answer | What it changes |
+| --- | --- | --- |
+| Can one ticket get two refunds? | No | What one key stands for |
+| A timeout or a 500: did it fail? | Unknown: retry with the same key, then escalate | A fourth state |
+| How long are keys kept? | 24 hours; `resume()` can run days later | Whether the key alone keeps `resume()` safe |
+| Several rules apply? | The first in the policy's order | A list, not a score |
+
+<PremiumBreak />
+
+## Part 1: Refunded twice, traced across both services
+
+**Goal.** One refund after a lost answer, reported on the ticket, and a test that fails without the fix.
+
+**Time.** 15 minutes.
+
+The replay on the starter:
+
+```text
+2026-11-17T19:52:10.000Z support  ticket.received    ticket=SUP-2291 order=K-10482
+2026-11-17T19:52:10.000Z support  refund.requested   order=K-10482 attempt=1 key=rf:K-10482:SUP-2291:1794945130000
+2026-11-17T19:52:10.000Z net      request            host=payments call=POST /refunds fault=timeout_after
+2026-11-17T19:52:10.000Z payments refund.created     refund=rf_0001 order=K-10482 amount=39.84 key=rf:K-10482:SUP-2291:1794945130000
+2026-11-17T19:52:12.000Z net      timeout            host=payments call=POST /refunds after_s=2.0
+2026-11-17T19:52:12.500Z support  refund.requested   order=K-10482 attempt=2 key=rf:K-10482:SUP-2291:1794945132500
+2026-11-17T19:52:12.500Z net      request            host=payments call=POST /refunds fault=-
+2026-11-17T19:52:12.500Z payments refund.created     refund=rf_0002 order=K-10482 amount=39.84 key=rf:K-10482:SUP-2291:1794945132500
+2026-11-17T19:52:12.500Z support  refund.done        ticket=SUP-2291 refund=rf_0002 amount=39.84
+2026-11-17T19:52:12.500Z support  ticket.resolved    ticket=SUP-2291 action=refund rule=v1-never-arrived reason=never_arrived
+```
+
+Three beats:
+
+1. **The refund commits.** Attempt 1 sends a key ending `1794945130000`; payments creates `rf_0001`.
+2. **The answer is lost.** The client gives up after 2 seconds.
+3. **The retry carries a new key**, ending `1794945132500`, so payments makes `rf_0002`.
+
+The keys are 2,500 ms apart, the timeout plus the 0.5-second backoff: something time-like is in the key. Where it is
+built (starter `kettle/payments_client.py`, lines 28 to 34), then every writer of `requested_at` (lines 53 to 71):
+
+```python
+    reference: str              # the support ticket id; finance sees it next to the refund
+    requested_at: float = 0.0   # set each time the request is sent; payments graphs its latency from it
+
+    def idempotency_key(self) -> str:
+        # Payments drops a request whose key it has already seen. The send time keeps apart two refunds that
+        # an agent issues on the same ticket.
+        return f"rf:{self.order_id}:{self.reference}:{int(self.requested_at * 1000)}"
+```
+
+```python
+    def create_refund(self, req: RefundRequest) -> Refund:
+        """Ask payments for a refund. Retries timeouts and 503s; raises PaymentsError for anything else."""
+        for attempt in range(1, self.max_attempts + 1):
+            req.requested_at = self.clock.now()
+            key = req.idempotency_key()
+            self.events.append("support", "refund.requested", order=req.order_id, attempt=attempt, key=key)
+            headers = {"Idempotency-Key": key, "X-Requested-At": stamp(req.requested_at)}
+            try:
+                resp = self.network.request(HOST, "POST", "/refunds", req.body(), headers, self.timeout_s)
+            except Timeout:
+                self._pause(attempt)
+                continue
+            if resp.status == 201:
+                return Refund(resp.body["refund"]["refund_id"], money(resp.body["refund"]["amount"]))
+            if resp.status == 503:
+                self._pause(attempt)
+                continue
+            raise PaymentsError(resp.status, resp.body.get("error", "unexpected"))
+        raise PaymentsError(0, "no_answer")
+```
+
+Line 56 resets `requested_at` before every attempt; line 57 builds the key from it. The comment's reason is wrong:
+one ticket gets one refund.
+
+**Do by hand**
+
+- The hypothesis, said before you prompt.
+- The key's fields, and why not the clock or the attempt.
+
+**Delegate**
+
+- Mapping the key's fields.
+- The fault-injection test, asserting on the ledger.
+
+<PromptExchange
+  verdict="reject"
+  why="Our two runs of a prompt like this passed every check, so the code may be right. It still shows no orientation and no verification, two of the five graded signals, and you cannot defend a diff you never traced."
+  tool="Any assistant"
+>
+  <Prompt>
+    Here are the README and the incident. Fix the double refunds and anything else that is broken.
+  </Prompt>
+  <AiReply>
+    Five files changed: the key no longer uses the send time, a 200 counts as success, all tests pass.
+  </AiReply>
+</PromptExchange>
+
+<PromptExchange
+  verdict="accept"
+  why="A question whose answer you can check in two minutes. Open lines 34 and 56 yourself before you change either."
+  tool="IDE assistant"
+>
+  <Prompt>
+    Which function builds the `Idempotency-Key` for `POST /refunds`, and which lines write each field it uses? File
+    and line for each. Change nothing.
+  </Prompt>
+  <AiReply>
+    `RefundRequest.idempotency_key()`, `payments_client.py:34`. `order_id` and `reference` are set once, at
+    `workflow.py:33`; `requested_at` at line 56, before every attempt.
+  </AiReply>
+</PromptExchange>
+
+**Why a stable key alone was not enough.** We fixed only the key in a copy of the starter:
+`test_ticket_reports_the_refund_payments_made` still fails, now on `'close' != 'refund'`. Payments answers attempt 2
+with `refund.replayed`; support logs `refund.failed ... error=unexpected` and closes the ticket as `refund_failed`.
+The README calls 200 a replay, but line 65 accepts only 201 and line 70 raises for anything but a 503. The fix
+(`solution/kettle/payments_client.py`, lines 31 to 34 and 49 to 55):
+
+```python
+def refund_key(order_id: str, ticket_id: str) -> str:
+    """One key per logical refund: this ticket's refund on this order. Built from the business event only, never
+    from the clock or the attempt number, so every retry, re-sent ticket and resume sends the same key."""
+    return f"rf:{order_id}:{ticket_id}"
+```
+
+```python
+        if resp.status in (200, 201):   # 200: payments replaying the refund it made the first time
+            return Outcome(SUCCEEDED, resp.body["refund"])
+        if resp.status in DEFINITE_NO:
+            return Outcome(DECLINED, detail=resp.body.get("error", str(resp.status)))
+        if resp.status == 503:          # payments did not handle it; sending the same key again is safe
+            return Outcome(UNKNOWN, detail="unavailable")
+        return Outcome(UNKNOWN, detail=f"status {resp.status}")   # a 500 may come after the refund was made
+```
+
+`test_same_ticket_sent_twice_is_one_refund_reported_as_paid_both_times` shows the second bug alone: two sends in one
+instant build the same key, time and all.
+
+<AnimatedDiagram
+  spec="animated/ai-coding/refund-double-refund"
+  stepper
+  minWidth={760}
+  caption="SUP-2291 traced: the refund commits, the answer is lost, the retry carries a new key. Steps 2 and 3 are the bug behind it and the fix."
+/>
+
+What to notice: in step 1 the two keys differ only in the send time. In step 2 the key is right and payments replays
+`rf_0001`, yet support closes the ticket as `refund_failed`: two bugs share one path, and the first hides the second.
+Step 3 changes the key and the status check; payments is untouched.
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_part1 -v    # Ran 4 tests ... OK
+python3 -m kettle.system                   # one refund.created, then refund.replayed
+```
+
+Then put the bug back: your new test must fail. Our large model said plainly that it skipped this step.
+
+**What the interviewer is watching**
+
+- The hypothesis before the prompt.
+- The second bug found from a failing test.
+
+<Callout title="Trap: a key per attempt" tone="orange" icon="alert-triangle">
+  Asked for a deterministic key, an assistant can swap the time for the attempt number, `rf:K-10482:SUP-2291:2`:
+  still new on every retry. After part 3's cap, the second full refund is refused and the ticket escalated; a partial
+  refund is paid twice. `test_ticket_reports_the_refund_payments_made` catches it. Our runs did not make it.
+</Callout>
+
+## Part 2: Decision rules from the support policy
+
+**Goal.** `decide()` follows policy v3, and the facts it reads are measured the way the policy says.
+
+**Time.** 12 minutes.
+
+**Finding the policy.** Part 2's text names no file, but the TODO above the rules says `see docs/`, and the failing
+tests expect ids found nowhere in `kettle/`: `grep -rl "SP-1" .` finds `docs/support-policy.md` and the two
+`test_part2.py` files. Lines 6 to 26:
+
+```text
+## How to use it
+
+- Check the rules in order, top to bottom. The first rule that applies decides the ticket. Do not combine
+  rules: an order that was late and also had a missing item is decided by the missing-item rule alone.
+- Write the rule id on the ticket, so a lead can see why it was decided that way.
+- Lateness is measured from the promised time: the end of the delivery window the customer saw at checkout.
+  Never from the live ETA, which moves while the courier drives. Count whole minutes, rounded down.
+
+## Rules
+
+| Id | When | Do |
+| --- | --- | --- |
+| SP-1 | The customer's account is on a Trust and Safety hold | Escalate. Never refund automatically. |
+| SP-2 | The customer has had 3 or more refunds in the last 30 days | Escalate |
+| SP-3 | The courier has not marked the order delivered | Escalate: an agent checks with the courier |
+| SP-4 | The customer says it never arrived, and the courier took a drop-off photo | Escalate: an agent checks the photo |
+| SP-5 | The customer says it never arrived | Refund in full |
+| SP-6 | Items are missing or wrong | Refund missing items at 100% and wrong items at 50% of their price |
+| SP-7 | Delivered 45 minutes or more after the promised time | Refund 50% of the food |
+| SP-8 | Delivered 20 to 44 minutes after the promised time | Refund 25% of the food |
+| SP-9 | None of the above | Close with no refund |
+```
+
+Check the AI's version against it: escalations first (version 1 refunds a flagged account), `>= 3` refunds, 44
+minutes in SP-8 and 45 in SP-7, items before lateness.
+
+**The bug no team test sees.** "How to use it" also rules on `facts()`. Compare `orders.py`, lines 1 to 8, with
+`support.py`, lines 84 to 87:
+
+```python
+"""Orders and customers, as order-support reads them. The sample data is data/orders.json.
+
+The four times on an order, all UTC:
+  placed_at     the customer paid
+  promised_at   the end of the delivery window shown at checkout. Support measures lateness from this time.
+  eta           the courier app's latest estimate. It moves during the delivery; it is for the tracking screen.
+  delivered_at  the courier marked the order delivered, or None if they have not
+"""
+```
+
+```python
+        late = 0
+        if order.delivered_at is not None:
+            # Measure from the ETA: it is live from the courier app, the most accurate promise we have.
+            late = minutes_between(order.eta, order.delivered_at)
+```
+
+The comment is confident and wrong. The team's late order, K-10489, is 36 minutes late by its promise and 31 by its
+ETA, SP-8 either way, so every team test passes. K-10483 shows the cost: 48 minutes late and owed 15.30 by the policy,
+5 minutes by its ETA, and closed with nothing.
+
+**Do by hand**
+
+- The rule list, checked against the policy row by row.
+- Lateness fixed in `facts()`.
+
+**Delegate**
+
+- Transcribing the table.
+- Boundary tests: 2 and 3 refunds; 19, 20, 44 and 45 minutes.
+
+<PromptExchange
+  verdict="accept"
+  why="Safe to delegate: you can diff nine rows against the policy by eye in a minute. Do not expect it to find the lateness bug; that is in support.py, a file this prompt keeps it out of."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `kettle/decisions.py`, replace the version 1 rules with the table in `docs/support-policy.md`: one `Rule` per
+    row, in order, with its id and the policy's words; the first that applies decides. Touch no other file. Run
+    `tests/test_part2.py`.
+  </Prompt>
+  <AiReply>
+    `RULES` holds `SP-1` to `SP-9`; `decide()` returns the first that applies, and `explain()` prints them. 4 tests
+    pass.
+  </AiReply>
+</PromptExchange>
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_part2 -v                               # Ran 4 tests ... OK
+python3 -c "from kettle.decisions import explain; print(explain())"   # the nine rules, in order
+```
+
+```text
+SP-1  account on a Trust and Safety hold             escalate account_flagged
+SP-2  3 or more refunds in the last 30 days          escalate refund_history
+SP-3  courier has not marked it delivered            escalate not_delivered
+SP-4  never arrived, and there is a drop-off photo   escalate photo_on_file
+SP-5  never arrived                                  refund   never_arrived
+SP-6  items missing or wrong                         refund   items
+SP-7  45 minutes or more after the promised time     refund   very_late
+SP-8  20 to 44 minutes after the promised time       refund   late
+SP-9  none of the above                              close    no_refund_due
+```
+
+Then a facts test with a slipped ETA: promised 19:30, ETA 19:55, delivered 19:58 is 28 minutes, SP-8.
+
+**What the interviewer is watching**
+
+- The policy found by reading.
+- The ETA bug caught with every team test green.
+
+## Part 3: Partial refunds, exact money, one cap per order
+
+**Goal.** Exact partial refunds, rounded once, and a per-order total that payments never lets pass what was paid.
+
+**Time.** 13 minutes.
+
+The policy's "Amounts" decide the money: the food is item lines only, "in full" means what is left, and a promo does
+not lower item refunds. Round once, half up: 25% of three 2.30 items is 1.725, so 1.73, where rounding each item gives
+1.74. What is left comes from payments (`refundable`), because agents also refund from the console. The reference
+(`solution/kettle/workflow.py`, lines 25 to 39):
+
+```python
+def refund_amount(order: Order, plan: RefundPlan, refundable: Decimal) -> Decimal:
+    """What the policy pays for a plan, capped at what is left to refund on the order.
+
+    The exact amount is summed over every line and rounded once, half up. Rounding each line first drifts by up
+    to a cent per line. "full" is whatever is left, so an earlier partial refund is never paid twice.
+    """
+    left = max(refundable, ZERO)
+    if plan.kind == "full":
+        return left
+    if plan.kind == "food":
+        parts = [(line.unit_price, line.qty, plan.percent) for line in order.lines]
+    else:
+        parts = [(order.line(sku).unit_price, qty, percent) for sku, qty, percent in plan.items]
+    exact = sum((price * qty * percent / 100 for price, qty, percent in parts), Decimal(0))
+    return min(round_cents(exact), left)
+```
+
+**The cap must hold inside payments.** The starter checks each refund against the whole charge (`payments.py`, lines
+66 and 67), so 30.00 and 15.00 on a 41.00 charge are both paid. The solution (lines 70 and 71) subtracts every
+earlier refund:
+
+```python
+        if amount > money(charge["amount"]):
+            return self._reject(req, 422, "exceeds_refundable")
+```
+
+```python
+        if amount > money(charge["amount"]) - self._refunded(charge["payment_id"]):
+            return self._reject(req, 422, "exceeds_refundable")
+```
+
+**Do by hand**
+
+- The rounding rule, said first.
+- The cap in payments; support's clamp only saves a 422.
+
+**Delegate**
+
+- The amount per plan kind.
+- Edge tests: half a cent, a promo, a console refund.
+
+<PromptExchange
+  verdict="fix"
+  why="Illustrative: our runs did not do this. Rounding each line drifts by up to a cent per line, and the team's tests use amounts that divide evenly. Put the rule in the prompt: exact, then round once."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `kettle/workflow.py`, implement `amount()` for `food` and `items` plans in `Decimal`: item lines only, missing
+    items at 100%, wrong items at 50%. Run `tests/test_part3.py`.
+  </Prompt>
+  <AiReply>
+    Each line's share is rounded with `round_cents()`, then summed. Both tests pass: 6.60 and 4.60.
+  </AiReply>
+</PromptExchange>
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_part3 -v    # Ran 2 tests ... OK
+```
+
+Then prove the cap around support (`checks/test_part3.py`, lines 106 to 114):
+
+```python
+    def post(self, amount: str, key: str):
+        body = {"payment_id": "pay-K-720", "order_id": "K-720", "amount": amount, "reference": key}
+        return self.s.network.request("payments", "POST", "/refunds", body, {"Idempotency-Key": key})
+
+    def test_payments_refuses_a_refund_beyond_what_is_left(self):
+        self.assertEqual(self.post("30.00", "k-1").status, 201)
+        second = self.post("15.00", "k-2")
+        self.assertEqual((second.status, second.body.get("error")), (422, "exceeds_refundable"))
+        self.assertEqual(refunded(self.s, "K-720"), Decimal("30.00"))
+```
+
+**What the interviewer is watching**
+
+- "Money, so `Decimal`, rounded once", said first.
+- A test that calls payments directly.
+
+<Callout title="Trap: the cap per request" tone="orange" icon="alert-triangle">
+  Payments keeps checking against the whole charge. Every team test passes, because support clamps first; only a
+  direct call sees both refunds paid (`test_payments_refuses_a_refund_beyond_what_is_left`).
+</Callout>
+
+## Part 4: Retry-safe end to end: states, resume, the unknown
+
+**Goal.** Explicit states, a `resume()` that finishes open refunds without paying twice, and unknowns sent to an
+agent.
+
+**Time.** 12 minutes.
+
+- **Write before you call.** The row, key and amount are stored as `pending` first, so a crash leaves a row
+  `resume()` can finish. Never catch `ProcessCrash`.
+- **Unknown is not failed.** A timeout or a 500 can follow the commit: retry with the same key, look it up, and if it
+  is still missing, mark it `unknown` and escalate as `refund_unknown`.
+- **Keys expire.** Payments forgets a key after 24 hours; a resume can run days later. The ledger keeps each refund's
+  `reference`, so `finish()` asks first (`solution/kettle/workflow.py`, lines 57 to 70):
+
+```python
+    def finish(self, row: dict) -> dict:
+        """Carry an open row forward after a crash, a timeout or a restart. Final rows come back unchanged.
+
+        Ask payments first. It may have made the refund already, and after 24 hours it no longer knows the key,
+        so sending again without looking could pay twice.
+        """
+        if row["state"] in FINAL:
+            return row
+        found = self.payments.find_refund(row["order_id"], row["ticket_id"])
+        if found.kind == SUCCEEDED:
+            return self._settle(row, SUCCEEDED, found.refund["refund_id"])
+        if found.kind == UNKNOWN:
+            return self._settle(row, UNKNOWN, detail=found.detail)
+        return self._send(row)
+```
+
+**Do by hand**
+
+- The states, and where the row is written.
+- What is final: 200 and 201 succeed; 400, 404, 409 and 422 decline.
+
+**Delegate**
+
+- The loop in `resume()`.
+- Crash tests, including `crash_after` then 25 hours.
+
+<PromptExchange
+  verdict="fix"
+  why="One DoorDash candidate report: the AI offered about ten options, and walking through all of them felt like it cost points. Name the two that fit this code and give the rest a sentence each."
+  tool="Chat assistant"
+>
+  <Prompt>
+    How should I make this refund flow retry-safe?
+  </Prompt>
+  <AiReply>
+    Ten options: an outbox, a saga, a workflow engine, two-phase commit, distributed locks ...
+  </AiReply>
+</PromptExchange>
+
+The two that fit: a ticket key plus a pending row whose `resume()` asks first, 12 minutes on this code; and a
+durable workflow engine, the production answer.
+
+<PromptExchange
+  verdict="accept"
+  why="The prompt carries the contract, the 24-hour reason and the test. Ask to see the test fail before the fix: our large model said it had not done that."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `kettle/workflow.py`, add `finish(row)` for `pending` or `unknown` rows: first ask `GET /refunds?order_id=`
+    for the ticket's `reference`. Found: succeeded. Absent: send the same key. No answer: unknown. Test: crash
+    after the commit, advance 25 hours, resume, one refund.
+  </Prompt>
+  <AiReply>
+    `finish()` calls a new `find_refund()` first. Your test fails without it, two refunds of 6.00, and passes with
+    it.
+  </AiReply>
+</PromptExchange>
+
+The grader's version (`checks/test_part4.py`):
+
+```python
+    def test_resume_a_day_later(self):
+        s = two_orders()
+        self.crash(s, MISSING, "crash_after")
+        s.clock.advance(DAY_S + 3600)   # the worker stayed down; payments has forgotten the key
+        s.support.resume()
+        self.assert_paid_once(s, MISSING, "6.00")
+```
+
+<AnimatedDiagram
+  spec="animated/ai-coding/refund-state-machine"
+  stepper
+  minWidth={760}
+  caption="Explicit refund states. Unknown is not failed, and resume() asks payments before it sends again."
+/>
+
+What to notice: every arrow into a final state is a definite answer from payments; nothing the client guesses ends
+there. Unknown leaves only through the lookup. Step 5 is why the lookup comes first: the key that protects a retry
+in the first minute is gone after 24 hours, while the reference in the ledger stays.
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_part4 -v        # Ran 1 test ... OK
+python3 -m unittest discover -s checks -t .    # Ran 43 tests ... OK
+```
+
+**What the interviewer is watching**
+
+- "Unknown is not failed", shown as a state.
+- The 24-hour expiry turned into a test.
+
+<Callout title="Traps: re-send without asking, and silence read as a no" tone="orange" icon="alert-triangle">
+  Re-sending the same key without asking holds for a day: `test_resume_a_day_later` catches the second 6.00 refund.
+  Three timeouts marked declined fail four checks; a 500 read as declined fails two. No team test sees any of them.
+</Callout>
+
 ## Where the AI goes wrong
+
+**Not on the trace.** On 30 November 2026 we gave Claude Haiku and Claude Opus the starter without `checks/` or the
+README's answers, and one instruction: complete the task, ask nothing. **Both passed 43 of 43 checks**, found all
+three planted bugs and made none of the six trap mistakes. One run of two models, not a benchmark.
+
+**What our runs got wrong:** the questions and the proof, not the code.
+
+| What happened | Run | Why it costs points |
+| --- | --- | --- |
+| Policy questions decided silently, such as whether a declined refund escalates | Valid run, both models | Right answers, but in a live round you ask them out loud |
+| No proof the new test fails without the fix | Valid run; the large model said so | A test never seen failing proves nothing |
+| `refund_pending` guessed for `refund_unknown` | First run, large model, 40 of 43 | All three failures were this one guess |
+| The two "a day later" and two per-order cap checks failed | First run, small model, 36 of 43 | The large model passed these; we did not trace them |
+
+That first run was invalid: our setup script had wrongly removed the README section naming `refund_unknown` and
+`fully_refunded`. With it restored, both models passed everything. It still shows what half a contract does: the AI
+guesses the other half, and the grader, like production, does not accept a guess.
+
+**What candidates report, and the wrong answers in `traps/`.** Mistakes to check for, not ones today's assistants
+reliably make.
+
+| Trap | Source | Caught by | Team tests |
+| --- | --- | --- | --- |
+| t1 key per attempt | DoorDash reports: commit before a timeout (several); key from order and refund type (one) | `test_lost_answer_on_a_partial_refund_pays_once` | Catch it |
+| t2 re-send without asking | DoorDash report: check emitted refunds first (one); the expiry is ours | `test_resume_a_day_later` | Miss it |
+| t3 round each line | Ours | `test_late_refund_is_a_quarter_of_the_food_rounded_once` | Miss it |
+| t4 timeout means failed | Ours; timeouts are a reported theme (several) | `test_unknown_after_the_retries_is_escalated_not_closed` | Miss it |
+| t5 cap per request | Ours; Tambon et al., 2024 | `test_payments_refuses_a_refund_beyond_what_is_left` | Miss it |
+| t6 500 means declined | Ours; CodeRabbit, 2025 | `test_server_error_after_the_refund_was_made_is_not_a_failure` | Miss it |
+
+**What studies say** (studies, not our observations):
+
+- **CodeRabbit, 17 December 2025** (vendor study, 470 pull requests): error-handling issues nearly 2x in AI
+  co-authored ones.
+- **Tambon et al., March 2024** (333 bugs from three code models): "missing corner case" is one of ten categories.
+
+The conclusion: a current model fixes this from one prompt, so **the round is not won on the fix**. It is won on
+orientation you can show, questions asked out loud, tests you watched fail, and two options chosen for this code.
+
+Your assistant summarises its part 4 change. Pick the sentences you would push back on.
+
+<SpotTheFlag
+  title="Spot the red flags in the AI's summary"
+  prompt="Summarise what you changed to make refunds safe to retry."
+  sentences={[
+    {
+      text: "The key is now rf:order:ticket, so a retry can never pay twice.",
+      flag: "For 24 hours. After that payments forgets the key, so resume() must ask payments before it sends again.",
+    },
+    {
+      text: "The pending row, with its key and amount, is written before payments is called.",
+      note: "Right: a crash at any later point leaves a row resume() can finish.",
+    },
+    {
+      text: "After three timeouts payments is clearly down, so the refund is marked declined.",
+      flag: "The first call may have committed. Unknown is not failed: escalate as refund_unknown and settle it later.",
+    },
+    {
+      text: "A 500 from payments is treated as declined, since payments reported an error.",
+      flag: "A 500 can come after the refund was made. Only 400, 404, 409 and 422 are a definite no.",
+    },
+    {
+      text: "resume() looks up the ticket's refund with GET /refunds before it sends anything.",
+      note: "Right: the reference in the ledger outlives the key.",
+    },
+    {
+      text: "handle_ticket now catches ProcessCrash, so the worker logs it and carries on.",
+      flag: "ProcessCrash stands for a dead process. Catching it pretends the worker survived; never catch it.",
+    },
+    {
+      text: "resume() pays the amount stored in the row; it never works the amount out again.",
+      note: "Right: the decision and its amount are made once; a resume only finishes them.",
+    },
+  ]}
+/>
 
 ## Reference solution
 
+Five files differ from the starter. Copied exactly; each tab says what it leaves out.
+
+<Tabs title="solution/">
+  <Tab label="kettle/payments_client.py">
+
+The whole file.
+
+```python
+"""Order-support's client for payments. Payments belongs to another team; we reach it only over HTTP.
+
+Each call makes one attempt and says which of these happened. The caller must treat them differently:
+  SUCCEEDED  payments confirmed: 201 created, or 200 replaying the refund it already made for this key
+  DECLINED   payments said no, for certain, and no money moved: 400, 404, 409, 422
+  UNKNOWN    no answer we can trust: a timeout, a 5xx, anything unexpected. Money may have moved.
+  ABSENT     (lookups only) payments answered and has no such refund
+Retries, and what to do about UNKNOWN, belong to the workflow, which owns the key and the state.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from decimal import Decimal
+from urllib.parse import urlencode
+
+from kettle.money import fmt, money
+from kettle.net import Timeout
+
+HOST = "payments"
+SUCCEEDED, DECLINED, UNKNOWN, ABSENT = "succeeded", "declined", "unknown", "absent"
+DEFINITE_NO = (400, 404, 409, 422)
+
+
+@dataclass(frozen=True)
+class Outcome:
+    kind: str
+    refund: dict = field(default_factory=dict)   # payments' refund record, when there is one
+    detail: str = ""
+
+
+def refund_key(order_id: str, ticket_id: str) -> str:
+    """One key per logical refund: this ticket's refund on this order. Built from the business event only, never
+    from the clock or the attempt number, so every retry, re-sent ticket and resume sends the same key."""
+    return f"rf:{order_id}:{ticket_id}"
+
+
+class PaymentsClient:
+    def __init__(self, network, clock, events, timeout_s: float = 2.0) -> None:
+        self.network, self.clock, self.events = network, clock, events
+        self.timeout_s = timeout_s
+
+    def create_refund(self, payment_id: str, order_id: str, amount: Decimal, reference: str, key: str) -> Outcome:
+        body = {"payment_id": payment_id, "order_id": order_id, "amount": fmt(amount), "reference": reference}
+        self.events.append("support", "refund.requested", order=order_id, key=key)
+        try:
+            resp = self.network.request(HOST, "POST", "/refunds", body, {"Idempotency-Key": key}, self.timeout_s)
+        except Timeout:
+            return Outcome(UNKNOWN, detail="timeout")
+        if resp.status in (200, 201):   # 200: payments replaying the refund it made the first time
+            return Outcome(SUCCEEDED, resp.body["refund"])
+        if resp.status in DEFINITE_NO:
+            return Outcome(DECLINED, detail=resp.body.get("error", str(resp.status)))
+        if resp.status == 503:          # payments did not handle it; sending the same key again is safe
+            return Outcome(UNKNOWN, detail="unavailable")
+        return Outcome(UNKNOWN, detail=f"status {resp.status}")   # a 500 may come after the refund was made
+
+    def find_refund(self, order_id: str, reference: str) -> Outcome:
+        """Has payments already made this ticket's refund? Keys expire after 24 hours; refunds do not."""
+        url = "/refunds?" + urlencode({"order_id": order_id})
+        try:
+            resp = self.network.request(HOST, "GET", url, timeout=self.timeout_s)
+        except Timeout:
+            return Outcome(UNKNOWN, detail="lookup timeout")
+        if resp.status != 200:
+            return Outcome(UNKNOWN, detail=f"lookup status {resp.status}")
+        mine = [r for r in resp.body["refunds"] if r["reference"] == reference]
+        return Outcome(SUCCEEDED, mine[0]) if mine else Outcome(ABSENT)
+
+    def get_charge(self, payment_id: str) -> dict | None:
+        """The charge and what is refunded so far, or None if payments gave no usable answer."""
+        try:
+            resp = self.network.request(HOST, "GET", f"/charges/{payment_id}", timeout=self.timeout_s)
+        except Timeout:
+            return None
+        if resp.status != 200:
+            return None
+        charge = resp.body["charge"]
+        return {k: money(charge[k]) for k in ("amount", "refunded", "refundable")}
+```
+
+  </Tab>
+  <Tab label="kettle/workflow.py">
+
+The whole file.
+
+```python
+"""The refund workflow: what a refund plan is worth, then a small state machine that survives crashes and
+timeouts. One row per ticket in support's "refunds" table holds the state, the amount and the key.
+
+    pending --+--> succeeded    payments confirmed it (final)
+              +--> declined     payments said no and nothing moved (final)
+              +--> unknown      no answer we can trust after the retries: the ticket is escalated
+    pending or unknown: finish() asks payments first, then sends the same key again
+
+The row is written as pending, with its key and amount, before payments hears anything, so a crash at any later
+point leaves a row that resume() can finish. The amount is never worked out again: a resume pays what was decided.
+"""
+from __future__ import annotations
+
+from decimal import Decimal
+
+from kettle.decisions import RefundPlan
+from kettle.money import ZERO, fmt, money, round_cents
+from kettle.orders import Order
+from kettle.payments_client import DECLINED, SUCCEEDED, UNKNOWN, PaymentsClient, refund_key
+
+PENDING = "pending"
+FINAL = (SUCCEEDED, DECLINED)
+
+
+def refund_amount(order: Order, plan: RefundPlan, refundable: Decimal) -> Decimal:
+    """What the policy pays for a plan, capped at what is left to refund on the order.
+
+    The exact amount is summed over every line and rounded once, half up. Rounding each line first drifts by up
+    to a cent per line. "full" is whatever is left, so an earlier partial refund is never paid twice.
+    """
+    left = max(refundable, ZERO)
+    if plan.kind == "full":
+        return left
+    if plan.kind == "food":
+        parts = [(line.unit_price, line.qty, plan.percent) for line in order.lines]
+    else:
+        parts = [(order.line(sku).unit_price, qty, percent) for sku, qty, percent in plan.items]
+    exact = sum((price * qty * percent / 100 for price, qty, percent in parts), Decimal(0))
+    return min(round_cents(exact), left)
+
+
+class RefundWorkflow:
+    def __init__(self, payments: PaymentsClient, db, events, clock, max_attempts: int = 3,
+                 backoff_s: tuple[float, ...] = (0.5, 1.0)) -> None:
+        self.payments, self.events, self.clock = payments, events, clock
+        self.max_attempts, self.backoff_s = max_attempts, backoff_s
+        self.refunds = db.table("refunds")
+
+    def start(self, ticket_id: str, order: Order, amount: Decimal, rule: str, reason: str) -> dict:
+        """Write the refund down as pending, then pay it. Nothing has been sent yet, so there is nothing to look up."""
+        row = {"ticket_id": ticket_id, "order_id": order.order_id, "payment_id": order.payment_id,
+               "amount": fmt(amount), "key": refund_key(order.order_id, ticket_id), "state": PENDING,
+               "refund_id": None, "rule": rule, "reason": reason, "detail": ""}
+        self.refunds.put(ticket_id, row)
+        return self._send(row)
+
+    def finish(self, row: dict) -> dict:
+        """Carry an open row forward after a crash, a timeout or a restart. Final rows come back unchanged.
+
+        Ask payments first. It may have made the refund already, and after 24 hours it no longer knows the key,
+        so sending again without looking could pay twice.
+        """
+        if row["state"] in FINAL:
+            return row
+        found = self.payments.find_refund(row["order_id"], row["ticket_id"])
+        if found.kind == SUCCEEDED:
+            return self._settle(row, SUCCEEDED, found.refund["refund_id"])
+        if found.kind == UNKNOWN:
+            return self._settle(row, UNKNOWN, detail=found.detail)
+        return self._send(row)
+
+    def _send(self, row: dict) -> dict:
+        detail = ""
+        for attempt in range(1, self.max_attempts + 1):
+            outcome = self.payments.create_refund(row["payment_id"], row["order_id"], money(row["amount"]),
+                                                  row["ticket_id"], row["key"])
+            if outcome.kind == SUCCEEDED:
+                return self._settle(row, SUCCEEDED, outcome.refund["refund_id"])
+            if outcome.kind == DECLINED:
+                return self._settle(row, DECLINED, detail=outcome.detail)
+            detail = outcome.detail
+            if attempt < self.max_attempts:
+                self.clock.sleep(self.backoff_s[min(attempt, len(self.backoff_s)) - 1])
+        # No answer we can trust. The refund may have happened: look before calling it anything.
+        found = self.payments.find_refund(row["order_id"], row["ticket_id"])
+        if found.kind == SUCCEEDED:
+            return self._settle(row, SUCCEEDED, found.refund["refund_id"])
+        return self._settle(row, UNKNOWN, detail=detail)
+
+    def _settle(self, row: dict, state: str, refund_id: str | None = None, detail: str = "") -> dict:
+        row = dict(row, state=state, refund_id=refund_id or row["refund_id"], detail=detail)
+        self.refunds.put(row["ticket_id"], row)
+        self.events.append("support", f"refund.{state}", ticket=row["ticket_id"], refund=row["refund_id"] or "-",
+                           amount=row["amount"], detail=detail or "-")
+        return row
+```
+
+  </Tab>
+  <Tab label="kettle/support.py">
+
+Lines 67 to 123. Omitted: the imports, `Ticket`, `TicketResult`, `handle()`, `_finish()` and `_claim_fits()`.
+
+```python
+    def handle_ticket(self, ticket: Ticket) -> TicketResult:
+        """Decide a ticket and pay its refund. Safe to call again with the same ticket: a ticket is decided once,
+        and a refund that was started is finished, never started a second time."""
+        self.events.append("support", "ticket.received", ticket=ticket.ticket_id, order=ticket.order_id)
+        row = self.workflow.refunds.get(ticket.ticket_id)
+        if row is not None:
+            return self._finish(self._from_row(self.workflow.finish(row)))
+        earlier = self.results.get(ticket.ticket_id)
+        if earlier is not None:
+            return TicketResult.from_json(earlier)
+        order = self.orders.get_order(ticket.order_id)
+        if order is None:
+            return self._finish(TicketResult(ticket.ticket_id, CLOSE, "intake", "unknown_order"))
+        if not _claim_fits(ticket, order):
+            return self._finish(TicketResult(ticket.ticket_id, ESCALATE, "intake", "claim_mismatch"))
+        decision = decide(self.facts(ticket))
+        if decision.action != REFUND:
+            return self._finish(TicketResult(ticket.ticket_id, decision.action, decision.rule, decision.reason))
+        charge = self.payments.get_charge(order.payment_id)   # payments knows every refund, console ones too
+        if charge is None:
+            return self._finish(TicketResult(ticket.ticket_id, ESCALATE, decision.rule, "payments_unavailable"))
+        amount = refund_amount(order, decision.plan, charge["refundable"])
+        if amount <= ZERO:
+            return self._finish(TicketResult(ticket.ticket_id, CLOSE, decision.rule, "fully_refunded"))
+        row = self.workflow.start(ticket.ticket_id, order, amount, decision.rule, decision.reason)
+        return self._finish(self._from_row(row))
+
+    def facts(self, ticket: Ticket) -> Facts:
+        """Everything the rules may look at for this ticket."""
+        order = self.orders.get_order(ticket.order_id)
+        customer = self.orders.get_customer(order.customer_id)
+        late = 0
+        if order.delivered_at is not None:
+            # Policy v3: lateness runs from the time promised at checkout, never from the live ETA.
+            late = minutes_between(order.promised_at, order.delivered_at)
+        return Facts(order_id=order.order_id, delivered=order.delivered_at is not None, minutes_late=late,
+                     never_arrived=ticket.never_arrived, dropoff_photo=order.dropoff_photo,
+                     missing=dict(ticket.missing), wrong=dict(ticket.wrong),
+                     refunds_30d=customer.refunds_30d, account_flagged=customer.flagged)
+
+    def refund_status(self, ticket_id: str) -> str | None:
+        row = self.workflow.refunds.get(ticket_id)
+        return None if row is None else row["state"]
+
+    def resume(self) -> list[TicketResult]:
+        """Finish every refund a crash or a timeout left open: pending (the worker died mid-call) or unknown
+        (payments never gave an answer we could trust). Runs at start-up and every few minutes."""
+        return [self._finish(self._from_row(self.workflow.finish(row)))
+                for row in self.workflow.refunds.rows() if row["state"] not in FINAL]
+
+    def _from_row(self, row: dict) -> TicketResult:
+        amount = money(row["amount"])
+        if row["state"] == SUCCEEDED:
+            return TicketResult(row["ticket_id"], REFUND, row["rule"], row["reason"], amount, row["refund_id"])
+        # Unknown or declined: a person takes it from here, with the key and the amount in the row.
+        reason = {UNKNOWN: "refund_unknown", DECLINED: "refund_declined"}.get(row["state"], "refund_pending")
+        return TicketResult(row["ticket_id"], ESCALATE, row["rule"], reason, amount, row["refund_id"])
+```
+
+  </Tab>
+  <Tab label="kettle/decisions.py">
+
+Lines 63 to 93. Omitted: the docstring, `Facts`, `RefundPlan`, `Decision`, the plan helpers and `explain()`.
+
+```python
+@dataclass(frozen=True)
+class Rule:
+    id: str
+    when: str                                         # the policy's words, for people
+    applies: Callable[[Facts], bool]                  # the same test, for the resolver
+    action: str
+    reason: str
+    plan: Callable[[Facts], RefundPlan] | None = None
+
+
+RULES = (
+    Rule("SP-1", "account on a Trust and Safety hold", lambda f: f.account_flagged, ESCALATE, "account_flagged"),
+    Rule("SP-2", "3 or more refunds in the last 30 days", lambda f: f.refunds_30d >= 3, ESCALATE,
+         "refund_history"),
+    Rule("SP-3", "courier has not marked it delivered", lambda f: not f.delivered, ESCALATE, "not_delivered"),
+    Rule("SP-4", "never arrived, and there is a drop-off photo", lambda f: f.never_arrived and f.dropoff_photo,
+         ESCALATE, "photo_on_file"),
+    Rule("SP-5", "never arrived", lambda f: f.never_arrived, REFUND, "never_arrived", _in_full),
+    Rule("SP-6", "items missing or wrong", lambda f: bool(f.missing or f.wrong), REFUND, "items", _the_items),
+    Rule("SP-7", "45 minutes or more after the promised time", lambda f: f.minutes_late >= 45, REFUND,
+         "very_late", _share_of_food(50)),
+    Rule("SP-8", "20 to 44 minutes after the promised time", lambda f: f.minutes_late >= 20, REFUND, "late",
+         _share_of_food(25)),
+    Rule("SP-9", "none of the above", lambda f: True, CLOSE, "no_refund_due"),
+)
+
+
+def decide(facts: Facts) -> Decision:
+    """The first rule that applies decides. SP-9 always applies, so every ticket gets a decision."""
+    rule = next(r for r in RULES if r.applies(facts))
+    return Decision(rule.action, rule.id, rule.reason, rule.plan(facts) if rule.plan else None)
+```
+
+  </Tab>
+  <Tab label="kettle/payments.py">
+
+Lines 50 to 79. The rest is the starter's, plus a paragraph on the cap in the docstring.
+
+```python
+    def _create_refund(self, req: Request) -> Response:
+        key = req.headers.get("Idempotency-Key")
+        if not key:
+            return self._reject(req, 400, "missing_idempotency_key")
+        try:
+            amount = money(req.body["amount"])
+        except (KeyError, TypeError, ValueError):
+            return self._reject(req, 400, "bad_amount")
+        if amount <= ZERO:
+            return self._reject(req, 400, "bad_amount")
+        charge = self.charges.get(str(req.body.get("payment_id")))
+        if charge is None or charge["order_id"] != req.body.get("order_id"):
+            return self._reject(req, 404, "charge_not_found")
+        fingerprint = [charge["payment_id"], charge["order_id"], fmt(amount), req.body.get("reference")]
+        seen = self.keys.get(key)
+        if seen is not None and self.clock.now() - seen["at"] < KEY_TTL_S:
+            if seen["fingerprint"] != fingerprint:
+                return self._reject(req, 409, "key_reused")
+            self.events.append("payments", "refund.replayed", refund=seen["refund_id"], key=key)
+            return Response(200, {"refund": self.refunds.get(seen["refund_id"])}, {"Idempotent-Replayed": "true"})
+        if amount > money(charge["amount"]) - self._refunded(charge["payment_id"]):
+            return self._reject(req, 422, "exceeds_refundable")
+        refund = {"refund_id": f"rf_{len(self.refunds) + 1:04d}", "payment_id": charge["payment_id"],
+                  "order_id": charge["order_id"], "amount": fmt(amount), "reference": req.body.get("reference"),
+                  "created_at": self.clock.now()}
+        self.refunds.put(refund["refund_id"], refund)
+        self.keys.put(key, {"refund_id": refund["refund_id"], "fingerprint": fingerprint, "at": self.clock.now()})
+        self.events.append("payments", "refund.created", refund=refund["refund_id"], order=charge["order_id"],
+                           amount=refund["amount"], key=key)
+        return Response(201, {"refund": refund})
+```
+
+  </Tab>
+</Tabs>
+
+**Why this shape**
+
+- **One key per logical refund**, stored in the row, never rebuilt.
+- **The client reports, the workflow decides**: retries and states live with the row.
+- **Intent before side effects**: the pending row is a small outbox.
+- **The cap inside payments**, where every caller passes.
+
+**What you would say about production**
+
+- The key is part of the contract with payments: write its rule down for both teams.
+- Unknown is a state with an owner, an alert and an age.
+- Reconcile against payments' ledger daily: finance found SUP-2291; next time a job should.
+- Ship policy v3 in shadow first, diffing its decisions against v1 for a day.
+
 ## The 60-minute plan
+
+| Minutes | Work | Done when |
+| --- | --- | --- |
+| 0 to 4 | Read, run, ask | Hypothesis said out loud |
+| 4 to 19 | Part 1 | Your test fails without the fix |
+| 19 to 31 | Part 2 | Nine rules in order; the slipped ETA tested |
+| 31 to 44 | Part 3 | Payments refuses 15.00 after 30.00 on 41.00 |
+| 44 to 56 | Part 4 | Crash, unknown and day-later tests pass |
+| 56 to 60 | `checks/`, then explain | 43 pass, or you can say what is left |
+
+<AnimatedDiagram
+  spec="animated/ai-coding/refund-sixty-minute-plan"
+  stepper
+  minWidth={720}
+  caption="The scenario's budget: 4 minutes orienting, 52 on the parts, 4 on checks and the talk-through."
+/>
+
+What to notice: the orienting block is the smallest and the one highlighted, because the reported pilot lost 15 to 20
+minutes there. Part 1 is the widest: the second bug only shows after the first fix, and finding it inside the same 15
+minutes is the point.
+
+When late, cut `explain()` and the rules-as-data shape first: the checks only call `decide()`. Never cut the SUP-2291
+test, the lookup before a re-send or the `checks/` run. One DoorDash candidate who skipped the questions and
+over-staged the work ran out of time (one report, vague).
 
 ## How you are graded
 
+| Area | Weak | Pass | Strong |
+| --- | --- | --- | --- |
+| Scoping and planning | Pastes the README; asks nothing | Reads the incident first; asks two questions | States a hypothesis from the two keys by minute 4; asks about tickets, unknowns and key expiry |
+| Owning the code | Cannot say why attempt 2 had a new key | Fixes the key and the 200; explains the states | Finds the replay and ETA bugs alone; defends the key's fields and where the cap lives |
+| Verifying the AI's output | Trusts the 11 team tests | Tests after each prompt, on the ledger | Watches each new test fail first; tests a day later and a direct call to payments |
+| Communication | Walks through all ten options an AI listed | Narrates each prompt and result | Picks two options in a sentence each; names what is unfinished |
+
 ## Follow-ups interviewers ask
+
+### Which integration test catches a refund committed just before a timeout?
+
+- Reported (several DoorDash reports). Run the real payments handler and lose only the answer: `timeout_after`.
+- Assert on the ledger and the ticket: the starter logged `refund.done` beside two refunds.
+- A mocked client cannot catch it: the mock returns or raises, and this case lives between.
+
+### What would you watch when you ship this?
+
+- Reported (one DoorDash report). Refunds per ticket, never above 1, and refunded total per order.
+- The count and age of `unknown` rows; an old one pages someone.
+- Payments' p99 against the 2-second timeout, and any 409 `key_reused`.
+
+### The workflow is slow. How do you cut the customer's wait?
+
+- Reported (one DoorDash report). Measure: two payments calls in a row, and a bad minute adds 7.5 seconds of
+  timeouts and backoff, plus up to 2 for the lookup.
+- Answer once the decision and pending row are durable; let `resume()` pay.
+- Never make a close or an escalation wait on payments.
+
+### Why order plus ticket for the key, when one report says order plus refund type?
+
+- Order plus type (one DoorDash report) works while an order gets one refund of each type.
+- Policy v3 allows two item refunds on one order; order plus type turns the second into a replay or a 409.
+- Order plus ticket is still built only from the business event.
+
+### Two workers refund one order at once. What breaks?
+
+- Support's clamp reads `refundable`, then asks: both can ask for the same 20.00.
+- Payments must check and insert under one lock per charge.
+- One ticket, two workers: claim the row with an expiring lease.
+
+### How do you recover the refunds SUP-2291 already paid twice?
+
+- Query the ledger for two refunds with one reference, between 19:50 and 20:00 UTC on 17 November.
+- Reverse nothing automatically: give finance both refund ids and the ticket.
+- Add the daily reconciliation, so the next one is found the same day.
 
 ## Variations
 
+DoorDash's official examples, read second-hand: an order-dispatch system, a "smart menu composer", support-request
+resolution. Reported rounds, as of November 2026:
+
+| Variation | Reported at | Reliability | What changes |
+| --- | --- | --- | --- |
+| A refund, close or escalate rule DAG | DoorDash, Nov 2026 | One report | No starter code |
+| A DAG that issues refunds, then partial refunds | DoorDash, 2026 | One report | Explain the generated code |
+| Two or three refund services over HTTP | DoorDash, senior, Sep 2026 | Several reports | Real processes |
+| A mock client with `issue_refund(order_id, percent)` | DoorDash | Search snippet only | Percent refunds |
+| An aggregator over three services | DoorDash, screen | Two sources | Fan-out, timeouts, retries |
+
+**By level** (our expectation): junior, parts 1 and 2; senior, all four; staff, all four by minute 50.
+
+**Without AI.** The repo works as a debugging round, part 4 drawn as states. If you cannot trace the two keys alone,
+you cannot check an AI that says it did.
+
 ## Sources
+
+- [daily.dev, summary of DoorDash's post](https://daily.dev/posts/why-doordash-is-rebuilding-its-engineering-interviews-around-ai-7molfavfy):
+  format and criteria. Official, read second-hand, about 19 March 2026.
+- [DoorDash careers blog](https://careersatdoordash.com/blog/doordash-is-rebuilding-its-engineering-interviews-around-ai/):
+  the original; it returned 403 to us.
+- [aceround](https://www.aceround.app/blog/doordash-ai-assisted-engineering-interview/): the five signals and the
+  pilot. Summary of the official post, collected November 2026.
+- [aced.io, DoorDash guide](https://www.aced.io/guides/doordash-software-engineer-interview): matching examples. Prep
+  site, 2026.
+- [PracHub, DoorDash AI-assisted onsite](https://prachub.com/interview-experiences/doordash-software-engineer-interview-experience-four-round-onsite-with-an-ai-assisted-coding-round):
+  partial refunds, latency, ten options. One report, 2026.
+- [PracHub, two refund services](https://prachub.com/interview-questions/build-two-interacting-services-that-carry-out-a-realistic-refund-flow)
+  and [three over HTTP](https://prachub.com/interview-questions/build-a-three-service-refund-workflow-over-http): the
+  state machine and the integration test. Several reports, 2026.
+- [PracHub, timeout refund workflow](https://prachub.com/coding-questions/implement-timeout-refund-workflow): emitted
+  refunds first; the key. One report, summary, June 2026.
+- [PracHub, DoorDash four rounds](https://prachub.com/interview-experiences/doordash-software-engineer-interview-experience-four-rounds-debugging-food-review-design-ai-coding-with-a-dag-bq):
+  the decision DAG and what to watch. One report, November 2026.
+- [PracHub AI-assisted listing](https://prachub.com/ai-assisted): the April 2026 over-staging report. One report; our
+  notes do not record its page.
+- [CodeRabbit](https://www.coderabbit.ai/blog/state-of-ai-vs-human-code-generation-report): error handling, behind t6.
+  Vendor study, 17 December 2025.
+- [Tambon et al.](https://arxiv.org/abs/2403.08937): bug categories, behind t5. Study, abstract read, March 2024.
+- Our one-shot runs: two models, 43 checks, a valid run and a discarded first run. Our data, 30 November 2026.

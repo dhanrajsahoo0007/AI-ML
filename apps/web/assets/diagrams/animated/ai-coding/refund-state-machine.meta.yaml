@@ -1,0 +1,10 @@
+title: "The refund state machine"
+alt: "The refund states of the reference solution in five steps. Step 1: once a refund is decided, the row is written as pending, with its idempotency key and amount, before payments hears anything. Step 2: a 201, or a 200 replay, moves it to succeeded, and a 400, 404, 409 or 422 to declined; both are final. Step 3: when there is no answer you can trust after the retries, such as timeouts or server errors, the row becomes unknown and the ticket is escalated with reason refund_unknown, never closed. Step 4: resume() takes an unknown row, or a pending row a crash left behind, and asks payments first with GET /refunds by order id. If payments has a refund with the ticket's reference, the row becomes succeeded; if it has none, the same key is sent again from pending; if the lookup gets no answer, the row stays unknown. Step 5 explains why it asks first: payments forgets a key after 24 hours but keeps each refund's reference for ever, so a resume a day later that sends without asking can pay twice. ProcessCrash is never caught; after a crash only the row on disk is left."
+caption: "Explicit refund states. Unknown is not failed, and resume() asks payments before it sends again."
+tags:
+  - ai-assisted-coding
+  - state-machine
+  - idempotency
+access: free # free | premium (premium is never written to public/)
+source: original
+created: 2026-11-30
