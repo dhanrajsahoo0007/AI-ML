@@ -12,12 +12,25 @@ from pathlib import Path
 
 from recon.models import PersonRecord
 
+CRM_COLUMNS = ("contact_id", "full_name", "email", "phone", "address", "updated")
+BILLING_COLUMNS = ("account_no", "first_name", "last_name", "email", "phone", "address_line", "town", "last_changed")
+SUPPORT_KEYS = ("requester_id", "updated_at")
+
+
+def _rows(f, path, columns):
+    """csv.DictReader over f, after checking the header has every column we read."""
+    reader = csv.DictReader(f)
+    missing = [c for c in columns if c not in (reader.fieldnames or ())]
+    if missing:
+        raise ValueError(f"{path}: missing column(s) {', '.join(missing)}")
+    return reader
+
 
 def load_crm(path) -> list[PersonRecord]:
     """crm.csv: contact_id, full_name, email, phone, address, updated (ISO date)."""
     out = []
     with open(path, newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
+        for row in _rows(f, path, CRM_COLUMNS):
             out.append(PersonRecord(
                 record_id=f"crm:{row['contact_id']}",
                 source="crm",
@@ -47,7 +60,7 @@ def load_billing(path) -> list[PersonRecord]:
     """
     out = []
     with open(path, newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
+        for row in _rows(f, path, BILLING_COLUMNS):
             name = " ".join(part for part in (row["first_name"], row["last_name"]) if part)
             address = ", ".join(part for part in (row["address_line"], row["town"]) if part)
             out.append(PersonRecord(
@@ -76,6 +89,9 @@ def load_support(path) -> list[PersonRecord]:
                 obj = json.loads(line)
             except json.JSONDecodeError as exc:
                 raise ValueError(f"{path}: line {line_no}: {exc.msg}") from None
+            missing = [key for key in SUPPORT_KEYS if key not in obj]
+            if missing:
+                raise ValueError(f"{path}: line {line_no}: missing {', '.join(missing)}")
             out.append(PersonRecord(
                 record_id=f"support:{obj['requester_id']}",
                 source="support",
@@ -97,4 +113,4 @@ def load_sources(folder) -> list[PersonRecord]:
 def load_truth(path) -> dict[str, str]:
     """truth.csv: record_id, person. Records with the same person label belong to the same human."""
     with open(path, newline="", encoding="utf-8") as f:
-        return {row["record_id"]: row["person"] for row in csv.DictReader(f)}
+        return {row["record_id"]: row["person"] for row in _rows(f, path, ("record_id", "person"))}

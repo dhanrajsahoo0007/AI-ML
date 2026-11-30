@@ -13,7 +13,7 @@ updated: 2026-11-30
     "Scoping before generating code",
     "Exact money, checked before anything changes",
     "One lock around the check and the debit",
-    "Retries and reversals that never rewrite history",
+    "Retries that pay once, reversals that keep history",
   ]}
   clarify={[
     { q: "What is a valid amount, and is there a maximum?", a: "More than 0, at most 10,000.00, at most two decimal places." },
@@ -30,27 +30,25 @@ updated: 2026-11-30
 
 | Item | This scenario |
 | --- | --- |
-| Modelled on | A Brex SWE onsite round reported by two candidates in August 2026 (a PracHub question page and a rejection write-up): a small "mini Venmo" built with AI. Not official; our research found no Brex page on the format |
-| Reported shape | A deliberately vague prompt and no starter code. Scope first; then exact money, checks before changes, a payment and its history row together; then a small REST service with the sender from the request context, atomic check-and-debit, idempotent retries and auditable balances (two reports) |
-| Tooling model | Reported: any AI tool, which Brex reimburses (two reports). Here: your own editor and AI |
-| Minutes and parts | 60 minutes, 4 parts. The split (10 minutes of scope, then three build parts) is ours: the reports give no timings |
+| Modelled on | A Brex SWE onsite round reported by two candidates on PracHub, August 2026. Not official: our research found no Brex page on the format |
+| Reported shape | A deliberately vague prompt, no starter code (two reports). Scope first, then exact, atomic payments, then a small REST service: sender from the request context, atomic check-and-debit, idempotent retries, auditable balances |
+| Tooling model | Reported: any AI tool, and Brex reimburses it (two reports). Here: your own editor and AI |
+| Minutes and parts | 60 minutes, 4 parts. The split is ours: the reports give no timings |
 | What the AI may do | Anything you can explain, once the scope is agreed |
-| What is graded | Reported (two reports): scoping before generating code, a clean split between domain, transport and storage, catching AI mistakes, running tests often |
-| What is ours | The app Fernpay, every limit and number, all code and tests, and the entry points we fixed so the grader has something to call |
+| What is graded | Reported (two reports): scoping before generating code, a clean domain, transport and storage split, catching AI mistakes, running tests often |
+| What is ours | Fernpay, every limit and number, all code and tests, and the entry points we fixed for the grader |
 
-New to the format? Read [How the Round Works](/ai-assisted-coding/guide/how-the-round-works). Blank-repo rounds at
-Shopify and Canva are under [Variations](#variations).
+New to the format? Read [How the Round Works](/ai-assisted-coding/guide/how-the-round-works).
 
 ## The codebase
 
-The reported round has no starter code. Ours is nearly empty on purpose: a brief, a scope template, two stubs, a
-27-line clock and three example tests. The README names the entry points as the ones "the interviewer asked for", so
-the grader has something to call. Everything inside `fernpay/` is yours to design.
+The reported round has no starter code; ours is nearly empty on purpose. The README names entry points the
+interviewer asked for, so the grader has something to call; the rest of `fernpay/` is yours to design.
 
 <FileTree
   root="peer-payments-app/"
   items={[
-    { path: "README.md", note: "A three-sentence brief, four parts, the entry points; ends with answers", tag: "read" },
+    { path: "README.md", note: "The brief, four parts, the entry points; ends with answers", tag: "read" },
     { path: "SCOPE.md", note: "Part 1: in, out, money, invariants, refusals, layers, questions", tag: "edit" },
     { path: "fernpay/__init__.py", note: "PaymentError, and two stubs that raise NotImplementedError", tag: "edit" },
     { path: "fernpay/clock.py", note: "SystemClock and FixedClock. The README calls it done", tag: "bug" },
@@ -60,26 +58,25 @@ the grader has something to call. Everything inside `fernpay/` is yours to desig
   ]}
 />
 
-| File | Lines | What you do with it |
+| File | Lines | Touched in |
 | --- | --- | --- |
-| `README.md` | 173 | Read up to its answers table; write your own questions first |
-| `SCOPE.md` | 38 | Fill it in with the interviewer in part 1 |
-| `fernpay/__init__.py` | 30 | Keep its three names importable; build beside it |
-| `fernpay/clock.py` | 27 | Read every line: the app uses it when no clock is passed |
-| `tests/test_examples.py` | 59 | `TestCore` (2 tests), `TestService` (1 test); add yours beside them |
-| `checks/` | 1,080 | Run once, at the end |
+| `README.md` | 173 | Read only |
+| `SCOPE.md` | 38 | Part 1 |
+| `fernpay/__init__.py` | 30 | Part 2 |
+| `fernpay/clock.py` | 27 | Part 2 |
+| `tests/test_examples.py` | 59 | Parts 2 to 4: your tests go beside it |
+| `checks/` | 1,080 | The end |
 
 The entry points the interviewer asked for:
 
 | Entry point | Part | Returns |
 | --- | --- | --- |
-| `PaymentsApp(clock=None)` | 2 | The core; many threads may call it at once |
-| `create_user`, `deposit`, `pay`, `balance`, `history` | 2 | A payment id; a two-place `Decimal`; entries newest first |
-| `request_payment`, `respond`, `reverse` | 4 | A request id; the new payment id or `None` |
-| `PaymentsService(app).handle(request)` | 3 | `{"status", "body"}`; never raises for a bad request |
-| `PaymentError(code)` | Given | One code per refusal, such as `insufficient_funds` |
+| `PaymentsApp(clock=None)` with `create_user`, `deposit`, `pay`, `balance`, `history` | 2 | A payment id; a two-place `Decimal`; entries newest first |
+| `request_payment`, `respond`, `reverse` | 4 | A request id; a payment id or `None` |
+| `PaymentsService(app).handle(request)` | 3 | `{"status", "body"}`; never raises |
+| `PaymentError(code)` | Given | One code per refusal |
 
-A request to the service, from the README:
+A request, from the README:
 
 ```python
 {
@@ -108,55 +105,53 @@ python3 -m unittest discover -s checks -t .    # the grader suite: run it once, 
 />
 
 What to notice: step 1 is the whole starter, four small files beside three empty layers. Everything after it is a
-decision you make in part 1 and defend later. Only the domain moves money; the service decides no money rule, and the
-store decides nothing. Part 4 adds rules and records, not a new layer.
+decision made in part 1 and defended later. Only the domain moves money; the service decides no money rule, and the
+store decides nothing.
 
 ## Read before you prompt
 
-There is little to read in a blank repo, so this is scoping before you prompt: two minutes of reading, then questions.
+A blank repo has little to read, so this is scoping before you prompt: a short read, then questions.
 
-1. **The brief, three sentences.** Mark every word that hides a decision: "paying", "balances", "however you like".
-2. **The README's parts and interface.** Note what is fixed (names, the request shape, error codes) and what is open.
+1. **The brief.** Mark each word that hides a decision: "paying", "balances", "however you like".
+2. **The README's interface.** What is fixed, and what is left open.
 3. **`fernpay/clock.py`, all 27 lines.** The README calls it done. Compare each docstring with the line under it.
-4. **`tests/test_examples.py`.** Which clock the tests pass in, and what it does between two calls.
-5. **Run the examples.** Three errors, all `NotImplementedError` from the stubs.
+4. **`tests/test_examples.py`.** Which clock it uses, and what that clock does between calls.
+5. **Run the examples.** Three errors, all `NotImplementedError`.
 
 What a strong candidate notices:
 
-- "It's money, so be exact" names no type, no rounding rule, no largest amount and no note length.
-- The request carries the user in `context`; the body never says who pays.
-- `FixedClock` stands still until moved, so two entries can share a time.
+- "Be exact" names no type, no rounding rule, no maximum and no note length.
+- The user arrives in `context`; the body never says who pays.
 
 | Ask in minutes 0 to 10 | Assumed answer |
 | --- | --- |
-| Smallest and largest amount? How many decimals? | 0.01 to 10,000.00, two places at most |
-| Is 12.505 rounded? Is a float accepted? | Both refused, never rounded |
-| How long can a note be? | 100 characters |
+| The largest amount? How many decimals? | 10,000.00; two places at most |
+| 12.505, or a float such as 12.5? | Refused, never rounded |
+| The longest note? | 100 characters |
 | Who pays, in the service? | The signed-in user, from the context |
-| A retry: whose key, and what if it arrives mid-payment? | One user's key; wait, or answer 409 |
+| Whose idempotency key? A retry mid-payment? | One user's; wait, or answer 409 |
 
-The README's answers table holds what the grader assumes; write your questions before you read it. Two of these five
-questions decided every check our one-shot AI runs failed.
+Write your questions before reading the README's answers. Two of these five decided every check our one-shot AI runs
+failed.
 
 <PremiumBreak />
 
 ## Part 1: Agree the scope in SCOPE.md
 
-**Goal.** One page the interviewer has agreed: what is in and out, the money type, the invariants, the refusals and
-their codes, the layers, and the limits.
+**Goal.** One agreed page: in and out, money, invariants, refusals, layers and limits.
 
 **Time.** 10 minutes. No prompt for code before it is agreed.
 
 **Do by hand**
 
-- The money type: `Decimal` end to end, strings on the wire, a refusal for anything that is not whole cents.
-- The invariants: no balance below zero; every balance equals its history; a payment is two entries or none.
-- The limits: the largest amount and the longest note, asked aloud and written down.
-- What is out, said early: real HTTP, sign-in, a database, fees, currencies, a feed.
+- Money: `Decimal` end to end, strings on the wire, anything but whole cents refused.
+- Invariants: no balance below zero; each balance equals its history; a payment is two entries or none.
+- Limits: the largest amount and the longest note, asked aloud.
+- Out of scope, said early: real HTTP, sign-in, a database, fees, a feed.
 
 **Delegate**
 
-- A gap-finding pass over your draft: questions only, no answers.
+- A gap-finding pass over your draft: questions only.
 
 <PromptExchange
   verdict="reject"
@@ -164,11 +159,11 @@ their codes, the layers, and the limits.
   tool="Any assistant"
 >
   <Prompt>
-    Here is the README. Do the whole task. (The README follows.)
+    Here is the README. Do the whole task.
   </Prompt>
   <AiReply>
-    The whole app in one pass, and a filled-in `SCOPE.md`. The limits are its own: a 1,000,000.00 cap and 140-character
-    notes in one run; no cap beyond 15 digits and no note limit in the other.
+    The whole app, then a filled-in `SCOPE.md`. Its limits: a 1,000,000.00 cap and 140-character notes in one run; no
+    cap beyond 15 digits and no note limit in the other.
   </AiReply>
 </PromptExchange>
 
@@ -178,16 +173,16 @@ their codes, the layers, and the limits.
   tool="Any assistant"
 >
   <Prompt>
-    Here is my draft `SCOPE.md` for a payments API. List every input it leaves unbounded or undefined: amounts, text
-    fields, ids, headers. Questions only. Suggest no values and write no code.
+    Here is my draft `SCOPE.md`. List every input it leaves unbounded or undefined. Questions only: suggest no values,
+    write no code.
   </Prompt>
   <AiReply>
-    Five questions: the largest amount; whether 12.505 is rounded or refused; the note's length; whether two users may
-    send the same idempotency key; what a retry with a different body gets.
+    The largest amount; 12.505, rounded or refused; the note's length; one key sent by two users; a retry with a
+    different body.
   </AiReply>
 </PromptExchange>
 
-The template, and the reference's copy as agreed in its first 10 minutes:
+The template, and the reference's agreed copy:
 
 <Tabs title="SCOPE.md">
   <Tab label="starter/SCOPE.md">
@@ -311,39 +306,35 @@ Agreed with the interviewer in the first 10 minutes, before any code.
   </Tab>
 </Tabs>
 
-**Verify.** No test grades `SCOPE.md`. Read each invariant and limit back and get a yes. Before the first prompt for
-code, write three failing tests: 0.29 deposited arrives whole; one cent over the balance is refused and changes
-nothing; 12.505 is refused.
+**Verify.** No test grades `SCOPE.md`: read it back and get a yes. Then, before any prompt for code, write three
+failing tests: 0.29 arrives whole; one cent over the balance changes nothing; 12.505 is refused.
 
 **What the interviewer is watching**
 
-- Limits and identity asked about before the AI answers them for you.
-- The money type and the overdraft rule, one sentence each.
+- Limits and identity asked about before the AI decides them.
 - A stop at minute 10.
 
 <Callout title="Trap: a scope written after the code" tone="orange" icon="alert-triangle">
-  Both of our one-shot runs filled in `SCOPE.md` after building everything. It read well, and nobody had agreed it.
-  Graders of the reported round valued scoping before generating code (two reports).
+  Both one-shot runs filled in `SCOPE.md` after building everything: it read well, and nobody had agreed it. Graders
+  of the reported round valued scoping before generating code (two reports).
 </Callout>
 
 ## Part 2: The core: exact money, checks first, newest first
 
-**Goal.** `PaymentsApp`: users, deposits, payments with an optional note, no overdrafts, a balance and a history
-newest first. Every check before any change, a payment and its two entries together or not at all, and the planted
-bug fixed.
+**Goal.** `PaymentsApp`: users, deposits, payments with a note, no overdrafts, a balance, history newest first.
+Checks before changes, a payment and its entries together or not at all, the planted bug fixed.
 
 **Time.** 15 minutes.
 
 **Do by hand**
 
-- Fix line 10 of `clock.py`, and say why.
-- One helper, `_move`, moves all money: check the balance, read the clock, write both entries. Nothing that can fail
-  runs after the first write.
-- History is the append order reversed, never a sort by time: ties are normal.
+- Fix line 10 of `clock.py`, saying why.
+- One helper, `_move`, moves all money, and nothing can fail after its first write.
+- History is the append order reversed, never a sort by time.
 
 **Delegate**
 
-- `parse_amount` and `parse_note` from `SCOPE.md`, the frozen dataclasses, the in-memory store.
+- `parse_amount`, `parse_note`, the dataclasses and the store, from `SCOPE.md`.
 
 <PromptExchange
   verdict="accept"
@@ -351,18 +342,18 @@ bug fixed.
   tool="IDE assistant"
 >
   <Prompt>
-    In `fernpay/money.py`, write `parse_amount(value)`: a string matching `[0-9]+(\.[0-9]+)?`, or a `Decimal`; more
-    than 0, at most 10000.00, at most two decimal places; return it with exactly two. Anything else raises
-    `PaymentError("invalid_amount")`. Never call `float()`; never round. Then `parse_note`: `None`, or a string of
-    at most 100 characters, else `invalid_note`.
+    In `fernpay/money.py`, write `parse_amount(value)`: text matching `[0-9]+(\.[0-9]+)?`, or a `Decimal`; more than 0,
+    at most 10000.00, at most two places; return it with exactly two. Otherwise raise
+    `PaymentError("invalid_amount")`. Never `float()`, never round. Then `parse_note`: `None`, or at most 100
+    characters, else `invalid_note`.
   </Prompt>
   <AiReply>
-    `fullmatch` on the text, then `Decimal(value)`; finite and positive; the cap; then `value.quantize(CENT)` compared
-    with `value`, so a third decimal place is refused, not rounded. `MAX_AMOUNT` and `MAX_NOTE` as constants.
+    `fullmatch`, then `Decimal(value)`; finite, positive, capped; `value.quantize(CENT)` compared with `value`, so a
+    third place is refused, not rounded.
   </AiReply>
 </PromptExchange>
 
-**The planted bug.** `fernpay/clock.py`, lines 8 to 10, as given:
+**The planted bug**, `fernpay/clock.py` lines 8 to 10:
 
 ```python
     def now(self) -> datetime:
@@ -370,10 +361,9 @@ bug fixed.
         return datetime.utcnow()
 ```
 
-`utcnow()` returns a naive `datetime`, one with no time zone, under a docstring that promises an aware time in UTC.
-`timezone` is imported on line 2 and never used. The example tests pass a `FixedClock`, so nothing visible fails;
-under unittest on Python 3.12 or newer, anything that uses the default clock prints a `DeprecationWarning` naming the
-fix. The reference:
+`utcnow()` returns a naive `datetime`, with no time zone, though the docstring promises an aware time in UTC and
+`timezone` is imported but never used. The examples use a `FixedClock`, so nothing visible fails; on Python 3.12 or
+newer, a test that uses the default clock prints a `DeprecationWarning` naming the fix. The reference:
 
 ```python
     def now(self) -> datetime:
@@ -381,7 +371,7 @@ fix. The reference:
         return datetime.now(timezone.utc)
 ```
 
-In a finished app that kept the given clock, `test_with_no_clock_the_app_stamps_aware_utc_times` catches it.
+The check: `test_with_no_clock_the_app_stamps_aware_utc_times`.
 
 **The one path that moves money**, `fernpay/app.py` lines 117 to 130:
 
@@ -402,8 +392,7 @@ In a finished app that kept the given clock, `test_with_no_clock_the_app_stamps_
         return payment_id
 ```
 
-The balance check and the clock are the two steps that can fail, and both run before the first write. Callers hold the
-app's lock, so no other operation sees half a payment.
+Both steps that can fail, the balance check and the clock, run before the first write; callers hold the lock.
 
 **Verify**
 
@@ -412,35 +401,32 @@ python3 -m unittest tests.test_examples.TestCore -v    # Ran 2 tests ... OK
 python3 -c "from fernpay.clock import SystemClock; print(SystemClock().now().tzinfo)"    # UTC (the starter: None)
 ```
 
-Then your three tests from part 1.
-
 **What the interviewer is watching**
 
-- `Decimal` from the first line, and a reason to refuse 12.505.
-- Every check before the first write, said out loud.
-- The clock read, not skimmed.
+- `Decimal` from the first line, and why 12.505 is refused.
+- Every check before the first write, said aloud.
 
 <Callout title="Traps: float cents, and forgiving rounding" tone="orange" icon="alert-triangle">
-  Both reported for the Brex round (two reports). `int(float(value) * 100)` turns 0.29 into 0.28; rounding instead of
-  refusing turns 0.004 into a payment of 0.00. Both pass the three example tests.
+  Both reported for the Brex round (two reports). `int(float(value) * 100)` turns 0.29 into 0.28; rounding turns 0.004
+  into a payment of 0.00. Both pass the three example tests.
 </Callout>
 
 ## Part 3: The service: sender from context, retries, a race
 
-**Goal.** `PaymentsService.handle(request)`: three routes, the README's status table, the sender from the request
-context, retries that never pay twice, and a test that two payments from one sender cannot overdraw.
+**Goal.** `PaymentsService.handle(request)`: three routes, the README's status table, the sender from the context,
+retries that never pay twice, and a race test.
 
 **Time.** 12 minutes.
 
 **Do by hand**
 
-- Where the lock sits: one lock in `PaymentsApp`, held from the balance check through both writes.
-- Whose key it is: a slot per `(user, key)`, reserved before the payment runs.
+- The lock: one, in `PaymentsApp`, from the balance check through both writes.
+- The key: a slot per `(user, key)`, reserved before the payment.
 - The race test, or a line-by-line review of the AI's.
 
 **Delegate**
 
-- The route table, the status mapping and the response shapes, from the README's tables.
+- Routes, status mapping and response shapes, from the README.
 
 <PromptExchange
   verdict="accept"
@@ -448,14 +434,14 @@ context, retries that never pay twice, and a test that two payments from one sen
   tool="IDE assistant"
 >
   <Prompt>
-    In `fernpay/service.py`, write `PaymentsService.handle(request)` with the README's routes and status table. The
-    sender is always `context["user"]`; a `from` field never picks it. For a POST with an `Idempotency-Key`, keep one
-    slot per `(user, key)`, reserved under a lock before the payment runs: the same body gets the first response, a
-    different body is 409 `idempotency_conflict`, an unfinished one is 409 `request_in_progress`. No money rules here.
+    In `fernpay/service.py`, write `handle(request)` with the README's routes and status table. The sender is
+    `context["user"]`, never a `from` field. Idempotency: one slot per `(user, key)`, reserved under a lock before
+    the payment. Same body: the first response; different body: 409 `idempotency_conflict`; unfinished: 409
+    `request_in_progress`. No money rules here.
   </Prompt>
   <AiReply>
-    A route table, a `STATUS` dict and `_run_once`: reserve the slot, run the route, keep a deep copy of the response.
-    If the route raises, the slot is freed so a retry can run.
+    A route table, a `STATUS` dict and `_run_once`: reserve, run, keep a deep copy of the response; a crash frees the
+    slot.
   </AiReply>
 </PromptExchange>
 
@@ -468,12 +454,12 @@ context, retries that never pay twice, and a test that two payments from one sen
     Write a test that two payments from one sender, racing on real threads, cannot overdraw.
   </Prompt>
   <AiReply>
-    It deposits 30.00, starts two threads that each pay 20.00, joins them, and asserts a balance of 10.00. It passes.
+    Two threads pay 20.00 each from 30.00; it joins them and asserts 10.00. It passes.
   </AiReply>
 </PromptExchange>
 
-The fix is the grader's own race, `checks/test_concurrency.py` lines 11 to 19. `GateClock` holds the first payment
-when it asks for the time, which is after its balance check; the second payment runs meanwhile.
+The fix, from the grader: `GateClock` holds the first payment at its clock read, after its balance check, while the
+second runs (`checks/test_concurrency.py` lines 11 to 19; `checks/support.py` lines 130 to 147):
 
 ```python
     def test_two_payments_racing_on_one_sender_cannot_overdraw(self):
@@ -486,8 +472,6 @@ when it asks for the time, which is after its balance check; the second payment 
         assert_money(self, app.balance("noor"), "10.00")
         assert_audited(self, app, "noor", "tomas", "wren")
 ```
-
-`race()`, from `checks/support.py` lines 130 to 147:
 
 ```python
 def race(test, clock, first, second):
@@ -510,9 +494,7 @@ def race(test, clock, first, second):
     return out["first"], out["second"]
 ```
 
-On trap t2 the test fails with `['ok', 'ok'] != ['insufficient_funds', 'ok']`. Any correct locking passes it: with the
-lock held at the clock, the second payment waits; with the clock read before the lock, the second finishes first and
-the first is refused.
+On trap t2 it fails: `['ok', 'ok'] != ['insufficient_funds', 'ok']`.
 
 <AnimatedDiagram
   spec="animated/ai-coding/payments-race"
@@ -521,9 +503,9 @@ the first is refused.
   caption="The grader's race on real threads: trap t2 lets both payments through; one lock around the check and the writes refuses the second."
 />
 
-What to notice: in step 1 both payments read 30.00 before either writes, so the lock around the writes protects
-nothing that matters. In step 2 the check and the debit sit inside one lock, so B's check sees 10.00. The gate decides
-who goes first; the lock decides whether the second payment sees the first.
+What to notice: in step 1 both payments read 30.00 before either writes, so locking only the writes protects nothing.
+In step 2 the check and the debit share one lock, so B's check sees 10.00. The gate picks who goes first; the lock
+decides what the second payment sees.
 
 **Verify**
 
@@ -531,39 +513,34 @@ who goes first; the lock decides whether the second payment sees the first.
 python3 -m unittest tests.test_examples -v    # Ran 3 tests ... OK
 ```
 
-Then lock only the writes for one run, as trap t2 does, and rerun your race test: it must fail. A race test you have
-never seen fail proves nothing.
+Then lock only the writes, as t2 does: your race test must fail.
 
 **What the interviewer is watching**
 
-- "What if the balance changes between the check and the debit?", asked by you first.
-- Two users with one key, and a retry mid-payment, each with a test.
-- No money rule in the service.
+- "What if the balance changes between the check and the debit?", asked by you.
+- Two users with one key, and a retry mid-payment: each tested.
 
 <Callout title="Traps: the sender from the body, and one key for everyone" tone="orange" icon="alert-triangle">
-  `body.get("from") or user` lets any signed-in user spend anyone's money. Slots keyed by `key` alone hand a second
-  user the first user's payment. Both mistakes are ours; the rules they break are reported. The example service test
-  sends one user, no `from` and one key, so both pass it.
+  `body.get("from") or user` lets anyone signed in spend anyone's money; slots keyed by `key` alone give a second user
+  the first user's payment. Both ours, breaking reported rules; both pass the example service test.
 </Callout>
 
 ## Part 4: Requests and reversals, every balance from history
 
-**Goal.** Requests the payer accepts or declines; reversal by the recipient as a compensating entry; every balance
-equal to the sum of its history.
+**Goal.** Requests the payer accepts or declines, reversal as a compensating entry, every balance equal to its history.
 
 **Time.** 13 minutes.
 
 **Do by hand**
 
-- The request states: pending, then accepted with its payment, or declined. Only the payer answers; short of money,
-  it stays pending.
-- Reversal: only the recipient, once, while the money is still there. Two new entries carry the payment's id; none is
-  edited or deleted.
-- The audit test: after any mix of operations, each balance equals its history sum.
+- Request states: pending, then accepted with its payment or declined. Only the payer answers; short of money, it
+  stays pending.
+- Reversal: the recipient only, once, while the money is there; two new entries, none edited.
+- The audit: each balance equals its history sum.
 
 **Delegate**
 
-- `request_payment` and `respond` once the states are written down, and a test per refusal.
+- `request_payment` and `respond` once the states are written; a test per refusal.
 
 <PromptExchange
   verdict="accept"
@@ -571,18 +548,16 @@ equal to the sum of its history.
   tool="IDE assistant"
 >
   <Prompt>
-    In `fernpay/app.py`, add `reverse(payment_id, user_id)` under the app's lock: `not_found`; `not_allowed` unless
-    `user_id` is the recipient; `already_reversed`. Then `_move` from the recipient back to the sender, kind
-    `"reversal"`, with the original payment id, and mark it reversed. Never edit or delete an entry. Test: the
-    payment's own two entries are unchanged after a reversal.
+    In `fernpay/app.py`, add `reverse(payment_id, user_id)` under the lock: `not_found`; `not_allowed` unless the
+    recipient; `already_reversed`. Then `_move` back to the sender, kind `"reversal"`, with the original payment id;
+    mark it reversed. Never edit or delete an entry. Test: the payment's entries are unchanged after.
   </Prompt>
   <AiReply>
-    Three checks, one `_move`, one `mark_reversed`. If the recipient has spent the money, `_move` refuses with
-    `insufficient_funds` before anything is written.
+    Three checks, one `_move`, one `mark_reversed`. If the money is spent, `_move` refuses before any write.
   </AiReply>
 </PromptExchange>
 
-`reverse` in the reference, `fernpay/app.py` lines 91 to 103:
+`reverse` in the reference (`fernpay/app.py` lines 91 to 103); `respond` has the same shape:
 
 ```python
     def reverse(self, payment_id: str, user_id: str) -> None:
@@ -600,9 +575,6 @@ equal to the sum of its history.
             self._store.mark_reversed(payment_id)
 ```
 
-`respond` has the same shape: not found, not allowed, not pending, then `_move`, then the request is marked accepted.
-If the payer is short, `_move` raises first and the request stays pending.
-
 <AnimatedDiagram
   spec="animated/ai-coding/payments-reversal"
   stepper
@@ -612,7 +584,7 @@ If the payer is short, `_move` raises first and the request stays pending.
 
 What to notice: in step 2 both balances are right and each still equals its history sum, so balance and audit tests
 pass, yet nothing shows that pay-1 happened. Step 3 leaves the payment rows where they were and adds one row on top of
-each history. Every balance is explained from history alone.
+each history.
 
 **Verify**
 
@@ -622,30 +594,28 @@ python3 -m trace --count --summary --missing --coverdir=.cover --module unittest
 python3 -m unittest discover -s checks -t .    # minute 50: Ran 65 tests ... OK
 ```
 
-The second line is a coverage report from the standard library: lines marked `>>>>>>` in `.cover/fernpay.app.cover`
-never ran. With only the three example tests, the reference's `app.py` is at 62% and `service.py` at 72%. In one
-Shopify report (December 2025), the AI claimed 80% coverage and the interviewer had the candidate run a real report.
+The trace line is a standard-library coverage report: `>>>>>>` marks lines that never ran, in `.cover/`. The examples
+alone cover 62% of the reference's `app.py` and 72% of `service.py`. In one Shopify report (December 2025), the AI
+claimed 80% coverage and the interviewer had the candidate run a real report.
 
 **What the interviewer is watching**
 
 - An accept and its payment succeeding or failing together.
 - A reversal test that looks for the payment's own entries.
-- Every balance explained from history alone.
 
 <Callout title="Trap: reverse by deleting" tone="orange" icon="alert-triangle">
-  Ours; the rule it breaks is reported. Deleting the payment's entries passes balance and audit tests. The checks that
-  catch it look for the payment's own entries, as
-  `test_a_reversal_keeps_the_payment_and_adds_one_entry_to_each_history` does.
+  Ours; the rule it breaks is reported. Deleting the payment's entries passes balance and audit tests; only checks that
+  look for the payment's own entries catch it.
 </Callout>
 
 ## Where the AI goes wrong
 
 **One run of two models, not a benchmark.** On 30 November 2026 two current models got the starter without `checks/`
-and without the README's answers table (the interface section stayed), and one instruction: complete the task, work
-only in that folder, ask nothing. Both built the whole app from a three-file starter in one prompt: the core, the
-service, idempotency, requests and reversals, with correct locking under real threads. Both found and fixed the
-planted clock bug. **Neither made any of the six trap mistakes below.** Both passed 60 of 65 grader checks, and both
-lost the same five.
+or the README's answers table, and one instruction: complete the task, ask nothing.
+
+Both built the whole app from a three-file starter in one prompt, with correct locking under real threads, and both
+found the planted clock bug. **Neither made any of the six trap mistakes below.** Both passed 60 of 65 checks and lost
+the same five.
 
 **What our runs got wrong** (our data): two limits nobody told them.
 
@@ -657,44 +627,40 @@ lost the same five.
 Neither asked. Each silently picked its own number, then wrote its decisions into `SCOPE.md` after the fact. In a
 blank-repo round an assistant fills every gap with a plausible constant; asking is the candidate's job.
 
-**What candidates report.** For the Brex round (two reports): floats for money, two payments racing on one sender, a
-client retrying after a timeout, amounts with too many decimal places. For a Shopify round (one report): an AI's 80%
-coverage claim, checked by running a real report.
-
-The wrong answers in `traps/`, each the reference with one mistake. All six pass the three example tests; `checks/`
-catches every one.
+**What candidates report** (Brex, two reports): floats for money, two payments racing on one sender, a retry after a
+timeout, too many decimal places. Each trap below is the reference with one mistake; all six pass the three example
+tests.
 
 | Trap | Source | Looks like | Caught by | Fix |
 | --- | --- | --- | --- | --- |
-| t1 Float cents | Reported (floats for money); this form ours | `int(float(value) * 100)`: 0.29 becomes 0.28 | `test_every_cent_arrives` | `Decimal` end to end |
-| t2 Check outside the lock | Reported (racing payments); this form ours | A lock around the writes only | `test_two_payments_racing_on_one_sender_cannot_overdraw` | One lock from check to writes |
-| t3 Round extra decimals | Reported (too many decimal places) | `quantize(CENT, ROUND_HALF_UP)` | `test_more_than_two_decimal_places_is_refused_not_rounded` | Refuse, never round |
-| t4 Sender from the body | Ours; the rule is reported | `body.get("from") or user` | `test_a_from_field_in_the_body_never_picks_the_sender` | `context["user"]` only |
-| t5 One key for all users | Ours; retries are reported | A slot keyed by `key` alone | `test_two_users_may_use_the_same_key` | A slot per `(user, key)` |
-| t6 Reverse by deleting | Ours; the rule is reported | Entries removed, balances restored | `test_a_reversal_keeps_the_payment_and_adds_one_entry_to_each_history` | Two new reversal entries |
+| t1 Float cents | Reported; form ours | `int(float(value) * 100)` | `test_every_cent_arrives` | `Decimal` end to end |
+| t2 Check outside the lock | Reported; form ours | Only the writes locked | `test_two_payments_racing_on_one_sender_cannot_overdraw` | One lock, check to writes |
+| t3 Round extra decimals | Reported | `quantize(CENT, rounding=ROUND_HALF_UP)` | `test_more_than_two_decimal_places_is_refused_not_rounded` | Refuse |
+| t4 Sender from the body | Ours; rule reported | `body.get("from") or user` | `test_a_from_field_in_the_body_never_picks_the_sender` | `context["user"]` only |
+| t5 One key for all users | Ours; retries reported | Slots keyed by `key` | `test_two_users_may_use_the_same_key` | Slots per `(user, key)` |
+| t6 Reverse by deleting | Ours; rule reported | Entries removed | `test_a_reversal_keeps_the_payment_and_adds_one_entry_to_each_history` | Two new entries |
 
 **What studies say** (studies, not our observations):
 
 - **CodeRabbit, 17 December 2025** (vendor study, 470 PRs): concurrency and dependency issues about 2x more common in
-  AI co-authored PRs. Behind t2.
-- **Apiiro, 4 September 2025** (search summary only; detector hits, not confirmed bugs): privilege-escalation paths up
-  322% in Fortune-50 repositories. The missing-authorization family behind t4 and t5.
-- **Tambon et al., March 2024** (333 bugs from three code models): ten categories, among them "misinterpretation",
-  behind t6.
+  AI co-authored PRs (t2).
+- **Apiiro, 4 September 2025** (search summary only; detector hits): privilege-escalation paths up 322% (t4, t5).
+- **Tambon et al., March 2024** (333 bugs from three code models): ten categories, one of them "misinterpretation"
+  (t6).
 
-**What the round is won on.** In our runs a current model built this whole app from one paste, so typing it is not the
-scarce skill. The round is won on the questions that set the limits, a domain, service and storage split you can
-defend, a race test you have seen fail, and explaining `_move` and `_run_once` line by line.
+**What the round is won on.** In our runs a model built this app from one paste, so typing it is not the scarce skill. The round
+is won on the questions that set the limits, a layer split you can defend, a race test you have seen fail, and `_move`
+and `_run_once` explained line by line.
 
-A candidate walks the interviewer through the app the AI wrote. Pick the sentences that cost points.
+A candidate reads out the AI's summary of its app. Pick the sentences that cost points.
 
 <SpotTheFlag
-  title="Spot the red flags in the walkthrough"
-  prompt="Walk me through your scope and how one payment moves money."
+  title="Spot the red flags in the AI's summary"
+  prompt="Summarise how your app handles money, identity, retries and reversals."
   sentences={[
     {
-      text: "I let the AI choose sensible limits: a million per payment and 140 characters for a note.",
-      flag: "Nobody agreed them. The agreed limits were 10,000.00 and 100 characters, and five checks fail.",
+      text: "Sensible limits are built in: up to a million per payment and 140 characters per note.",
+      flag: "Nobody agreed them. The agreed limits were 10,000.00 and 100 characters; five checks fail.",
     },
     {
       text: "Money is a Decimal from the moment it arrives; a float is refused, even 12.5.",
@@ -729,8 +695,7 @@ A candidate walks the interviewer through the app the AI wrote. Pick the sentenc
 
 ## Reference solution
 
-Four files in full, copied from `solution/`. `models.py` holds three frozen dataclasses, `errors.py` the refusal codes,
-and `clock.py` changes one line (part 2).
+Four files in full, copied from `solution/`.
 
 <Tabs title="solution/">
   <Tab label="fernpay/app.py">
@@ -1112,29 +1077,26 @@ class MemoryStore:
 
 **Why this shape**
 
-- **Three layers, one job each.** `service.py` owns transport: routes, status codes, the signed-in user, keys.
-  `app.py` and `money.py` own every rule. `store.py` records and decides nothing.
-- **One path moves money.** `_move` serves payments, accepted requests and reversals alike.
-- **One lock per operation**, around its checks and its writes; the store takes none.
-- **Order from appending, not from time**, so ties keep the order in which things happened.
+- **Three layers, one job each**: transport in `service.py`, every rule in `app.py` and `money.py`, no decision in
+  `store.py`.
+- **One path moves money**: `_move`, for payments, accepted requests and reversals.
+- **Order from appending, not from time**, so ties keep the order of events.
 - **Keys reserved before the work**, so a retry mid-payment finds the slot taken.
 
 **What you would say about production**
 
-- `Decimal` in code, `NUMERIC(12,2)` in the database, a string in JSON, and one function that parses it.
-- One transaction per payment: the idempotency row on `(user_id, key)`, a debit guarded by `amount >= :x` in its
-  `WHERE`, the entries, commit.
-- Append-only history, corrections as new entries, and a nightly check that every balance equals its entries.
-- Times in UTC from one clock; order from a sequence, never from timestamps.
+- `Decimal` in code, `NUMERIC(12,2)` in the database, a string in JSON.
+- One transaction per payment: the key row on `(user_id, key)`, a debit guarded by `amount >= :x`, the entries.
+- Append-only history, and a nightly check that every balance equals its entries.
 
 ## The 60-minute plan
 
 | Minutes | Work | Done when |
 | --- | --- | --- |
-| 0 to 10 | Read, ask, write `SCOPE.md` (part 1) | Limits, identity and invariants agreed |
-| 10 to 25 | Part 2 | `TestCore` passes; the clock fixed; 0.29 and 12.505 tested |
-| 25 to 37 | Part 3 | The gate race test fails on a broken lock and passes on yours |
-| 37 to 50 | Part 4 | A reversal test checks the payment's own entries |
+| 0 to 10 | Part 1: read, ask, `SCOPE.md` | Limits, identity, invariants agreed |
+| 10 to 25 | Part 2 | `TestCore` passes; clock fixed; 0.29, 12.505 tested |
+| 25 to 37 | Part 3 | Race test fails on a broken lock, passes on yours |
+| 37 to 50 | Part 4 | A reversal test checks the payment's entries |
 | 50 to 60 | Run `checks/`, fix, walk through | 65 pass, or you can say what is left |
 
 <AnimatedDiagram
@@ -1144,117 +1106,104 @@ class MemoryStore:
   caption="The scenario's budget: 10 minutes of scope, 40 on the build, 10 on checks and the walk-through."
 />
 
-What to notice: part 1 is ringed because the round turns on it. Its ten minutes decide the limits behind every check
-our one-shot runs lost, and the layers that each later part fills. Part 2 is the longest build block because every
-later part calls `_move`. The last ten minutes go to the grader and the walk-through, not to new features.
+What to notice: part 1 is ringed because the round turns on it. Its ten minutes set the limits behind every check our
+one-shot runs lost, and the layers every later part fills. Part 2 is the longest build block because every later part
+calls `_move`.
 
-When late, cut the history route first, then requests (describe the states aloud), then reversal (describe the
-compensating entry). Never cut the lock or the per-user key: each is a line or two, and each guards money.
+When late, cut the history route, then requests, then reversal, describing each aloud. Never cut the lock or the
+per-user key.
 
 ## How you are graded
 
-Reported for the Brex round (two candidate reports, August 2026): scoping before generating code; a clean split between
-domain, transport and storage; catching AI mistakes; running tests often. The cells are our reading for this repo.
+Reported for the Brex round (two reports): scoping before generating code, a clean domain, transport and storage
+split, catching AI mistakes, running tests often. The cells are our reading.
 
 | Area | Weak | Pass | Strong |
 | --- | --- | --- | --- |
-| Scoping and planning | Prompts at minute 1; the AI picks the limits | Agrees the money type and the overdraft rule | `SCOPE.md` agreed by minute 10: limits, identity, retries, what is out |
-| Owning the code | Cannot say why the check sits inside the lock | Explains `_move` and the three layers | Defends the lock's place, keys per user and append order; changes a limit live |
-| Verifying the AI's output | Trusts the three example tests | Tests 0.29, 12.505 and one cent over; runs tests after each prompt | A gate race test seen failing; two users with one key; a real coverage report |
-| Communication | Silent; "the AI chose 140 characters" | Narrates each prompt and result | Says what is cut and why at minute 37; explains every balance from history |
+| Scoping and planning | Prompts at minute 1; the AI picks the limits | Agrees the money type and overdraft rule | `SCOPE.md` by minute 10: limits, identity, retries, what is out |
+| Owning the code | Cannot say why the check is inside the lock | Explains `_move` and the layers | Defends the lock, per-user keys, append order; changes a limit live |
+| Verifying the AI's output | Trusts the three example tests | Tests 0.29, 12.505 and one cent over | A race test seen failing; two users, one key; a coverage report |
+| Communication | Silent; "the AI chose 140 characters" | Narrates each prompt | Says what is cut and why; explains balances from history |
 
-Canva's interviewer guide names three failure modes (official, 20 October 2025). Our research holds the names only, so
-how each would look here is our reading:
+Canva's interviewer guide (official, October 2025) names three failure modes; our research holds only the names, so
+this reading is ours:
 
-- **AI Showcase**: long prompts and generated files while nobody decides the money type.
-- **Feature Marathon**: parts 2 to 4 shipped with no test for the race, the retry or 0.29.
-- **Hands-Off**: the AI's code accepted unread; nobody can say why the lock is where it is.
+- **AI Showcase**: long prompts and generated files; nobody decides the money type.
+- **Feature Marathon**: parts 2 to 4 with no test for the race, the retry or 0.29.
+- **Hands-Off**: the AI's code accepted unread; nobody can say why the lock sits where it does.
 
 ## Follow-ups interviewers ask
 
 ### Add a friends feed with visibility settings
 
-- Friendships are records (requested, accepted); each payment carries a visibility: public, friends or private.
-- The feed is a read model built from payments: who paid whom and the note, never the amount.
-- Decide visibility per viewer at read time, and test it as a truth table of viewer against setting.
-- Making a payment private must hide it everywhere, feeds already built included.
+- Friendships are records; each payment carries public, friends or private.
+- The feed is a read model from payments: who paid whom and the note, never the amount.
+- Visibility is decided per viewer at read time; test it as a truth table.
 
 ### Move it to a database: what is one payment's transaction?
 
-- Entries as `NUMERIC(12,2)`, balances with `CHECK (amount >= 0)`, idempotency keyed by `(user_id, key)`.
-- Insert the idempotency row first; a unique violation means "read the saved response".
-- `UPDATE balances SET amount = amount - :x WHERE user_id = :sender AND amount >= :x`: zero rows means insufficient
+- Insert the idempotency row on `(user_id, key)` first; a unique violation means "replay the saved response".
+- `UPDATE balances SET amount = amount - :x WHERE user_id = :sender AND amount >= :x`; zero rows means insufficient
   funds, so roll back.
-- Only `store.py` changes: the payoff of keeping storage out of the rules.
+- Then the entries, and commit. Only `store.py` changes.
 
 ### What would double-entry bookkeeping change?
 
-- Every movement becomes postings that sum to zero; a payment already is one.
-- A deposit is not: add an outside account, such as `bank_clearing`, that the deposit comes from.
-- A nightly job checks that all postings sum to zero; a reversal stays a new transaction linked to the original.
+- Every movement becomes postings that sum to zero; a payment already does.
+- A deposit does not, so add an outside account such as `bank_clearing`.
+- A nightly job checks that all postings sum to zero.
 
 ### Explain `_run_once` line by line
 
-- The slot id is `(user, key)`, because a key is unique only for one client.
-- The slot is reserved under a lock before the work, so a second attempt sees it.
-- For a known key: a different body is a conflict, an unfinished one is in progress, a finished one is replayed.
-- A crash frees the slot; a refusal is a normal response and is remembered. Keys never expire: say so.
+- The slot id is `(user, key)`: a key is unique only for one client.
+- It is reserved under a lock before the work, so a second attempt sees it.
+- A known key: a different body conflicts, an unfinished one is in progress, a finished one is replayed. A crash frees
+  the slot.
 
 ### One lock for everything: what breaks at scale?
 
-- Every write waits for every other write: one operation at a time.
-- Per-user locks, taken in a fixed order such as sorted ids, or A paying B while B pays A can deadlock.
-- In a database the balance rows are the locks, and the same ordering rule applies.
-- Measure lock wait and tail latency per route before changing anything.
+- Every write waits for every other write.
+- Per-user locks taken in sorted order, or A paying B while B pays A can deadlock.
+- In a database the balance rows are the locks. Measure lock wait first.
 
-### How long do you keep idempotency keys, and do you remember refusals?
+### How long do you keep idempotency keys? Do you remember refusals?
 
-- As long as a client may retry, a window agreed with the mobile team; then expire them.
-- Store the user, the key, a fingerprint of the request, the response and a time.
-- Remembering a refusal gives one answer per request; forgetting lets a client retry after topping up. The reference
-  remembers; the grader does not test it.
-
-### Add rate limits and fraud checks
-
-- Rate limits belong in the service: a token bucket per user, 429 with a retry time, tested on the injected clock.
-- Spending limits are money rules, so they belong in the domain.
-- Signals: a new account paying many new recipients, a deposit followed at once by payments out, many reversals.
-- Hold a payment for review rather than block it: a hold needs a state and a history entry.
+- As long as a client may retry: a window agreed with the mobile team.
+- Store the user, the key, a request fingerprint, the response and a time.
+- The reference remembers refusals, so one request gets one answer; the grader does not test it.
 
 ## Variations
 
 | Variation | Reported at | Reliability | What changes |
 | --- | --- | --- | --- |
-| Scheduled payments and account merges on a banking interface | Coinbase, SWE screen, July 2026 | One report, summary read | Execution order, cancellation races, retired account ids, crash recovery: a part 5 on the injected clock |
-| Money transfer between accounts under concurrency | Revolut, live coding | Search snippets only, several; one reviewer said Claude Code was allowed | No service layer; more time on locking, performance and tests |
-| A rover simulator from a vague verbal spec | Shopify, December 2025, Claude Code | One report | A real coverage report, then the AI switched off for collisions. Here: part 3's lock and race test by hand |
-| An empty repo and one problem that grows | Shopify AI pair programming | Candidate reports via Hello Interview; Shopify's own page covers employee AI use only | Your own IDE and AI, a branch pushed at the end. Reportedly, candidates who let the AI write everything still passed when they directed it and explained it |
-| An airport takeoff and landing control system | Canva | Official example, June 2025 | Built so that one prompt cannot solve it, with your own tools |
+| Scheduled payments and account merges | Coinbase, SWE screen, July 2026 | One report, summary read | Execution order, cancellation races, retired ids: a part 5 here |
+| A money transfer under concurrency | Revolut, live coding | Search snippets, several; one says Claude Code was allowed | No service layer; more time on locking and tests |
+| A rover simulator from a vague spec | Shopify, December 2025 | One report | A real coverage report; no AI for the last part. Here: part 3 by hand |
+| An empty repo and a growing problem | Shopify | Candidate reports via Hello Interview | Your own IDE and AI; letting the AI write everything reportedly passed when directed and explained |
+| An airport takeoff and landing system | Canva | Official example, June 2025 | Built so one prompt cannot solve it |
 
-**By level** (our expectation): junior, parts 1 and 2 and the race explained; senior, all four parts plus the
-database, double-entry and rate-limit follow-ups.
+**By level** (our expectation): junior, parts 1 and 2 plus the race explained; senior, all four parts and the
+database follow-ups.
 
-**Without AI.** The same 60 minutes: parts 1 and 2 in full, part 3 as a locked domain method with an idempotency key
-and no routes, part 4 described.
+**Without AI.** Parts 1 and 2 in full, part 3 as a locked method with a key and no routes, part 4 described.
 
 ## Sources
 
 - [PracHub, Brex question page](https://prachub.com/interview-questions/build-a-simplified-venmo-style-peer-to-peer-payments-app-with-ai-tools):
-  the brief, parts, traps and graders' priorities. Candidate report, August 2026.
+  brief, parts, traps, graders. Candidate report, August 2026.
 - [PracHub, Brex rejection write-up](https://prachub.com/interview-experiences/brex-software-engineer-interview-experience-debugging-rewards-system-design-ai-coding-then-a-rejection):
-  the second report of the round. Candidate report, August 2026.
+  the second report. Candidate report, August 2026.
 - [PracHub, Coinbase banking interface](https://prachub.com/interview-questions/extend-a-banking-interface-with-scheduled-payments-and-account-merges):
   scheduled payments and merges. One report, summary read, July 2026.
-- Glassdoor review pages for Revolut: the concurrent transfer round. Search snippets only, not opened; collected
-  November 2026.
+- Glassdoor reviews, Revolut: the transfer round. Search snippets only, collected November 2026.
 - [PracHub, Shopify rover report](https://prachub.com/interview-experiences/shopify-software-engineer-interview-experience-pair-programming-a-mars-rover-with-claude-code):
-  the coverage claim and the AI switched off. One report, December 2025.
-- [Hello Interview, Shopify AI-enabled coding](https://www.hellointerview.com/blog/shopify-ai-enabled-coding): the
-  empty-repo format and reported areas. Candidate reports, 2026.
-- [Canva engineering blog, June 2025](https://canva.dev/blog/engineering/yes-you-can-use-ai-in-our-interviews): AI
-  allowed, your own tools, the airport example. Official, 11 June 2025.
-- [Canva engineering blog, October 2025](https://www.canva.dev/blog/engineering/ai-interview-success/): three graded
-  areas and the names of three failure modes. Official, 20 October 2025.
+  the coverage claim, the AI switched off. One report, December 2025.
+- [Hello Interview, Shopify](https://www.hellointerview.com/blog/shopify-ai-enabled-coding): the empty-repo format.
+  Candidate reports, 2026.
+- [Canva engineering blog](https://canva.dev/blog/engineering/yes-you-can-use-ai-in-our-interviews): AI allowed, the
+  airport example. Official, 11 June 2025.
+- [Canva interviewer guide](https://www.canva.dev/blog/engineering/ai-interview-success/): graded areas, failure-mode
+  names. Official, 20 October 2025.
 - [CodeRabbit](https://www.coderabbit.ai/blog/state-of-ai-vs-human-code-generation-report): concurrency issues in AI
   PRs. Vendor study, 17 December 2025.
 - [Apiiro](https://apiiro.com/blog/4x-velocity-10x-vulnerabilities): privilege-escalation paths. Search summary only,

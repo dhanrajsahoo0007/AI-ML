@@ -7,14 +7,18 @@ into one number. Two thresholds split that number into three decisions:
     REVIEW_THRESHOLD <= score < MATCH_THRESHOLD    "review"     a person decides
     score < REVIEW_THRESHOLD                       "no_match"
 
-Why these thresholds (chosen on data/sample/truth.csv, every candidate pair from blocking):
-- MATCH 6.0 is the lowest value at which the sample's direct matches stay above 0.99 precision. Moving it to 5.0
-  merges households (name compatible plus shared phone and address); moving it to 7.0 gives up support records
-  that carry only a name and an email.
-- REVIEW 3.5 keeps the queue short: the band holds pairs with one strong agreement and nothing against them.
-  Below 3.5 almost every sample pair is two different people sharing an office phone or a street.
+Why these thresholds (data/sample/truth.csv, pairs of labelled records, measured on the final groups):
+- MATCH 6.0: precision 0.990, recall 0.884. Lowering it to 4.5 keeps 0.990 on the sample and lifts recall to
+  0.916, but the pairs it adds rest on one shared phone and an initial, which is what a household looks like.
+  Four labelled pairs are too few to trust, so those go to a person. At 7.0 recall falls to 0.693: support
+  records that carry only a name and an email stop matching.
+- REVIEW 4.0: the band holds pairs with one agreement and nothing strong against them. On the sample each of
+  the six labelled pairs in it is two records of one person, and the queue is 15 pairs for 371 records.
+  Lowering it to 3.0 adds four labelled pairs, each two different people.
+- Pair decisions alone are only 0.960 precise at 6.0. The conflict check in grouping refuses most of the wrong
+  ones (a shared family inbox plus a matching initial), so precision is measured on groups, not on pairs.
 A wrong merge costs more than a missed one, so the match threshold sits where precision is safe, not where the
-two errors balance.
+two kinds of error balance.
 """
 from __future__ import annotations
 

@@ -11,7 +11,7 @@ import type { SequenceSpec } from "@/components/diagrams/types";
 const spec: SequenceSpec = {
   kind: "sequence",
   title: "Two payments racing on one balance",
-  width: 880,
+  width: 960,
   lanes: [
     { id: "a", label: "Payment A", icon: "workers", tone: "teal" },
     { id: "b", label: "Payment B", icon: "workers", tone: "blue" },
@@ -37,7 +37,7 @@ const spec: SequenceSpec = {
   ],
   notes: [
     { lane: "app", text: "two oks: noor at -10.00", step: 1, at: 7.5 },
-    { lane: "app", text: "one ok, one refused: noor at 10.00", step: 2, at: 14.5 },
+    { lane: "app", text: "one ok, one refused: 10.00 left", step: 2, at: 14.5 },
   ],
   steps: [
     { title: "Lock around the writes only (trap t2): both pass the check" },

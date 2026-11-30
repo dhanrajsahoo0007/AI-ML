@@ -35,14 +35,19 @@ def main(argv=None, out=None) -> int:
     args = parser.parse_args(argv)
     out = out or sys.stdout
 
-    records = load_sources(args.folder)
+    try:
+        records = load_sources(args.folder)
+        truth = load_truth(args.truth) if args.truth else None
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     result = run(records)
-    metrics = pair_metrics(result.groups, load_truth(args.truth)) if args.truth else None
+    metrics = pair_metrics(result.groups, truth) if truth is not None else None
     for line in summary_lines(records, result, metrics):
         print(line, file=out)
     if args.out:
         folder = Path(args.out)
         folder.mkdir(parents=True, exist_ok=True)
         write_canonical(folder / "canonical.csv", result.canonical)
-        write_review(folder / "review.csv", result.review)
+        write_review(folder / "review.csv", result.review, records)
     return 0

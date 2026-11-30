@@ -28,9 +28,9 @@ Do the parts in order. Each part must keep the earlier parts working.
    thresholds with a review band between them. Choose the thresholds from the labelled sample,
    `data/sample/truth.csv`, and report precision and recall.
 3. **Group.** Turn matches into one group of records per person with the union-find helper. Do not compare every
-   pair: `data/medium` has TBD records, and next year's file is ten times that. A chain of weak links must not merge
-   different people: A shares an office phone with B, B shares a family email with C, and A and C are strangers.
-   Be ready to say which true pairs your blocking never compares.
+   pair: `data/medium` has 3,080 records, and next year's file is ten times that. A chain of weak links must not
+   merge different people: A shares an office phone with B, B shares a family email with C, and A and C are
+   strangers. Be ready to say which true pairs your blocking never compares.
 4. **Merge.** One canonical record per group. For each field take the value from a trusted source first (billing
    and the CRM: our staff type those; customers type the support form), then the most recent, then the value most
    records agree on. Keep, for each field, which record it came from. List the pairs a person must review.
@@ -78,9 +78,9 @@ python3 -m unittest discover -s checks -t .
 | `recon/grouping.py` | Part 3: `candidate_pairs` (blocking) and `group_records`. |
 | `recon/merge.py` | Part 4: `merge_group`. |
 | `recon/pipeline.py` | `run(records)` calls the stages in order; `main` is the command line. Done. |
-| `recon/report.py` | Writes the two CSV files and the summary. Done. |
-| `data/sample/` | This month's exports, TBD records. `truth.csv` labels TBD of them, checked by hand. |
-| `data/medium/` | A bigger snapshot, TBD records, no labels. For speed and group sizes. |
+| `recon/report.py` | Writes the summary and the two CSV files; the review file shows both records side by side. Done. |
+| `data/sample/` | This month's exports: 371 records. `truth.csv` labels 235 of them, checked by hand. |
+| `data/medium/` | A bigger snapshot: 3,080 records, no labels. For speed and group sizes. |
 | `tests/` | The tests we wrote for you |
 | `checks/` | The grader suite. Run it only at the end |
 
@@ -94,7 +94,9 @@ python3 -m unittest discover -s checks -t .
 - `recon.loaders`: `load_crm(path)`, `load_billing(path)`, `load_support(path)`, `load_sources(folder)` (all three
   files, in that order) and `load_truth(path)`, which returns `{record_id: person_label}`. Loaders keep each value
   as the file has it. The one exception is the CRM's spreadsheet guard: a phone cell written `="07700 900123"`
-  loads as `07700 900123`.
+  loads as `07700 900123`. Billing's `name` is `first_name`, a space, `last_name`; its `address` is
+  `address_line`, a comma and a space, `town`; `last_changed` is day first (`03/11/2026` is 3 November). A support
+  record's `updated` is the date of its UTC `updated_at`, and its `address` is `""`.
 - `recon.normalise`: `normalise_email(text)`, `normalise_phone(text)`, `normalise_name(text)`,
   `normalise_address(text)`. Each takes a `str` and returns a `str`, or `None` when there is nothing usable.
   - Email: trimmed and lowercase.
@@ -109,7 +111,7 @@ python3 -m unittest discover -s checks -t .
 - `recon.metrics.pair_metrics(groups, truth) -> dict` with the keys `precision`, `recall`, `true_positives`,
   `false_positives` and `false_negatives`. `groups` is any iterable of iterables of record ids.
 - `recon.unionfind.UnionFind(items=())` with `add(item)`, `find(item)`, `union(a, b) -> bool` (`False` when `a` and
-  `b` were already in one set) and `groups()` (a list of lists).
+  `b` were already in one set) and `groups()` (a list of sorted lists, ordered by their smallest item).
 - `recon.grouping.candidate_pairs(records)`: an iterable of `(record, record)` pairs: each unordered pair at most
   once, never a record with itself.
 - `recon.merge.merge_group(records) -> CanonicalRecord` with `record_ids`, `name`, `email`, `phone`, `address` and
@@ -119,20 +121,22 @@ python3 -m unittest discover -s checks -t .
   people with one record included), `canonical` (one `CanonicalRecord` per group), `review` (`ReviewItem`s, each
   with the record ids `a` and `b`) and `comparisons` (the number of pairs scored).
 - `recon.pipeline.main(argv, out=None) -> int`. It prints `key=value` lines to `out`: `records`, `comparisons`,
-  `groups` and `review`, and with `--truth`, `precision` and `recall`. With `--out <dir>` it writes `canonical.csv`
-  and `review.csv`. It returns 0.
+  `groups` and `review`, and with `--truth`, `precision` and `recall`; other lines may follow. With `--out <dir>`
+  it writes `canonical.csv` (one row per group, with `email`, `email_from` and `records` among its columns) and
+  `review.csv` (one row per review pair). It returns 0, or 2 with a message on stderr when the folder, a file or a
+  column is missing.
 - `recon/` imports only the standard library and `recon`.
 
 The numbers the checks hold you to:
 
 | Where | What | Bound |
 | --- | --- | --- |
-| `data/sample` against `truth.csv` | Precision over pairs of labelled records | at least TBD |
-| `data/sample` against `truth.csv` | Recall over pairs of labelled records | at least TBD |
-| `data/sample` and `data/medium` | Pairs in the review queue | at least 1, at most 1 for every TBD records |
-| `data/medium` | Pairs `candidate_pairs` proposes, and `comparisons` | at most TBD |
-| `data/medium` | Time for `run` | under TBD seconds |
-| `data/medium` | Records in the largest group | at most TBD |
+| `data/sample` against `truth.csv` | Precision over pairs of labelled records | at least 0.90 |
+| `data/sample` against `truth.csv` | Recall over pairs of labelled records | at least 0.75 |
+| `data/sample` and `data/medium` | Pairs in the review queue | at least 1, at most 1 for every 5 records |
+| `data/medium` | Pairs `candidate_pairs` proposes, and `comparisons` | at most 50,000 (of 4.7 million possible) |
+| `data/medium` | Time for `run` | under 20 seconds |
+| `data/medium` | Records in the largest group | at most 8 |
 
 Everything else is yours to change: every underscore name, `group_records`, how `run` passes data between stages,
 the scoring weights and the thresholds' values.
@@ -144,4 +148,23 @@ grader suite assumes these answers.
 
 | Question | Answer |
 | --- | --- |
-| TBD | TBD |
+| When does a normaliser return `None`? | When nothing usable is left: blank text, an email without exactly one `@` (`n/a`), a phone we cannot place, a name that is only a title (`Mr`), punctuation alone. Two `None` values do not agree with each other. |
+| Do dots and `+tags` in an email matter? | Yes, keep them. `Sam.Reyes+Billing@example.com` is `sam.reyes+billing@example.com`, and `samreyes@` is a different address from `sam.reyes@`. |
+| A phone without a country code? | A leading `0` is a UK number: `07700 900123` is `+447700900123`. `00` means `+` (`0044 ...`, `001 ...`). Drop the `(0)` in `+44 (0)20 7946 0123`. Spaces, brackets and dashes do not matter. With no `0`, `00` or `+` in front (`7700 900123`, `447700900123`) we cannot tell the country: `None`. Fewer than 9 or more than 15 digits after the `+`: `None`. |
+| Which differences in a name do not matter? | Case, spaces, accents (`Zoë` is `Zoe`), titles (`Mr`, `Mrs`, `Ms`, `Miss`, `Mx`, `Dr`, `Prof`, `Sir`, with or without a full stop), full stops, commas and word order (`Hale, Robert`, `HALE Robert`, `Robert Hale`), hyphens (`Ng-Baptiste` is `Ng Baptiste`) and apostrophes (`O'Neill` is `ONeill`). |
+| Which names must stay different? | Different first names (`Robert Hale`, `Ruth Hale`); an initial and a full name (`R. Hale` might be Ruth); names that sound alike (`Lena Marsh`, `Leon Marsh`); another surname (`Hales`); a missing surname (`Robert`). Scoring may decide that `R. Hale` is compatible with `Robert Hale`; the normaliser must not. |
+| Which differences in an address do not matter? | Case, spaces, commas and full stops, and every abbreviation in `normalise.ABBREVIATIONS` (`Rd` is Road, `Apt` is Flat). `St` straight after the house number is Saint (`3 St Elwen Cl`); anywhere else it is Street (`12 Mill St`). The house number, flat number, street name and town all count. |
+| Is the score symmetric? | Yes: `score_pair(a, b)` and `score_pair(b, a)` give the same score and decision. |
+| What is never a match on its own? | One shared value with nothing else agreeing: an office phone, an address, a name, or an email that two people with different first names share. |
+| How full may the review band be? | Some sample pairs must land in it, and fewer pairs go to review than are matched. |
+| Which pairs count in precision and recall? | Pairs of records that are both in `truth.csv`: predicted when both are in one group, true when both have the same label. Unlabelled records are ignored. No predicted pairs: precision 1.0. No true pairs: recall 1.0. |
+| Which pairs must blocking propose? | At least every pair that shares a normalised email, phone or address. More is fine inside the bound. |
+| What goes in the review queue? | Pairs scored `review`, and matches you refused to apply because they would put two conflicting names in one group. A pair already joined through other links may be left out. |
+| What if a record could be either of two people, like `R. Hale` next to Robert and Ruth? | Robert and Ruth never end up in one group. Put the ticket with one of them, or leave it alone; send the link you did not apply to the review queue. |
+| What counts as the most recent? | The record's `updated` date. Two records updated on the same day are equally recent. |
+| Majority of what? | Every record in the group, any source and any date, that holds the same normalised value. Still tied: the value of the record with the smallest `record_id` in string order (`billing:AC-9` comes before `crm:C-1`). |
+| What about empty values in the merge? | They never win: a newer record with no phone does not wipe the phone, and `n/a` counts as empty. A support value fills a field no trusted record has. A field no record has is `None`, with provenance `None`. |
+| How are canonical values written? | Email and phone normalised. Name and address as written in the winning record, with runs of spaces collapsed to one and the ends trimmed. |
+| Which record does provenance name? | The one the value came from: in the winning tier, updated on the latest day, holding that value. |
+| Can two records from one system be the same person? | Yes. The CRM has duplicates, and people write to support from two addresses. |
+| How big does it get? | 3,080 records in `data/medium`; about 30,000 next year. |

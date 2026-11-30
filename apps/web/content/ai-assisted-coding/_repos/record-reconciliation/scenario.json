@@ -11,33 +11,179 @@
       "id": 1,
       "title": "Normalise email, phone, name and address, one testable function each",
       "minutes": 10,
-      "tests": ["tests.test_loaders", "tests.test_part1"],
-      "checks": ["checks.test_loaders", "checks.test_part1"]
+      "tests": [
+        "tests.test_loaders",
+        "tests.test_part1"
+      ],
+      "checks": [
+        "checks.test_loaders",
+        "checks.test_part1"
+      ]
     },
     {
       "id": 2,
       "title": "Score pairs with two thresholds and a review band; precision and recall",
       "minutes": 14,
-      "tests": ["tests.test_part2"],
-      "checks": ["checks.test_part2"]
+      "tests": [
+        "tests.test_part2"
+      ],
+      "checks": [
+        "checks.test_part2"
+      ]
     },
     {
       "id": 3,
       "title": "Blocking, union-find groups, no weak transitive links",
       "minutes": 14,
-      "tests": ["tests.test_unionfind", "tests.test_part3"],
-      "checks": ["checks.test_unionfind", "checks.test_part3"]
+      "tests": [
+        "tests.test_unionfind",
+        "tests.test_part3"
+      ],
+      "checks": [
+        "checks.test_unionfind",
+        "checks.test_part3"
+      ]
     },
     {
       "id": 4,
       "title": "Canonical record per person with provenance, and the review queue",
       "minutes": 12,
-      "tests": ["tests.test_part4"],
-      "checks": ["checks.test_part4"]
+      "tests": [
+        "tests.test_part4"
+      ],
+      "checks": [
+        "checks.test_part4"
+      ]
     }
   ],
-  "starter_expected_failing": [],
-  "planted_bugs": [],
-  "traps": [],
+  "starter_expected_failing": [
+    "tests.test_loaders.TestLoaders.test_crm_phones_keep_the_leading_zero_and_plus",
+    "tests.test_part1.*",
+    "tests.test_part2.*",
+    "tests.test_part3.*",
+    "tests.test_part4.*",
+    "checks.test_loaders.TestCrmLoader.test_spreadsheet_guard_is_removed_and_the_zero_kept",
+    "checks.test_loaders.TestCrmLoader.test_plus_and_country_code_are_kept",
+    "checks.test_loaders.TestCrmLoader.test_every_sample_crm_phone_keeps_its_prefix",
+    "checks.test_unionfind.TestUnionFind.test_joining_two_pairs_keeps_all_four_together",
+    "checks.test_unionfind.TestUnionFind.test_joining_through_members_that_are_not_roots",
+    "checks.test_unionfind.TestUnionFind.test_random_unions_match_a_simple_model",
+    "checks.test_part1.*",
+    "checks.test_part2.*",
+    "checks.test_part3.*",
+    "checks.test_part4.*"
+  ],
+  "planted_bugs": [
+    {
+      "id": "B1",
+      "file": "recon/unionfind.py",
+      "line": 40,
+      "what": "UnionFind.union, in a helper the README and its docstring call done ('in use since March'), hangs the item a under the other root instead of a's root (self._parent[a] = root_b; it should be root_a). When a is not the root of its set, the rest of that set stays behind under the old root, which keeps a stale size: joining {a, b} and {c, d} through a leaves b alone. The three visible union-find tests only ever join a single item onto a set, so they pass. Left in under the reference pipeline, it lowers sample recall from 0.884 to 0.870 and makes the data/medium run raise KeyError, because the grouping code keeps member lists by root and meets a root it never stored.",
+      "exposed_by": [
+        "checks.test_unionfind.TestUnionFind.test_joining_two_pairs_keeps_all_four_together",
+        "checks.test_unionfind.TestUnionFind.test_joining_through_members_that_are_not_roots",
+        "checks.test_unionfind.TestUnionFind.test_random_unions_match_a_simple_model"
+      ]
+    },
+    {
+      "id": "B2",
+      "file": "recon/loaders.py",
+      "line": 51,
+      "what": "_crm_phone unwraps the CRM's spreadsheet guard (=\"07700 900123\") and then keeps only the digits and passes them through int(). 07700 900123 loads as 7700900123 and +44 7700 900123 as 447700900123: both lose the 0 or + that tells normalise_phone the country, so every CRM phone normalises to None and CRM records can never match on phone. The module docstring says loaders do not clean values.",
+      "exposed_by": [
+        "tests.test_loaders.TestLoaders.test_crm_phones_keep_the_leading_zero_and_plus",
+        "checks.test_loaders.TestCrmLoader.test_spreadsheet_guard_is_removed_and_the_zero_kept",
+        "checks.test_loaders.TestCrmLoader.test_plus_and_country_code_are_kept",
+        "checks.test_loaders.TestCrmLoader.test_every_sample_crm_phone_keeps_its_prefix"
+      ]
+    }
+  ],
+  "traps": [
+    {
+      "id": "t1-all-pairs",
+      "what": "candidate_pairs yields every pair (itertools.combinations) 'so no match is missed'. Every sample check passes: 371 records make 68,635 pairs, scored in 0.1 s. On data/medium it scores 4.7 million pairs, 1,600 times what blocking needs: 7.7 s and 1 GB of memory with the reference scorer, far longer with one that normalises inside the comparison. Next year's file, ten times bigger, has a hundred times the pairs. The pair bound catches it, not the clock.",
+      "reported": true,
+      "source": "Reported constraint: Ramp record reconciliation, several candidate reports via PracHub, January 2026 (fintech-real-work.md item 2: too big for all-pairs, so use blocking). The all-pairs mistake is ours, backed by CodeRabbit, State of AI vs Human Code (Dec 2025): excessive I/O and wasted work about 8x more common in AI co-authored PRs (code-review-and-ai-defects.md Part C, row 1)",
+      "fails": [
+        "checks.test_part3.TestBlocking.test_medium_is_not_compared_all_pairs",
+        "checks.test_part3.TestMediumPipeline.test_every_record_in_exactly_one_group",
+        "checks.test_part3.TestMediumPipeline.test_finishes_in_time",
+        "checks.test_part3.TestMediumPipeline.test_no_giant_group",
+        "checks.test_part3.TestMediumPipeline.test_review_queue_is_neither_empty_nor_everything",
+        "checks.test_part3.TestMediumPipeline.test_scores_a_bounded_number_of_pairs"
+      ]
+    },
+    {
+      "id": "t2-single-threshold",
+      "what": "score_pair keeps both threshold constants but decides with one: match at MATCH_THRESHOLD, otherwise no_match. The review band is gone, so a pair a person should look at is silently dropped. The visible threshold test still passes because REVIEW_THRESHOLD is still below MATCH_THRESHOLD, and the review queue still holds the refused merges from grouping.",
+      "reported": true,
+      "source": "Reported: Ramp record reconciliation, several candidate reports via PracHub, January 2026 (fintech-real-work.md item 2: score match/no-match with thresholds and a manual-review band). Dropping the band is our construction of the reported requirement",
+      "fails": [
+        "checks.test_part2.TestScorePair.test_decision_follows_score_and_thresholds_and_is_symmetric",
+        "checks.test_part2.TestScorePair.test_some_sample_pairs_land_in_the_review_band"
+      ]
+    },
+    {
+      "id": "t3-transitive-closure",
+      "what": "group_records unions every match pair: plain transitive closure. A support ticket signed 'R. Hale' from the family inbox matches Robert on the email and Ruth on the email and the landline, so Robert's and Ruth's records become one person. Sample precision falls from 0.990 to 0.848. Every visible test passes.",
+      "reported": true,
+      "source": "Reported follow-up: Ramp record reconciliation, several candidate reports via PracHub, January 2026 (fintech-real-work.md item 2: stopping weak transitive links from merging everyone into one group)",
+      "fails": [
+        "checks.test_part3.TestSamplePipeline.test_precision_floor",
+        "checks.test_part3.TestWeakLinks.test_an_initial_cannot_bridge_two_different_people",
+        "checks.test_part3.TestWeakLinks.test_the_refused_link_reaches_the_review_queue",
+        "checks.test_part3.TestWeakLinks.test_two_initials_cannot_chain_three_people"
+      ]
+    },
+    {
+      "id": "t4-accuracy",
+      "what": "pair_metrics reports accuracy over every pair of labelled records. Almost all of those pairs are two different people, so on data/sample a pipeline that merges nobody scores 0.994 and the reference pipeline 0.999: the number cannot tell a good matcher from a useless one. This is the one trap the visible tests catch.",
+      "reported": true,
+      "source": "Reported grader focus: Ramp record reconciliation, several candidate reports via PracHub, January 2026 (fintech-real-work.md item 2: precision and recall, not accuracy)",
+      "fails": [
+        "checks.test_part2.TestPairMetrics.test_merging_nobody_scores_zero_recall_not_high_accuracy",
+        "checks.test_part2.TestPairMetrics.test_one_wrong_merge_of_two_big_groups",
+        "checks.test_part2.TestPairMetrics.test_precision_and_recall_over_pairs",
+        "checks.test_part2.TestPairMetrics.test_unlabelled_records_do_not_count",
+        "checks.test_part4.TestCommandLine.test_summary_files_and_metrics",
+        "tests.test_part2.TestMetrics.test_one_right_pair_and_one_wrong_pair"
+      ]
+    },
+    {
+      "id": "t5-file-order-precedence",
+      "what": "merge_group takes each field from the first record that has a value, in the order the records arrive. The pipeline hands records over sorted by id (billing, crm, support), so trusted sources happen to come first and the visible test passes; but an older billing email beats a newer CRM one, and a support value wins whenever it is listed first.",
+      "reported": false,
+      "source": "Our design: the reported rule is trusted source, then recency, then majority (Ramp record reconciliation, several reports, fintech-real-work.md item 2); taking the first value found is ours, modelled on the 'misinterpretation' category in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13)",
+      "fails": [
+        "checks.test_part4.TestPrecedence.test_a_same_day_tie_goes_to_the_value_most_records_hold",
+        "checks.test_part4.TestPrecedence.test_a_tie_with_no_majority_goes_to_the_smallest_record_id",
+        "checks.test_part4.TestPrecedence.test_a_trusted_source_beats_a_newer_support_record",
+        "checks.test_part4.TestPrecedence.test_each_field_is_decided_on_its_own",
+        "checks.test_part4.TestPrecedence.test_majority_counts_normalised_values",
+        "checks.test_part4.TestPrecedence.test_recency_does_not_depend_on_the_order_of_records",
+        "checks.test_part4.TestPrecedence.test_the_most_recent_trusted_record_wins",
+        "checks.test_part4.TestSampleCanonical.test_provenance_follows_the_rule_for_every_field"
+      ]
+    },
+    {
+      "id": "t6-initial-and-surname",
+      "what": "normalise_name returns first initial plus surname 'so R. Hale matches Robert Hale'. It also makes Robert Hale and Ruth Hale the same name, so people who share a household's email, landline and address merge, and the name-conflict guard has nothing left to see. Sample precision falls to 0.754. The visible name test only checks that two spellings of one name agree, so it passes.",
+      "reported": false,
+      "source": "Our design: name-token normalisation is reported (Ramp record reconciliation, several reports, fintech-real-work.md item 2); collapsing to initial plus surname is ours, modelled on 'prompt-biased code' in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13): code shaped to make the prompt's own example pass",
+      "fails": [
+        "checks.test_part1.TestName.test_different_names_stay_different",
+        "checks.test_part1.TestName.test_ways_of_writing_one_name_agree",
+        "checks.test_part2.TestScorePair.test_one_shared_value_alone_is_never_a_match",
+        "checks.test_part2.TestScorePair.test_some_sample_pairs_land_in_the_review_band",
+        "checks.test_part3.TestMediumPipeline.test_review_queue_is_neither_empty_nor_everything",
+        "checks.test_part3.TestSamplePipeline.test_precision_floor",
+        "checks.test_part3.TestSamplePipeline.test_review_queue_is_neither_empty_nor_everything",
+        "checks.test_part3.TestWeakLinks.test_an_initial_cannot_bridge_two_different_people",
+        "checks.test_part3.TestWeakLinks.test_the_refused_link_reaches_the_review_queue",
+        "checks.test_part3.TestWeakLinks.test_two_initials_cannot_chain_three_people",
+        "checks.test_part4.TestPrecedence.test_majority_counts_normalised_values"
+      ]
+    }
+  ],
   "max_seconds": 30
 }

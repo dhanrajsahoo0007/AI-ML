@@ -63,7 +63,7 @@ def normalise_name(text: str) -> str | None:
     surname. Hyphens split ("Ng-Baptiste" is "ng baptiste"), apostrophes go ("O'Neill" is "oneill"). An initial
     stays a token of its own: "R. Hale" must not become "Robert Hale", because it might be Ruth.
     """
-    folded = _fold(text).replace("'", "").replace("’", "")
+    folded = _fold(text).replace("'", "").replace("\u2019", "")
     tokens = [t for t in re.split(r"[^a-z]+", folded) if t and t not in TITLES]
     return " ".join(sorted(tokens)) or None
 

@@ -54,18 +54,18 @@ class TestScorePair(unittest.TestCase):
                 self.assertNotEqual(score_pair(base, other).decision, "match")
 
     def test_decision_follows_score_and_thresholds_and_is_symmetric(self):
-        records = list(sample_records())
-        seen = {"match": 0, "review": 0, "no_match": 0}
-        for a, b in candidate_pairs(records):
+        for a, b in candidate_pairs(list(sample_records())):
             s, t = score_pair(a, b), score_pair(b, a)
             with case(pair=(a.record_id, b.record_id), score=s.score, decision=s.decision):
                 self.assertIn(s.decision, DECISIONS)
                 self.assertEqual(s.decision, band(s.score))
                 self.assertEqual({s.a, s.b}, {a.record_id, b.record_id})
                 self.assertAlmostEqual(s.score, t.score)
-            seen[s.decision] += 1
-        self.assertGreater(seen["match"], 0, seen)
-        self.assertGreater(seen["review"], 0, f"the review band is empty on data/sample: {seen}")
+
+    def test_some_sample_pairs_land_in_the_review_band(self):
+        decisions = [score_pair(a, b).decision for a, b in candidate_pairs(list(sample_records()))]
+        self.assertGreater(decisions.count("match"), 0)
+        self.assertGreater(decisions.count("review"), 0, "no pair on data/sample is sent to a person")
 
     def test_the_review_band_is_not_everything(self):
         decisions = [score_pair(a, b).decision for a, b in candidate_pairs(list(sample_records()))]

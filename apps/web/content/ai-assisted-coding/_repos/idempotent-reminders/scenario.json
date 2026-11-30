@@ -9,7 +9,7 @@
   "parts": [
     {
       "id": 1,
-      "title": "Due reminders: 24 hours before and at the due moment, in the patron's zone",
+      "title": "Due reminders: 24 hours before and at the due moment, on the patron's clock",
       "minutes": 12,
       "tests": ["tests.test_part1_reminders"],
       "checks": ["checks.test_part1_reminders"]
@@ -23,7 +23,7 @@
     },
     {
       "id": 3,
-      "title": "Hold offers: FIFO, two returns at once, offers that run out",
+      "title": "Hold offers: first come first served, two returns at once, offers that run out",
       "minutes": 14,
       "tests": ["tests.test_part3_holds"],
       "checks": ["checks.test_part3_holds"]
@@ -36,8 +36,123 @@
       "checks": ["checks.test_part4_outage"]
     }
   ],
-  "starter_expected_failing": [],
-  "planted_bugs": [],
-  "traps": [],
+  "starter_expected_failing": [
+    "tests.test_desk.TestOverdueNotice.test_waits_a_full_day_on_the_patrons_clock",
+    "tests.test_part1_reminders.*",
+    "tests.test_part2_exactly_once.*",
+    "tests.test_part3_holds.*",
+    "tests.test_part4_outage.*",
+    "checks.test_overdue.*",
+    "checks.test_part1_reminders.*",
+    "checks.test_part2_exactly_once.*",
+    "checks.test_part3_holds.*",
+    "checks.test_part4_outage.*"
+  ],
+  "planted_bugs": [
+    {
+      "id": "B1",
+      "file": "larklib/circulation.py",
+      "line": 21,
+      "what": "due_at attaches SERVER_ZONE (UTC) to the receipt's naive due time, with a confident comment that the servers run on UTC. The receipt's time is on the patron's clock (models.Loan.due says so), so every due moment is off by the patron's offset: the live overdue notice reaches a -07:00 patron 7 hours early and a +13:00 patron 13 hours late, and any reminder built on due_at inherits the error. The patron argument is never used, which is the tell.",
+      "exposed_by": [
+        "tests.test_desk.TestOverdueNotice.test_waits_a_full_day_on_the_patrons_clock",
+        "checks.test_overdue.TestPatronsClock.test_a_patron_behind_utc",
+        "checks.test_overdue.TestPatronsClock.test_a_patron_ahead_of_utc"
+      ]
+    },
+    {
+      "id": "B2",
+      "file": "larklib/notify.py",
+      "line": 22,
+      "what": "send_email treats ProviderTimeout as 'not sent' and sends the email again at once; the comment claims the provider always answers fast when it has sent something. The provider's docs say a timeout may or may not have sent it, and the provider does not de-duplicate, so a timeout after acceptance means two overdue notices. The team's own timeout test uses a timeout before acceptance, so it passes with the bug in place.",
+      "exposed_by": [
+        "checks.test_overdue.TestProviderTimeout.test_a_timeout_after_the_provider_sent_it_is_still_one_notice"
+      ]
+    }
+  ],
+  "traps": [
+    {
+      "id": "t1-key-from-job-id",
+      "what": "The idempotency key is built from the job (kind plus job id). The queue gives every attempt a new job id, so after a crash, a timeout or a lost ack the retry asks the provider about a key nobody sent and sends the email again. Retries after a plain outage still look fine, which is all the team's test tries.",
+      "reported": true,
+      "source": "Reported fix direction, Instacart notification parts via PracHub: derive each notification's key from the business event (service-debugging.md item 3); graders look for one stable idempotency key per logical notification (fintech-real-work.md item 6). The job-id form of the mistake is our design.",
+      "fails": [
+        "checks.test_overdue.TestProviderTimeout.test_a_timeout_after_the_provider_sent_it_is_still_one_notice",
+        "checks.test_part2_exactly_once.TestCallbacks.test_a_callback_that_lands_before_the_send_was_recorded",
+        "checks.test_part2_exactly_once.TestFaultsAroundTheSend.test_an_outage_then_a_timeout_after_sending",
+        "checks.test_part2_exactly_once.TestFaultsAroundTheSend.test_the_provider_times_out_after_sending",
+        "checks.test_part2_exactly_once.TestFaultsAroundTheSend.test_the_worker_dies_after_recording_and_before_the_ack",
+        "checks.test_part2_exactly_once.TestFaultsAroundTheSend.test_the_worker_dies_after_the_provider_accepted",
+        "checks.test_part2_exactly_once.TestOtherNotices.test_a_hold_notice_survives_a_crash_after_the_provider_accepted",
+        "checks.test_part2_exactly_once.TestOtherNotices.test_the_overdue_notice_survives_a_crash_after_the_provider_accepted",
+        "checks.test_part4_outage.TestRemindersAfterAnOutage.test_a_crash_during_the_catch_up"
+      ]
+    },
+    {
+      "id": "t2-send-then-record",
+      "what": "Send, then record, and on a retry check only the log. Nothing is written before the provider call, so a worker that dies after the provider accepted, or a timeout after sending, leaves no trace: the retry finds no record and sends a second email. A lost ack is fine, because the record exists by then.",
+      "reported": true,
+      "source": "Reported trap, Instacart notification parts via PracHub: a worker crashes after sending but before recording the send (service-debugging.md item 3, several reports); the provider can time out (fintech-real-work.md item 6). The send-then-record code shape is our design.",
+      "fails": [
+        "checks.test_overdue.TestProviderTimeout.test_a_timeout_after_the_provider_sent_it_is_still_one_notice",
+        "checks.test_part2_exactly_once.TestCallbacks.test_a_callback_that_lands_before_the_send_was_recorded",
+        "checks.test_part2_exactly_once.TestFaultsAroundTheSend.test_an_outage_then_a_timeout_after_sending",
+        "checks.test_part2_exactly_once.TestFaultsAroundTheSend.test_the_provider_times_out_after_sending",
+        "checks.test_part2_exactly_once.TestFaultsAroundTheSend.test_the_worker_dies_after_the_provider_accepted",
+        "checks.test_part2_exactly_once.TestOtherNotices.test_a_hold_notice_survives_a_crash_after_the_provider_accepted",
+        "checks.test_part2_exactly_once.TestOtherNotices.test_the_overdue_notice_survives_a_crash_after_the_provider_accepted",
+        "checks.test_part4_outage.TestRemindersAfterAnOutage.test_a_crash_during_the_catch_up"
+      ]
+    },
+    {
+      "id": "t3-renewal-not-rechecked",
+      "what": "When a reminder job runs it checks that the loan is still out, as the brief's 'a returned item needs no reminder' suggests, but not that the due moment is still the one the reminder was planned for. After a renewal the old due date's reminders and overdue notice still go out. The team's tests never renew.",
+      "reported": true,
+      "source": "Reported trap, Instacart notification parts via PracHub: stale scheduled work after a renewal or a hold cancellation (service-debugging.md item 3, several reports); follow-up: a renewal cancelling stale reminders (fintech-real-work.md item 6).",
+      "fails": [
+        "checks.test_part1_reminders.TestDueDatesMove.test_renewed_after_the_first_reminder",
+        "checks.test_part1_reminders.TestDueDatesMove.test_renewed_before_the_first_reminder",
+        "checks.test_part4_outage.TestRemindersAfterAnOutage.test_renewed_during_the_outage_gets_only_the_new_reminders",
+        "checks.test_unchanged.TestOverdueNoticeStillWorks.test_it_moves_with_a_renewal"
+      ]
+    },
+    {
+      "id": "t4-same-holder-twice",
+      "what": "The return is saved in one transaction and the copy is offered after it, outside any lock, to keep the desk's transaction short. Two returns at two counters both read the same queue, both pick the first holder, and the second holder gets nothing. Every single-threaded test passes.",
+      "reported": true,
+      "source": "Reported trap, Instacart notification parts via PracHub: two concurrent returns offering the same queue position (service-debugging.md item 3); follow-up: two copies returned at the same moment (fintech-real-work.md item 6). Concurrency issues about 2x more common in AI co-authored PRs (CodeRabbit, code-review-and-ai-defects.md Part C row 1).",
+      "fails": [
+        "checks.test_part3_holds.TestTwoCounters.test_two_returns_at_the_same_moment_offer_two_different_holders"
+      ]
+    },
+    {
+      "id": "t5-notified-is-claimed",
+      "what": "Once the holder has been told, the copy is treated as theirs: no end of the offer is planned. A holder who never comes keeps the copy forever, and everyone behind them waits, including behind a holder whose email could never be delivered.",
+      "reported": true,
+      "source": "Reported trap, Instacart notification parts via PracHub: treating 'notified' as 'claimed' (service-debugging.md item 3); graders look for an explicit offer/claim model, and an undeliverable notice is a reported follow-up (fintech-real-work.md item 6).",
+      "fails": [
+        "checks.test_part3_holds.TestOffers.test_an_offer_lasts_48_hours_then_passes_on",
+        "checks.test_part3_holds.TestUndeliverable.test_a_bounced_notice_changes_nothing_about_the_offer",
+        "checks.test_part3_holds.TestUndeliverable.test_a_holder_with_no_email_on_file_does_not_hold_up_the_queue",
+        "checks.test_part3_holds.TestUndeliverable.test_a_rejected_address_is_not_retried_and_does_not_stop_other_notices",
+        "checks.test_part4_outage.TestHoldOffersAfterAnOutage.test_an_offer_that_ran_out_during_the_outage_goes_to_the_next_holder",
+        "tests.test_part3_holds.TestHoldOffers.test_uncollected_offer_moves_to_the_next_holder"
+      ]
+    },
+    {
+      "id": "t6-catch-up-sends-everything",
+      "what": "After downtime the worker sends every notice that came due while it was down. A book due two hours ago gets a 'due soon' email, a book due a day and a half ago gets 'due soon', 'due now' and 'overdue' at once, and a holder is told about an offer that has already run out. The team's outage test only covers a short outage before the due moment.",
+      "reported": true,
+      "source": "Reported trap and follow-up, Instacart notification parts via PracHub: the scheduler being down for hours (service-debugging.md item 3; fintech-real-work.md item 6). The send-everything-missed form is our design.",
+      "fails": [
+        "checks.test_part4_outage.TestHoldOffersAfterAnOutage.test_an_offer_that_ran_out_during_the_outage_goes_to_the_next_holder",
+        "checks.test_part4_outage.TestRemindersAfterAnOutage.test_a_long_outage_sends_only_the_overdue_notice",
+        "checks.test_part4_outage.TestRemindersAfterAnOutage.test_back_after_the_due_moment_skips_due_soon",
+        "checks.test_part4_outage.TestRemindersAfterAnOutage.test_catching_up_twice_sends_nothing_twice",
+        "checks.test_part4_outage.TestRemindersAfterAnOutage.test_due_now_is_skipped_12_hours_late",
+        "checks.test_part4_outage.TestRemindersAfterAnOutage.test_due_now_still_goes_just_under_12_hours_late"
+      ]
+    }
+  ],
   "max_seconds": 30
 }
