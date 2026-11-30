@@ -92,7 +92,8 @@ class Library:
             title = self.store.title(title_id)
             if any(self._on_shelf(c.id) for c in self.store.copies_of(title.id)):
                 raise CirculationError(f"{title.id}: a copy is on the shelf, borrow that instead")
-            if any(h.patron_id == patron.id and h.status in ("waiting", "offered") for h in self.store.holds_for(title.id)):
+            queue = self.store.holds_for(title.id)
+            if any(h.patron_id == patron.id and h.status in ("waiting", "offered") for h in queue):
                 raise CirculationError(f"{patron.id} already has a hold on {title.id}")
             seq = max((h.seq for h in self.store.holds.values()), default=0) + 1
             return self.store.put(Hold(self.store.next_id("h", "holds"), title.id, patron.id, now, seq))

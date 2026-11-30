@@ -176,7 +176,7 @@ class World:
             except WorkerCrash:
                 crashes += 1
                 if crashes > 5:
-                    raise AssertionError("the worker crashed more than five times; the grader injects at most two faults")
+                    raise AssertionError("the worker crashed more than five times; the grader injects two faults at most")
                 self.recover()
                 continue
             if self.clock.now() >= until:
@@ -198,7 +198,8 @@ class World:
 
     def records(self, kind: str, ref: str | None = None, statuses=SENT) -> list:
         rows = guarded(self.app.notification_log)
-        return [r for r in rows if field(r, "kind") == kind and ref in (None, field(r, "ref")) and field(r, "status") in statuses]
+        mine = [r for r in rows if field(r, "kind") == kind and ref in (None, field(r, "ref"))]
+        return [r for r in mine if field(r, "status") in statuses]
 
 
 def assert_once(test, world: World, kind: str, ref: str) -> None:
@@ -207,7 +208,8 @@ def assert_once(test, world: World, kind: str, ref: str) -> None:
     test.assertEqual(len(emails), 1, f"{kind} for {ref} reached the patron {len(emails)} times")
     records = world.records(kind, ref)
     test.assertEqual(len(records), 1, f"{kind} for {ref} is in the notification log {len(records)} times")
-    test.assertEqual(field(records[0], "message_id"), emails[0].id, "the log record does not name the email that went out")
+    message_id = field(records[0], "message_id")
+    test.assertEqual(message_id, emails[0].id, "the log record does not name the email that went out")
 
 
 def queue_for(world: World, title_id: str, copies, holders, gap: timedelta = timedelta(minutes=10)) -> list:

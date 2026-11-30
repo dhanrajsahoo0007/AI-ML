@@ -31,7 +31,7 @@ class TestOffers(unittest.TestCase):
         w.pause_hold(kai, w.clock.now() + timedelta(hours=1))
         w.return_copy("orchard-1")
         w.run()
-        self.assertEqual(w.hold(omar).status, "offered", "the first eligible holder is Omar: Vik is blocked, Kai is paused")
+        self.assertEqual(w.hold(omar).status, "offered", "Omar is first eligible: Vik is blocked, Kai is paused")
         self.assertEqual([w.hold(h).status for h in (vik, kai, lena)], ["waiting", "waiting", "waiting"])
         w.clock.advance(hours=2)  # Kai's pause is over
         w.return_copy("orchard-2")
@@ -144,7 +144,8 @@ class TestTwoCounters(unittest.TestCase):
                 thread.join(THREAD_LIMIT_S)
         finally:
             w.app.store.read_hook = None
-        self.assertFalse(any(t.is_alive() for t in threads), f"a return did not finish within {THREAD_LIMIT_S:.0f} s: deadlock?")
+        stuck = f"a return did not finish within {THREAD_LIMIT_S:.0f} s: a deadlock?"
+        self.assertFalse(any(t.is_alive() for t in threads), stuck)
         self.assertEqual(errors, [])
         w.run()
         offered = [h for h in holds if w.hold(h).status == "offered"]

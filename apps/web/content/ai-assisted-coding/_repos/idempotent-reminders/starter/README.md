@@ -55,9 +55,9 @@ hold up the queue.
 
 ### Part 4: Back from an outage (10 minutes)
 
-Last month the scheduler was down for six hours. It came back and sent "due soon" reminders for books that were
-already overdue, and for some that were already back on the shelf. When the worker starts after an outage, send
-what is still true and skip what is not.
+The scheduler goes down now and then; last month it was down for six hours. The new notices must survive that.
+When the worker starts after an outage, send what is still true and skip what is not: a "due soon" email for a
+book that is already overdue, or already back on the shelf, is worse than no email.
 
 ## Layout
 
@@ -100,6 +100,8 @@ python3 -m unittest discover -s checks -t .
 - Write your own prompts. Do not paste this README into the AI; tell it what you decided.
 - While you work, run one test module at a time. Run the full suites at the end.
 - One AI session edits the code at a time.
+- Leave the fakes' behaviour alone (`clock.py`, `jobs.py`, `provider.py`): production's queue and provider will
+  not change for you. Adding tables and methods to the store is fine.
 - Standard library only. You must be able to explain every line you submit, and why it is safe when the
   worker dies halfway through it.
 
@@ -122,19 +124,21 @@ are scheduled and sent.
   `larklib.errors.CirculationError`.
 - Reads: `App.loan(loan_id)`, `App.loans(patron_id)` (open loans), `App.hold(hold_id)`,
   `App.notification_log()`.
-- `Loan` fields read: `id`, `copy_id`, `patron_id`, `due` (naive, the patron's wall clock), `returned_at`,
-  `renewals`. `Hold` fields read: `id`, `patron_id`, `status` (`waiting`, `offered`, `fulfilled`, `expired`,
-  `cancelled`), `copy_id`, `expires_at`. Log record fields read: `kind`, `ref`, `patron_id`, `status`,
-  `message_id`. Log statuses compared: `sent`, `delivered`, `bounced`, `undeliverable`.
+- `Loan` fields read: `id`, `due` (naive, the patron's wall clock), `renewals`. `Hold` fields read: `id`,
+  `status` (`waiting`, `offered`, `fulfilled`, `expired`, `cancelled`), `copy_id`, `expires_at`. Log record
+  fields read: `kind`, `ref`, `status`, `message_id`. Log statuses compared: `sent`, `delivered`, `bounced`,
+  `undeliverable`.
 - `App.handle_provider_event(event)`: the provider's delivery callback.
 - Every email carries `tags={"kind": <kind>, "ref": <id>}`. Kinds: `due_soon`, `due_now`, `overdue`,
   `hold_ready`.
-- `larklib.clock.FakeClock(start)`: `now()`, `advance(...)`, `set(when)`.
-- `larklib.provider.FakeEmailProvider(clock)`: `send`, `find`, `sent` (messages with `id`, `to`, `subject`,
+- The fakes stand for systems Larkhaven does not own, so their behaviour is fixed; `checks/test_fakes.py` pins
+  it. `larklib.clock.FakeClock(start)`: `now()`, `advance(...)`, `set(when)`.
+  `larklib.provider.FakeEmailProvider(clock)`: `send`, `find`, `sent` (messages with `id`, `to`, `subject`,
   `body`, `reference`, `tags`, `at`), `calls`, `pop_events()` (events with `type`, `message_id`, `reference`,
   `at`), and the switches `fail_next`, `timeout_next`, `crash_after_accept`, `reject`, `bounce`,
-  `duplicate_callbacks`.
-- `larklib.jobs.JobQueue`: the switches `crash_before_ack` and `crash_on_enqueue`.
+  `duplicate_callbacks`. `larklib.jobs.JobQueue(clock)`: `enqueue`, `lease_next`, `ack`, `retry`,
+  `release_leases`, jobs with `id`, `payload`, `attempt`, and the switches `crash_before_ack` and
+  `crash_on_enqueue`.
 - `larklib.errors.WorkerCrash`: raised by the fakes to stand in for the process dying. It must reach the caller
   of `run_due()` or of the desk method that hit it. Never catch it.
 - `larklib.store.Store.read_hook`: the store calls it after every read of the holds table. Read holds through

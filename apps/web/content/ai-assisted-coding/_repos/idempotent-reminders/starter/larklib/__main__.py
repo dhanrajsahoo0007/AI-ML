@@ -26,13 +26,14 @@ def main(argv=None) -> int:
     now = clock.now()
 
     print(f"Open loans at {now:%Y-%m-%d %H:%M} UTC")
-    print(f"  {'loan':6} {'patron':9} {'zone':6}  {'receipt says due':16}  {'due moment, UTC':16}  {'on their clock':16}  state")
+    row = "  {:6} {:9} {:6}  {:16}  {:16}  {:16}  {}"
+    print(row.format("loan", "patron", "zone", "receipt says due", "due moment, UTC", "on their clock", "state"))
     for loan in app.store.open_loans():
         patron = app.store.patron(loan.patron_id)
         moment = due_at(loan, patron)
         state = "overdue" if now >= moment else "on loan"
-        theirs = local_time(moment, patron)
-        print(f"  {loan.id:6} {patron.id:9} {patron.tz:6}  {loan.due:%Y-%m-%d %H:%M}  {moment:%Y-%m-%d %H:%M}  {theirs:%Y-%m-%d %H:%M}  {state}")
+        stamps = [f"{t:%Y-%m-%d %H:%M}" for t in (loan.due, moment, local_time(moment, patron))]
+        print(row.format(loan.id, patron.id, patron.tz, *stamps, state))
 
     for title in app.store.titles.values():
         waiting = app.library.waiting_list(title.id)

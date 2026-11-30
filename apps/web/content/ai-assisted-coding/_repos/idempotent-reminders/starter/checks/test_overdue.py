@@ -13,9 +13,11 @@ class TestPatronsClock(unittest.TestCase):
         loan = w.checkout(patron_id, "tides-1")
         _, due = due_moment(tz, T0)
         w.at(due + H24 - MINUTE)
-        self.assertEqual(w.emails("overdue"), [], f"{patron_id} ({tz}) got the overdue notice before the loan was a day overdue")
+        early = f"{patron_id} ({tz}) got the overdue notice before the loan was a day overdue"
+        self.assertEqual(w.emails("overdue"), [], early)
         w.at(due + H24)
-        self.assertEqual(len(w.emails("overdue", loan.id)), 1, f"{patron_id} ({tz}) got no overdue notice a day after the due moment")
+        missing = f"{patron_id} ({tz}) got no overdue notice a day after the due moment"
+        self.assertEqual(len(w.emails("overdue", loan.id)), 1, missing)
 
     def test_a_patron_behind_utc(self):
         self.check("lena", "-07:00")

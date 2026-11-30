@@ -21,10 +21,11 @@ from .models import Notification, Patron
 TIME_FORMAT = "%H:%M on %a %d %b"
 DUE_NOW_STAYS_TRUE = timedelta(hours=12)  # later than that, the overdue notice is the useful one
 SETTLED = ("sent", "delivered", "bounced", "undeliverable")
-TEXT = {
-    "due_soon": ("Due soon: {title}", "Hello {name}, {title} is due back at {when} (your time). Renew it in the app if you need longer."),
-    "due_now": ("Due now: {title}", "Hello {name}, {title} is due back now: {when} (your time)."),
-    "overdue": ("Overdue: {title}", "Hello {name}, {title} was due back at {when} (your time). Please return or renew it."),
+SUBJECTS = {"due_soon": "Due soon: {title}", "due_now": "Due now: {title}", "overdue": "Overdue: {title}"}
+BODIES = {
+    "due_soon": "Hello {name}, {title} is due back at {when} (your time). You can renew it in the app.",
+    "due_now": "Hello {name}, {title} is due back now: {when} (your time).",
+    "overdue": "Hello {name}, {title} was due back at {when} (your time). Please return or renew it.",
 }
 
 
@@ -79,7 +80,7 @@ def draft(store, kind: str, plan: dict, now: datetime) -> Draft | None:
     if not still_true(kind, moment, now):
         return None
     title = store.title(store.copy(loan.copy_id).title_id).name
-    subject, body = TEXT[kind]
+    subject, body = SUBJECTS[kind], BODIES[kind]
     when = local_time(moment, patron).strftime(TIME_FORMAT)
     return Draft(patron, loan.id, subject.format(title=title), body.format(name=patron.name, title=title, when=when))
 
@@ -127,8 +128,9 @@ class Notices:
         if not d.patron.email:
             self._save(replace(record, status="undeliverable"))
             return
+        tags = {"kind": kind, "ref": d.ref}
         try:
-            message_id = self.provider.send(d.patron.email, d.subject, d.body, reference=key, tags={"kind": kind, "ref": d.ref})
+            message_id = self.provider.send(d.patron.email, d.subject, d.body, reference=key, tags=tags)
         except AddressRejected:
             self._save(replace(record, status="undeliverable"))  # permanent: retrying cannot help
             return

@@ -34,7 +34,8 @@ def offer_copy(store, copy: Copy, now: datetime) -> Hold | None:
     """
     for hold in store.holds_for(copy.title_id):
         if eligible(hold, store.patron(hold.patron_id), now):
-            offered = store.put(replace(hold, status="offered", copy_id=copy.id, offered_at=now, expires_at=now + OFFER_LASTS))
+            ends = now + OFFER_LASTS
+            offered = store.put(replace(hold, status="offered", copy_id=copy.id, offered_at=now, expires_at=ends))
             plan = {"hold_id": hold.id, "copy_id": copy.id}
             store.add_outbox("hold_ready", plan, now)
             return offered

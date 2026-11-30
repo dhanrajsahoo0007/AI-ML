@@ -120,7 +120,8 @@ class Store:
 
         store = cls()
         for r in rows("patrons"):
-            store.put(Patron(r["id"], r["name"], r.get("email"), r["tz"], bool(r.get("reminders")), bool(r.get("blocked"))))
+            flags = bool(r.get("reminders")), bool(r.get("blocked"))
+            store.put(Patron(r["id"], r["name"], r.get("email"), r["tz"], *flags))
         for r in rows("titles"):
             store.put(Title(r["id"], r["name"], r["author"]))
         for r in rows("copies"):
@@ -133,7 +134,8 @@ class Store:
             store.put(Loan(r["id"], r["copy_id"], r["patron_id"], out_at, due, returned_at, int(r.get("renewals", 0))))
         for r in rows("holds"):
             placed_at, paused_until = parse_utc(r["placed_at"]), parse_utc(r.get("paused_until"))
-            store.put(Hold(r["id"], r["title_id"], r["patron_id"], placed_at, int(r["seq"]), r.get("status", "waiting"), paused_until))
+            status = r.get("status", "waiting")
+            store.put(Hold(r["id"], r["title_id"], r["patron_id"], placed_at, int(r["seq"]), status, paused_until))
         store._check()
         return store
 

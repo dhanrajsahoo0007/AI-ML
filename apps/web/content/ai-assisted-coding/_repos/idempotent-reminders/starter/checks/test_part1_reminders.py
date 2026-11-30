@@ -42,7 +42,8 @@ class TestTiming(unittest.TestCase):
             w.at(due - H24 - MINUTE)
             self.assertEqual(w.emails("due_soon", loan.id), [], f"{patron_id}: the reminder went out early")
             w.at(due - H24)
-            self.assertEqual(len(w.emails("due_soon", loan.id)), 1, f"{patron_id}: no reminder 24 hours before 20:00 on their clock")
+            missing = f"{patron_id}: no reminder 24 hours before 20:00 on their clock"
+            self.assertEqual(len(w.emails("due_soon", loan.id)), 1, missing)
 
 
 class TestDueDatesMove(unittest.TestCase):
