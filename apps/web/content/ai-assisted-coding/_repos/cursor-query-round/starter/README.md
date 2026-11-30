@@ -112,7 +112,7 @@ From this folder, with Python 3.10 or newer and the standard library only:
 ```
 python3 -m unittest discover -s tests -t .
 python3 -m rowkit data/transfers.json acct-fernhill --page-size 5
-python3 -m rowkit data/transfers.json acct-fernhill --totals
+python3 -m rowkit data/transfers.json acct-brindle --totals
 ```
 
 The first command is the team's suite. On the code as given, the RK-41 repro and the Part 2 tests fail; the rest
