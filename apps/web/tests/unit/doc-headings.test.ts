@@ -530,6 +530,7 @@ describe("AI-Assisted Coding scenarios: scenario format", () => {
     "peer-payments-app",
     "llm-categoriser-service",
     "cursor-query-round",
+    "watchlist-api-bug-hunt",
   ];
   const pages = DONE.map((slug) => ({
     slug,
