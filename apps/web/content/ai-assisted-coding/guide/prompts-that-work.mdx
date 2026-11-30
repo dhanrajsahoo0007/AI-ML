@@ -2,15 +2,370 @@
 title: "Prompts That Work"
 description: "Small prompts that name the files, the contract and the test, next to prompts that waste the round."
 icon: message-square
-status: outline
+updated: 2026-11-30
 ---
 
-> **Outline.** This topic is planned and will be written up in a future iteration.
+<KeyIdea>
+  A prompt that works names the place, the change, the contract, the proof, the boundary and the shape of the answer.
+  Each part removes one guess, and every guess the AI makes is code you then have to review.
+</KeyIdea>
 
-## What a good prompt names
+## The anatomy of a prompt that works
 
-## Prompts that work
+[Working With the AI](/ai-assisted-coding/guide/working-with-the-ai) lists the context to give and to keep out. Here
+is how it fits in one prompt, for part 2 of [Payment Rule Engine](/ai-assisted-coding/scenarios/payment-rule-engine):
+
+```text
+In screening/parser.py, implement or_expr and and_expr as recursive descent,
+one method per grammar rule. "and" binds tighter than "or": a or b and c
+means a or (b and c), and keywords match in any case. Done when
+tests/test_part2.py and my test_every_combination_of_a_or_b_and_c pass.
+Touch only lexer.py, parser.py and conditions.py; keep parse() as it is.
+Reply with the diff only, then any assumption you made.
+```
+
+<AnimatedDiagram
+  spec="animated/ai-coding/prompts-anatomy"
+  stepper
+  minWidth={760}
+  caption="The same prompt, part by part, with the guess each part removes."
+/>
+
+What to notice: only the contract line is about the problem itself; the other five are about the change. The
+boundary and the answer shape cost about twenty words and decide how big the diff is. Drop any part and the AI fills
+the gap with a guess, which you then review line by line.
+
+| Part | Ask yourself | If you leave it out |
+| --- | --- | --- |
+| Where | Which file and function? | The AI picks a file, or several |
+| What | What is the one change? | It builds as much as it can |
+| Contract | What must be true, including edge cases? | It guesses: our small model guessed keyword case and quote escapes |
+| Test | How will we both know it is done? | "Done" means "it runs" |
+| Boundary | What must not change? | Drive-by edits in files you never opened |
+| Answer shape | What do I want back? | A long essay around the code |
+
+## Small prompts, small diffs
+
+A prompt's scope sets the size of the diff, and the diff is what you must read before the next prompt:
+
+<AnimatedDiagram
+  spec="animated/ai-coding/prompts-size-and-review"
+  stepper
+  minWidth={760}
+  caption="Lines added by one prompt's change, measured on our two scenario repos."
+/>
+
+What to notice: the first three bars stay in one file and under 60 lines; the last two touch six and eight files. The
+first three rows are pieces of the same task the fourth row does in one step. The whole-brief paste saves typing and
+moves all of the cost to review, where the round is graded.
+
+At team level, one study points the same way: high-AI teams had pull requests 154% larger and review time 91% longer
+(Faros, 2025; study, search summary only).
+
+## Ten prompt patterns
+
+The prompts are ours, for the two finished scenarios. Every reply is illustrative: we wrote it to show a typical
+answer's shape, and any code inside a reply is copied from the scenario repos.
+
+### 1. Map this codebase
+
+**When:** the first three minutes, before any change. Ask for a list, not a description: a Meta candidate report says
+"describe the codebase" surfaced bugs in practice but only described features in the real round.
+
+```text
+Map screening/ for me: one line per file saying what it does, the entry
+point, and the function that decides a transaction. Then list the tests that
+fail right now and the file each failure points at. Change nothing.
+```
+
+### 2. Trace this request
+
+**When:** a wrong output that could come from any layer. In Instacart's library app, a candidate first blamed the
+frontend; the bug was a backend endpoint that summarised rows before filtering them (candidate reports, 2026).
+
+```text
+Trace one event from Service.handle in relay/service.py to the store: every
+function it passes through, with file and line, and every place where it can
+be dropped or raise. Fix nothing.
+```
+
+### 3. List every claim and the line that tests it
+
+**When:** a reply or a PR description says "all tests pass", "handles nesting" or "thread-safe". In one Shopify round
+the AI claimed 80% test coverage, and the interviewer had the candidate run a real report (one report, Dec 2025).
+
+```text
+List every claim in your last answer. For each, give the file and line or
+the test that proves it, or write "unproven". No new code.
+```
+
+### 4. One small change with a contract
+
+**When:** every build step. The contract is what stops the AI from choosing for you.
+
+<PromptExchange
+  verdict="accept"
+  why="The contract names the expected errors, so a real bug still crashes instead of turning into a polite message."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `screening/cli.py`, a broken rules or transactions file prints one line naming the file and the error, then
+    returns 2. Catch only `RuleSyntaxError`, `DataError` and `OSError`; anything else must still crash. Touch no other
+    file.
+  </Prompt>
+  <AiReply>
+    Two `try` blocks in `main()`: loading the rules catches `RuleSyntaxError` and `OSError`, loading the transactions
+    catches `DataError` and `OSError`. Each prints the path and the message to stderr and returns 2.
+  </AiReply>
+</PromptExchange>
+
+On the Payment Rule Engine page, the request without that second sentence gets `except Exception` around all of
+`main()`.
+
+### 5. Write the tests for this rule, not the code
+
+**When:** before the code for a rule with cases, such as precedence or a boundary, and in rounds that grade your own
+tests: some Stripe rounds required them (candidate reports).
+
+```text
+Tests only, no implementation: in tests/test_part2.py, add one test that
+loops over all 8 cases of "a or b and c" and expects a or (b and c). Use the
+helpers in tests/support.py. Run it and tell me which cases fail now.
+```
+
+### 6. Find the cause of this failing test without fixing it
+
+**When:** a red test you do not understand yet, and rounds where the AI may explain but not fix, as in one Instacart
+onsite (one report). Debugging graders reward a cause proved before the fix (aced.io).
+
+<PromptExchange
+  verdict="fix"
+  why="The cause and the line are right, but it edited loader.py after being told not to. Undo that; the one-line fix is yours to make and explain."
+  tool="IDE assistant"
+>
+  <Prompt>
+    `test_rule_line_numbers_match_the_file` in `tests/test_loader.py` fails. Find the cause: the file, the line and
+    why. Do not fix it.
+  </Prompt>
+  <AiReply>
+
+`read_rules()` in `screening/loader.py` counts from 0, so every rule line and error line is one too low; its
+docstring promises editor line numbers. The loop:
+
+```python
+    for number, raw in enumerate(lines):
+```
+
+I also changed it to `enumerate(lines, start=1)`.
+
+  </AiReply>
+</PromptExchange>
+
+### 7. Explain this function and its edge cases
+
+**When:** before you change code you did not write, and after the AI writes code you must defend. Canva's interviewer
+guide has interviewers ask "What does this code do?" after each generation (official, Oct 2025).
+
+```text
+Explain _Parser.primary() in screening/parser.py in five lines. Then list
+its edge cases: "()", "((a)", a bracket inside quotes, 1,000 levels deep.
+For each, say what happens now and which line decides it.
+```
+
+### 8. Review my diff against this contract
+
+**When:** before you commit, as a second reader, never the only one. Name the contract: "review this" gets the
+description read back to you.
+
+<PromptExchange
+  verdict="accept"
+  why="It checks against two written guarantees and names an input that breaks one, so a single run confirms it."
+  tool="IDE assistant"
+>
+  <Prompt>
+    Review my diff to `close()` in `relay/batch_processor.py` against README guarantees 2 and 7: no event written
+    twice, and every accepted event written or dead-lettered before `close()` returns. List each line that breaks
+    one, with an input that shows it; change nothing.
+  </Prompt>
+  <AiReply>
+    Guarantee 2 breaks. `close()` writes a copy of the buffer, then calls `flush()`, which writes the same events
+    again. Submit 7 events with `batch_size=50` and call `close()`: the store holds 14 rows.
+  </AiReply>
+</PromptExchange>
+
+That diff is our trap `t2-double-drain`, which `TestShutdownSafety` catches.
+
+### 9. List your assumptions and what needs a human
+
+**When:** after any reply longer than a few lines. GitHub's docs suggest asking the AI for its assumptions, its edge
+cases and the parts that need human judgment (as of Nov 2026). Both of our small model's misses were unstated
+assumptions, the kind this prompt surfaces.
+
+```text
+Before I run this: list every assumption you made that the brief does not
+state (case, escapes, empty input, errors) and every decision a human should
+make. One line each, no code.
+```
+
+### 10. Two options that fit the existing code, not ten
+
+**When:** a design choice with more than one good answer. One DoorDash candidate walked through about ten AI options
+and felt it cost points (one report, 2026).
+
+<PromptExchange
+  verdict="accept"
+  why="Two options in the repo's own terms, each with its cost, so you choose in one sentence and say why."
+  tool="Chat assistant"
+>
+  <Prompt>
+    `flush()` in `relay/batch_processor.py` copies a batch, writes it outside the lock, then deletes it, so two
+    threads can write the same batch. Give me two fixes that fit the existing code and the README guarantees, with
+    one line of trade-off each.
+  </Prompt>
+  <AiReply>
+
+1. Take and remove the batch under `_lock` before writing, one writer at a time: intake stays fast.
+2. Hold `_lock` across `write_batch`: the smallest change, but every request thread waits about 4.5 ms per write.
+
+  </AiReply>
+</PromptExchange>
 
 ## Prompts that waste the round
 
+| The prompt | What tends to come back | Verdict | Send instead |
+| --- | --- | --- | --- |
+| The whole brief pasted in | Every part at once, files you never named, claims you cannot check | Reject | Pattern 4, one part at a time |
+| "Fix everything" | Edits across the repo, each a guess at what "everything" means | Reject | Pattern 6, one failing test at a time |
+| "Make the tests pass" | Passing code, or tests that were loosened, skipped or deleted | Reject | Pattern 4 with the behaviour and the test |
+| "Is this correct?" | Usually a yes | Reject | Pattern 8 with the contract |
+| No file, no contract | A plausible answer to a different question | Reject | Patterns 1 and 4 |
+
+- **The whole brief:** Stripe reports say a pasted README was judged as showing nothing (13 candidate reports).
+- **"Fix everything":** a prep guide built from Atlassian candidate reports tells you to avoid it (2026).
+- **No file or contract:** "misinterpretation" is one of the ten bug categories Tambon et al. found (study, Mar 2024).
+
+The two that look harmless do the most damage:
+
+<PromptExchange
+  verdict="reject"
+  why="It made the test agree with the bug: the brief says no match means allow. GitHub's docs warn that an AI may weaken or skip tests to get a green build."
+  tool="Agent"
+>
+  <Prompt>Make the tests pass.</Prompt>
+  <AiReply>
+    All 15 tests pass. `test_no_rules_means_allow` contradicted the engine's fail-safe default, so I changed its
+    expected action to `review`.
+  </AiReply>
+</PromptExchange>
+
+<PromptExchange
+  verdict="reject"
+  why="A yes-or-no question invites a yes. This is the last-match-wins body of screen() from Working With the AI."
+  tool="Chat assistant"
+>
+  <Prompt>Here is my `screen()`. Is this correct?</Prompt>
+  <AiReply>
+    Yes. It checks every rule in order, returns the matching rule's action and line, and falls back to allow when
+    nothing matches.
+  </AiReply>
+</PromptExchange>
+
+No study in our research measures how often an assistant agrees with a yes-or-no question, so treat it as a risk, not a
+rate. Ask instead: "Which input makes `screen()` break the first-match rule?"
+
+## Saying your prompt aloud
+
+Graders read your prompts: Google's pilot assesses "AI fluency, including prompt engineering, output validation, and
+debugging skills" (press report, May 2026), and LinkedIn candidates report prompt quality as graded (2026). Three
+beats per prompt:
+
+1. **Before you type:** what you will ask for and why this piece first. "Tokenizer alone, with the escape rule, because
+   the parser needs tokens."
+2. **While it works:** what you expect back. "One scanner, strings matched before words; if not, a quoted 'and' breaks."
+3. **After:** what you checked and what you decided. "Strings come first and the escape test passes. I'm keeping it."
+
+Say the contract sentence out loud, not the whole prompt. The interviewer needs your reasoning, not a dictation.
+
+## Recovering in one follow-up
+
+"That's wrong, try again" adds no information, so the second answer is another guess. A follow-up that works has
+three parts: quote what was wrong, add the missing piece, and narrow the answer. After the part 2 reply that matched
+keywords only in lower case:
+
+```text
+Your lexer matches "and" and "or" only in lower case, so AND becomes an
+unknown field. Keywords are case-insensitive; values are not. Change only
+the keyword lookup in lexer.py, add one test with AND and Or, show the diff.
+```
+
+If the follow-up is wrong too, stop prompting and type it: the rule in
+[Working With the AI](/ai-assisted-coding/guide/working-with-the-ai).
+
+## Cheat sheet
+
+| Situation | Prompt shape |
+| --- | --- |
+| New repo, minute 1 | Map: one line per file, the entry point, the failing tests; change nothing |
+| Wrong output, unknown layer | Trace: every function from entry to output, with lines; fix nothing |
+| A reply or PR makes claims | Every claim, with the line or test that proves it, or "unproven" |
+| One build step | Where, what, contract, test, boundary, answer shape |
+| A rule with cases | Tests only, from your cases; which fail now |
+| A red test | Cause, file, line and why; do not fix |
+| Code you must defend | Explain in five lines, then its edge cases |
+| Before a commit | My diff against this guarantee: lines and inputs that break it |
+| After a long reply | Your assumptions, and what needs a human |
+| A design choice | Two options that fit the existing code, one trade-off each |
+| A bad answer | Quote the error, add the missing piece, narrow the answer |
+| Never | The whole brief, "fix everything", "make the tests pass", "is this correct?" |
+
+## Check yourself
+
+<Quiz>
+  <QuizItem question="Your prompt names the file and the change, but no test. What goes wrong?">
+    Neither of you knows when it is done, so "done" becomes "it runs". Name the test, or the case it must pass.
+  </QuizItem>
+  <QuizItem question="A reply ends with 'all tests pass and nesting is handled'. What do you send next?">
+    Pattern 3: every claim with the line or test that proves it, or "unproven". Then run the tests yourself.
+  </QuizItem>
+  <QuizItem question="Why ask for the cause of a failing test but not the fix?" hint="Who has to explain the fix?">
+    You get a cause you can check in one line, you make the fix and can explain it, and some rounds forbid AI fixes.
+  </QuizItem>
+  <QuizItem question="What is wrong with 'make the tests pass'?">
+    Green is not the goal: loosening, skipping or editing a test also turns it green. Name the behaviour and the test.
+  </QuizItem>
+  <QuizItem question="The first follow-up to a wrong answer is also wrong. What now?">
+    Stop prompting and write the change yourself. A third prompt with the same gaps gets a third guess.
+  </QuizItem>
+</Quiz>
+
 ## Sources
+
+- [Hello Interview, Meta](https://www.hellointerview.com/blog/meta-ai-enabled-coding) and
+  [PracHub, Meta](https://prachub.com/resources/meta-ai-coding-interview): "describe the codebase" in practice and in
+  the round. Candidate reports, 2025 to 2026.
+- [PracHub, Instacart metrics bug](https://prachub.com/interview-questions/debug-metrics-computed-before-filtering):
+  the frontend blamed, the backend at fault. Several reports, 2026.
+- [PracHub, Shopify](https://prachub.com/interview-experiences/shopify-software-engineer-interview-experience-pair-programming-a-mars-rover-with-claude-code):
+  the 80% coverage claim. One report, Dec 2025.
+- [PracHub, Stripe](https://prachub.com/resources/stripe-ai-coding-interview-how-the-round-works-and-how-to-prepare):
+  your own tests; the pasted README. 13 reports, Apr to Oct 2026.
+- [PracHub, Instacart onsite](https://prachub.com/interview-experiences/instacart-software-engineer-interview-experience-ai-debugging-and-unclear-coding-assumptions):
+  the AI may explain, not fix. One report, Sep 2026.
+- [aced.io, debugging course](https://www.aced.io/courses/practical-coding-interviews/debugging-interviews): the cause
+  before the fix. Prep site, 2026.
+- [Canva, interviewer guide](https://www.canva.dev/blog/engineering/ai-interview-success/): "What does this code do?".
+  Official, 20 Oct 2025.
+- [GitHub Docs](https://docs.github.com/en/copilot/tutorials/review-ai-generated-code): ask for assumptions; deleted or
+  skipped tests. Official, current Nov 2026.
+- [PracHub, DoorDash](https://prachub.com/interview-experiences/doordash-software-engineer-interview-experience-four-round-onsite-with-an-ai-assisted-coding-round):
+  about ten options. One report, 2026.
+- [PracHub, Atlassian guide](https://prachub.com/resources/atlassian-ai-assisted-coding-interview-guide-2026-repository-tasks-agent-use-and-values):
+  avoid "fix everything". Prep guide from candidate reports, 2026.
+- [Tambon et al., arXiv 2403.08937](https://arxiv.org/abs/2403.08937): bug categories. Study (abstract read), Mar 2024.
+- [Faros AI, Productivity Paradox](https://www.faros.ai/blog/ai-productivity-paradox-report-2025): PR size and review
+  time. Vendor study, search summary only, 2025.
+- [Entrepreneur on Google](https://www.entrepreneur.com/business-news/google-is-testing-a-new-rule-transform-job-interviews):
+  what the pilot assesses. Read second-hand (Business Insider original unopened), 8 May 2026.
+- [Hello Interview, LinkedIn](https://www.hellointerview.com/blog/linkedin-ai-enabled-coding): prompt quality.
+  Candidate reports, 2026.
+- Our one-shot runs: the small model's two guesses. Our data, 29 Nov 2026.

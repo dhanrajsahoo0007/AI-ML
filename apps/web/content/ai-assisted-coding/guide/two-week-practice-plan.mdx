@@ -2,15 +2,258 @@
 title: "Two-Week Practice Plan"
 description: "Fourteen days of practice with the scenarios on this site, from a first timed run to full mock rounds."
 icon: target
-status: outline
+updated: 2026-11-30
 ---
 
-> **Outline.** This topic is planned and will be written up in a future iteration.
+<KeyIdea>
+  Practise the way you are graded: one scenario per session, 60 minutes on a timer, the grader suite only at the end,
+  then score yourself and read the page. Fourteen days cover all 12 scenarios, one day without AI and one repeat of
+  your weakest area.
+</KeyIdea>
 
-## How to use the plan
+<Callout title="This plan is our recommendation" tone="blue" icon="lightbulb">
+  No company publishes a practice plan. The schedule, timings and methods on this page are ours, built from what
+  candidates report going wrong. Facts we cite along the way carry their source.
+</Callout>
 
-## Week 1
+## Set up before day 1
 
-## Week 2
+1. **Your editor and assistant:** the tools you would bring to an own-IDE round. DoorDash names Cursor, Claude Code
+   and Codex and says free tiers are enough (official post, read second-hand, March 2026).
+2. **A chat that cannot edit files.** Meta's and LinkedIn's pads reportedly have one, so you paste every change in
+   yourself (candidate reports). Do at least two sessions this way: a browser chat beside your editor, agent and edit
+   modes off.
+3. **A timer** for 60 minutes, with an alarm at the end of each part's time box. Set the boxes yourself, from the
+   README's parts, before you start.
+4. **A recording** of your screen and voice. CoderPad saves every prompt for playback, and HackerRank and CodeSignal
+   keep a transcript and a replay (official docs), so the recording shows you what an interviewer sees.
+5. **Python 3.10 or newer** and a fresh folder for each starter; the repos need no installs.
+6. **Your company's format** from [Company Formats](/ai-assisted-coding/guide/company-formats). Candidates report
+   that Meta recruiters can give you a practice pad; if your round runs on a platform, ask for one.
 
-## The day before
+## The rule of the plan
+
+- **One scenario per session**, with 60 minutes on the timer.
+- **Run the given tests first**, and `checks/`, the grader suite, only at the end. Run it earlier and you practise
+  fitting the grader, not doing the round.
+- **Score yourself** from the recording with the sheet on
+  [How You Are Graded](/ai-assisted-coding/guide/how-you-are-graded).
+- **Then read the scenario page:** its questions to ask, its traps and its rubric. Read it after the run, never
+  before.
+
+Every scenario uses the same two commands, run from the starter folder (copied from
+`review-the-ai-pull-request/starter/README.md`):
+
+```bash
+python3 -m unittest discover -s tests -t .
+python3 -m unittest discover -s checks -t .
+```
+
+<AnimatedDiagram
+  spec="animated/ai-coding/practice-session-loop"
+  stepper
+  minWidth={720}
+  caption="One practice session, our recommended loop: 60 minutes on the timer, then score, read and log. Step through each block."
+/>
+
+What to notice: the timer covers 60 of the session's 95 minutes, and the highlighted block, the one `checks/` run,
+sits at the very end of it. The 35 minutes after the timer are where the learning happens: scoring from the
+recording, comparing with the page, and logging one area. The dashed arrow carries that area into the next session.
+
+Log one line per session. The columns are ours; the row is an example:
+
+| Day | Scenario | Scoping | Owning | Verifying | Communication | `checks/` | One mistake | Next focus |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2 | Payment Rule Engine | 3 | 4 | 2 | 4 | 46 of 48 | No test mixed and with or | Verifying |
+
+## The 14 days
+
+<AnimatedDiagram
+  spec="animated/ai-coding/practice-fourteen-days"
+  stepper
+  minWidth={720}
+  caption="Our 14-day plan as a calendar. Step through the blocks: guide, build, debug and extend, review, data and LLM, repeat."
+/>
+
+What to notice: every day after the first is one scenario, in four blocks that move from code you write to code
+you did not write. The two highlighted days break the pattern on purpose: day 5 takes the AI away, and day 14 has no
+scenario of its own, because your score sheets pick it.
+
+| Day | Session | Focus | Also read |
+| --- | --- | --- | --- |
+| 1 | Three guide pages and your set-up | The round, the rubric and the loop, before any practice | [How the Round Works](/ai-assisted-coding/guide/how-the-round-works), [How You Are Graded](/ai-assisted-coding/guide/how-you-are-graded), [Working With the AI](/ai-assisted-coding/guide/working-with-the-ai) |
+| 2 | [Payment Rule Engine](/ai-assisted-coding/scenarios/payment-rule-engine) | Questions before the first prompt; a test that proves precedence | [Prompts That Work](/ai-assisted-coding/guide/prompts-that-work), after the session |
+| 3 | [Courier Pay Tracker](/ai-assisted-coding/scenarios/courier-pay-tracker) | Pay up to a time; rate changes that keep their history | |
+| 4 | [Peer Payments App](/ai-assisted-coding/scenarios/peer-payments-app) | Scope agreed from a blank repo before any code | |
+| 5 | [Invoice Payment Matching](/ai-assisted-coding/scenarios/invoice-payment-matching), without AI | Every matching rule by hand; earlier tests stay green | The page's no-AI variation |
+| 6 | [Order Refund Service](/ai-assisted-coding/scenarios/order-refund-service) | Trace a refund through both services before changing either | |
+| 7 | [Library App: Debug and Extend](/ai-assisted-coding/scenarios/library-app-debug-and-extend) | Clarify vague requirements fast; prove the metric fix with a test | |
+| 8 | [Watchlist API Bug Hunt](/ai-assisted-coding/scenarios/watchlist-api-bug-hunt) | Six failing tests, one at a time | |
+| 9 | [Idempotent Reminders](/ai-assisted-coding/scenarios/idempotent-reminders) | Retries and crashes without double sends | |
+| 10 | [Review the AI Pull Request](/ai-assisted-coding/scenarios/review-the-ai-pull-request) | Rank the blockers; a failing test for each | [Reviewing AI-Written Code](/ai-assisted-coding/guide/reviewing-ai-written-code), before |
+| 11 | [Cursor Query Round](/ai-assisted-coding/scenarios/cursor-query-round) | Trace the skipped rows; review the AI's pull request | |
+| 12 | [LLM Categoriser Service](/ai-assisted-coding/scenarios/llm-categoriser-service) | Validate the model's output; time out and retry | |
+| 13 | [Record Reconciliation](/ai-assisted-coding/scenarios/record-reconciliation) | A wrong merge costs more than a missed one | |
+| 14 | Repeat your weakest area | A fresh starter of your lowest-scoring scenario, with a friend as the interviewer | Your score sheets |
+
+Why this order (ours):
+
+- **Build rounds first.** The parts and tests are given, so you practise the loop before the code gets harder.
+- **Debug and extend next.** Reading code you did not write is slow: DoorDash's pilot candidates spent 15 to 20
+  minutes only exploring (official post, read second-hand).
+- **Review third.** The AI wrote the code; you rank, prove and decide.
+- **Data and LLM last.** They combine the earlier skills with model calls you must not trust.
+- **Day 5 without AI.** If you cannot write the core by hand, you cannot defend the AI's version. Some rounds also
+  restrict AI: Meta's first phase, reportedly, and one Instacart onsite where the AI could explain but not write the
+  fix.
+
+## Running the special days
+
+**Day 5, without AI.**
+
+- The same brief and 60 minutes, with no assistant and no autocomplete.
+- Expect fewer parts. The [Payment Rule Engine](/ai-assisted-coding/scenarios/payment-rule-engine) page, for one,
+  expects parts 1 to 3 by hand in its no-AI variation.
+- Score it with the same sheet; verifying now means checking your own code.
+- Afterwards, note the part you could not have defended if an AI had written it. That is a part to drill.
+
+**Day 14, a repeat with a friend as the interviewer.**
+
+1. Pick the scenario where your lowest area scored lowest, and unzip a fresh starter.
+2. Give your friend the clarifying questions and answers from the brief at the top of the scenario page, and its
+   "Follow-ups interviewers ask".
+3. They answer only what you ask, hold the clock, and ask "what does this code do?" after each generation.
+4. In the last 10 minutes they ask two of the page's follow-ups. Score the recording as usual.
+
+## Practising with a no-edit chat
+
+- **Ask for one function at a time,** with the file and the contract named, and read the reply before you paste it.
+- **Make the paste your review step.** Paste it yourself, then run that part's tests.
+- **Learn the pad before the round.** Candidates report that the output panel on Meta's practice pad does not clear
+  between runs, so read the newest output only.
+- **Match the mode.** CoderPad has a read-only Ask mode and an Edit mode that writes code (official docs); practise
+  in the one your round uses.
+
+## If you fall behind
+
+- **Keep, in this order:** Payment Rule Engine, the scenario modelled on your company, Review the AI Pull Request,
+  and the day 14 repeat.
+- **Drop** a second scenario of a kind you already score well on.
+- **Never skip the scoring and the page read.** They are where a session teaches you something.
+
+## Interview next week: five days
+
+| Day | Session |
+| --- | --- |
+| 1 | [How the Round Works](/ai-assisted-coding/guide/how-the-round-works) and [How You Are Graded](/ai-assisted-coding/guide/how-you-are-graded); set-up; your company's row in [Company Formats](/ai-assisted-coding/guide/company-formats); questions to your recruiter |
+| 2 | [Payment Rule Engine](/ai-assisted-coding/scenarios/payment-rule-engine), the full loop |
+| 3 | The scenario modelled on your company (Company Formats names it), or [Library App: Debug and Extend](/ai-assisted-coding/scenarios/library-app-debug-and-extend) if none is |
+| 4 | [Review the AI Pull Request](/ai-assisted-coding/scenarios/review-the-ai-pull-request), after [Reviewing AI-Written Code](/ai-assisted-coding/guide/reviewing-ai-written-code) |
+| 5 | Your weakest area again, on a fresh starter, narrating throughout |
+
+Then, on the day before the interview, the last-24-hours list below instead of a new scenario.
+
+## The last 24 hours
+
+1. **No new scenario.** Re-read your two lowest score sheets and one scenario's "How you are graded" table.
+2. **Check the set-up:** Python, editor, assistant signed in, screen share, microphone. On a platform, open the
+   practice pad if you have one and find the chat, the model switch and the test runner.
+3. **Turn off what the round bans.** A Stripe candidate was told off for leaving autocomplete on in a non-AI round
+   (one report).
+4. **Write your opening on one card:** the three questions you always ask, one sentence of plan, and "I will run the
+   tests after every change".
+5. **Warm up for 20 minutes** on part 1 of a scenario you scored well on.
+
+## How to practise narration
+
+Datadog says you must explain how and why you used AI (official, May 2026). The method below is ours.
+
+1. **Three sentences per prompt.** Before it: what you will ask, and why. After it: what came back, and your
+   verdict. After the run: what the tests showed.
+2. **Talk through the wait.** Replies can be slow; an Instacart candidate found Claude Code slow (one report). Say
+   what you will check in the reply while it comes.
+3. **Answer the ownership questions out loud after each part:** "what does this code do?" and "what remains before
+   production?", both from Canva's interviewer guide (official). At the end, add what you would watch in production,
+   a follow-up in a DoorDash report.
+4. **Play back 10 minutes of every recording.** Mark each silence over 30 seconds and each "the AI did it".
+5. **Talk to the interviewer, not the chat.** Summarise the AI's reply in your own words; never read it aloud.
+
+## Mistakes candidates report
+
+| Mistake | Where it was reported | Practise this instead (ours) |
+| --- | --- | --- |
+| Too long on requirements | Instacart assessment (one report, 2026) | Five minutes for questions, written before you read any answers |
+| Running every test froze the page | Instacart assessment (one report); large suites can stall Meta's pad (candidate reports) | The current part's tests while you work; the full suite at the end |
+| Two agents edited the same files and broke the project | Instacart assessment (one report) | One agent, one task at a time; commit after each part |
+| Never reaching the last part | Instacart: one candidate stopped at question 4, and most ran out of time on the reminders part; Meta: part 3 of 4, still an offer (candidate reports) | A time box for every part; cut polish, never a part |
+| Not running the tests | Amazon assessment (one report) | A test run after every change |
+| A prompt that found bugs in practice only described the code in the round | Meta, "describe the codebase" (candidate reports) | Read the code yourself; no prompt replaces the read |
+
+## What to ask your recruiter
+
+Ask before day 1, so the plan matches your round. The full list is in
+[Company Formats](/ai-assisted-coding/guide/company-formats).
+
+- **Platform assistant or your own IDE, and can the assistant edit files?** The answer sets how many sessions you do
+  with a no-edit chat.
+- **Is AI allowed in every part?** If not, do the day 5 session twice.
+- **Which language and stack?** The scenarios here are Python.
+- **Is there a practice pad?** Use it on day 1 and again in the last 24 hours.
+
+## Check yourself
+
+<Quiz>
+  <QuizItem question="When do you run the grader suite in a practice session?">
+    Once, near the end of the 60 minutes. Run it earlier and you practise fitting the grader instead of doing the
+    round.
+  </QuizItem>
+  <QuizItem question="Your round uses a platform chat that cannot edit files. How do you practise?">
+    At least two sessions with a browser chat and the edit modes off. Ask for one function at a time, read it, paste
+    it yourself, then run that part's tests.
+  </QuizItem>
+  <QuizItem question="Why does the plan have a day without AI?">
+    If you cannot write the core by hand, you cannot defend the AI's version. Some rounds also restrict AI, such as
+    Meta's first phase, reportedly.
+  </QuizItem>
+  <QuizItem question="Your interview is tomorrow. Do you start a new scenario?">
+    No. Check the set-up, re-read your two lowest score sheets, write your opening card and warm up on a part you
+    know.
+  </QuizItem>
+  <QuizItem question="Your score sheets show Communication lowest. What does day 14 look like?" hint="Who asks the questions?">
+    Repeat the scenario where Communication scored lowest, with a friend asking "what does this code do?" after each
+    generation. Then play the recording back and mark the silences.
+  </QuizItem>
+</Quiz>
+
+## Sources
+
+- [daily.dev](https://daily.dev/posts/why-doordash-is-rebuilding-its-engineering-interviews-around-ai-7molfavfy) and
+  [Aceround](https://www.aceround.app/blog/doordash-ai-assisted-engineering-interview/) on DoorDash: the tools, free
+  tiers, 15 to 20 minutes exploring. Official post read second-hand, about 19 March 2026.
+- [Hello Interview on Meta](https://www.hellointerview.com/blog/meta-ai-enabled-coding) and
+  [on LinkedIn](https://www.hellointerview.com/blog/linkedin-ai-enabled-coding): the no-edit chat, the practice pad
+  and its output panel, the restricted first phase. Candidate reports, 2025 to 2026.
+- [CoderPad AI Assist](https://coderpad.io/resources/docs/interview/pads/interview-ai-assist/),
+  [HackerRank](https://hackerrank-knowledge-base.help.usepylon.com/articles/5821380141) and
+  [CodeSignal](https://codesignal.com/blog/introducing-ai-assisted-coding-assessments-interviews/): playback,
+  transcripts, replay and CoderPad's modes. Official, current November 2026 (CodeSignal about May 2025).
+- [Datadog AI guidelines](https://careers.datadoghq.com/candidate-experience/interviewing-at-datadog-ai-guidelines/):
+  explain how and why you used AI. Official, 13 May 2026.
+- [Canva, interviewer guide](https://www.canva.dev/blog/engineering/ai-interview-success/): the two ownership
+  questions. Official, 20 October 2025.
+- [PracHub, DoorDash with a DAG](https://prachub.com/interview-experiences/doordash-software-engineer-interview-experience-four-rounds-debugging-food-review-design-ai-coding-with-a-dag-bq):
+  what to watch in production. One report, November 2026.
+- [PracHub, Instacart assessment](https://prachub.com/interview-experiences/instacart-senior-backend-engineer-interview-experience-a-5-part-oa-that-was-basically-vibe-coding-with-claude):
+  too long on requirements, slow Claude Code, a frozen page, two agents, commit after every feature. One report,
+  2026.
+- [PracHub, Instacart onsite](https://prachub.com/interview-experiences/instacart-software-engineer-interview-experience-ai-debugging-and-unclear-coding-assumptions),
+  [the bus simulation](https://prachub.com/interview-questions/design-a-bus-simulation-metric) and
+  [the reminders part](https://prachub.com/interview-questions/design-idempotent-due-date-and-hold-notifications): AI
+  that may not write the fix, question 4, running out of time. Candidate reports, 2025 to 2026 (bus simulation from a
+  summary).
+- [PracHub, Meta](https://prachub.com/resources/meta-ai-coding-interview): part 3 of 4 and an offer, large suites
+  stalling the pad, "describe the codebase". Candidate reports, 2025 to 2026.
+- [PracHub, Amazon assessment](https://prachub.com/interview-experiences/amazon-software-engineer-interview-experience-online-assessment-with-a-bug-fixing-ai-coding-task):
+  no time to run the tests. One report.
+- [PracHub, Stripe guide](https://prachub.com/resources/stripe-ai-coding-interview-how-the-round-works-and-how-to-prepare):
+  autocomplete left on in a non-AI round. Candidate reports, 2026.

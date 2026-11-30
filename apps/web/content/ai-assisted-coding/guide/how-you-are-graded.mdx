@@ -2,15 +2,319 @@
 title: "How You Are Graded"
 description: "The four areas interviewers score: scoping and planning, owning the code, verifying the AI's output, and communication."
 icon: scale
-status: outline
+updated: 2026-11-30
 ---
 
-> **Outline.** This topic is planned and will be written up in a future iteration.
+<KeyIdea>
+  You are scored in four areas, from four kinds of evidence: your prompts, what you say, your tests and the final
+  code. In our runs a current model did the task from one prompt, so the score now sits in what it cannot do for you:
+  asking, ranking, proving and explaining.
+</KeyIdea>
 
-## The four areas
+## The four areas and their evidence
 
-## Weak, pass and strong
+The four areas are defined on [How the Round Works](/ai-assisted-coding/guide/how-the-round-works). This page covers
+the evidence behind each one, and how to score yourself.
 
-## Signals that cost you
+| Evidence | What it records | Where it comes from (as of Nov 2026) |
+| --- | --- | --- |
+| The prompt transcript | Every prompt and reply, and when you sent it | CoderPad saves every prompt for playback, with an interviewer-only mode. HackerRank shows the chat live, a diff and the transcript. CodeSignal keeps a transcript and a replay (official docs) |
+| What you say | Your questions, plan and answers | Live on the call; in your own IDE, a screen share (Shopify, candidate reports, 2026) |
+| Your tests | Each run, and each test you add | The pad's runner or your terminal; some Stripe rounds made candidates write their own tests (candidate reports, 2026) |
+| The final code | The diff at the end | The pad, or a branch that Shopify candidates push at the end (candidate reports, 2026) |
+
+HackerRank's April 2026 release adds copy-paste and tab-switch checks to project and repository questions and
+replays the full browser screen (official).
+
+<AnimatedDiagram
+  spec="animated/ai-coding/graded-evidence-map"
+  stepper
+  minWidth={720}
+  caption="The four graded areas and the evidence each one draws on. Step through one area at a time."
+/>
+
+What to notice: the transcript is the only column with a cell in every row. On a platform it is saved, so one prompt
+is evidence in all four areas: a brief pasted at minute 1 shows no plan, no owned code, no check and no reason.
+Passing tests, by contrast, speak to only two areas.
+
+## Weak, pass and strong in each area
+
+Built from the rubrics and reports on this page; the wording and cut lines are ours.
+
+| Area | Weak | Pass | Strong |
+| --- | --- | --- | --- |
+| Scoping and planning | Pastes the brief in minute 1; asks nothing | Reads the README, runs the tests, states the parts in order | Asks what the brief leaves open; says what the AI will and will not do |
+| Owning the code | Cannot walk through code that passes | Explains each change in one sentence | Defends the design against an alternative; adapts it live to a new rule |
+| Verifying the AI's output | Takes "all tests pass" from the AI; runs the tests late or never | Reads every diff; runs the tests after every change | Shows each new test failing before the fix; checks each AI claim with a run |
+| Communication | Silent while the AI works; "the AI did this" | Says what each prompt is for and what came back | Says why, names trade-offs, ends with what is left before production |
+
+Reports behind the weak column:
+
+- Feeding the README straight to the AI was judged as showing nothing (Stripe, candidate reports, 2026).
+- A candidate pasted about 150 lines of AI-written code that passed the tests, then stumbled when asked to walk
+  through it (Meta, one report).
+- The AI claimed 80 percent test coverage; the interviewer had the candidate run a real report (Shopify, one report,
+  December 2025).
+- A candidate had no time to run the automated tests (Amazon assessment, one report).
+
+<AnimatedDiagram
+  spec="animated/ai-coding/graded-weak-strong-timeline"
+  stepper
+  minWidth={720}
+  caption="The same 60 minutes, weak and strong. Step through what each round does and what evidence it leaves."
+/>
+
+What to notice: both bars can end with code that passes. The weak round's first test run is at minute 30, so step 2
+shows nothing for planning or checking. The strong round spends 12 minutes before its first prompt, on the
+highlighted block the weak round skips, and every later block leaves a test run behind.
+
+## The published rubrics, side by side
+
+| Who | Graded on, in their words | Scale | Reliability, as of |
+| --- | --- | --- | --- |
+| DoorDash | Five signals: orientation, AI use and verification, debugging, scope management, explaining tradeoffs. Finishing matters less than "a tight loop and good judgment" | Not published | Official post, read through two summaries (March 2026) |
+| Canva | Engineering problem-solving; technical depth and ownership; AI collaboration effectiveness | Not published | Official engineering blog (October 2025) |
+| HackerRank debugging playbook | Problem identification, debugging method, code quality, AI collaboration | 25 percent each, scored 1 to 8 | Vendor guide for building debugging tasks, undated (about 2026) |
+| LinkedIn | Prompt quality; no full list in our research | 4 points, 3 is a pass | Candidate reports via Hello Interview (2026) |
+| Google pilot | "AI fluency, including prompt engineering, output validation, and debugging skills" | Not published | Official via the press, read second-hand (May 2026) |
+| Datadog | "How effectively you leverage AI to solve problems, reason through solutions, and make engineering decisions"; you must explain how and why you used AI | Not published | Official guidelines (May 2026) |
+
+- **DoorDash, second summary:** navigating unfamiliar code, pragmatic tradeoffs, handling ambiguity, validating
+  output rigorously, communicating reasoning.
+- **The platforms publish no score** (as of November 2026): no scoring guidance at CoderPad, no number in
+  HackerRank's report. CodeSignal says reviewers look at reasoning, iteration and over-reliance.
+- **Byteboard** says candidates who leaned on AI without understanding the context got "unambiguous Poor ratings"
+  (official FAQ).
+
+## What is not confirmed
+
+- **Meta's rubric wording.** No Meta page states it (as of November 2026). Two versions circulate:
+  - dglearning (April 2026) calls this list official without citing a source: Problem Solving; Code Development and
+    Understanding; Verification and Debugging.
+  - Hello Interview reports Meta's four classic-round areas: Problem Solving, Code Quality, Verification,
+    Communication. Other guides add Technical Communication.
+- **Meta's "optional" AI.** Meta's prep material reportedly calls AI optional and outcome-neutral; interviewing.io
+  and dglearning call that misleading in practice.
+- **Pass marks.** LinkedIn's 3 of 4 comes from candidates. Instacart's CodeSignal assessment returned 844 and 650,
+  and a recruiter reportedly called the 600s fine (several candidate reports, 2026). No company publishes one.
+
+## How our four areas map onto each rubric
+
+Our reading. A published item that spans two of our areas appears in both.
+
+<Compare caption="Every published list fits the four areas, and so do both unconfirmed Meta lists.">
+
+| Our area | DoorDash | Canva | HackerRank playbook | Google pilot | Datadog | Meta (unconfirmed) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Scoping and planning | Orientation; scope management | Engineering problem-solving | Problem identification | Prompt engineering | Solve problems | Problem Solving |
+| Owning the code | Explaining tradeoffs | Technical depth and ownership | Code quality | One newsletter adds it | Make engineering decisions | Code Development and Understanding, or Code Quality |
+| Verifying the AI's output | AI use and verification; debugging | AI collaboration effectiveness | Debugging method; AI collaboration | Output validation; debugging skills | Leverage AI | Verification and Debugging, or Verification |
+| Communication | Explaining tradeoffs | Not named | Not named | Not named | Reason through solutions; explain your AI use | Communication (Hello Interview's list) |
+
+</Compare>
+
+- **Verifying has an entry in every column:** on our reading, every list scores it.
+- **Communication is named least** (DoorDash, Datadog, one Meta list), yet every ownership question below is
+  answered out loud.
+- **Prompt engineering and prompt quality sit in planning:** a good prompt is a plan for one change.
+
+## Where the score sits now
+
+On 29 November 2026 we gave Claude Haiku and Claude Opus our two finished scenarios and one instruction: do the
+task, ask nothing. Our runs: one run of two models, not a benchmark.
+
+| Scenario | What the AI did | What it did not do | Where that leaves the score |
+| --- | --- | --- | --- |
+| [Payment Rule Engine](/ai-assisted-coding/scenarios/payment-rule-engine) | Small model 61 of 63 tests, large model 63 of 63; both found both planted bugs and made none of the five trap mistakes | Could not ask, so the small model guessed two rules the brief left open, as our no-AI solve did | Scoping and planning: the cure was a question |
+| [Review the AI Pull Request](/ai-assisted-coding/scenarios/review-the-ai-pull-request) | Both found all 5 planted blockers and 6 should-fix items; 26 of 26 checks after their fixes | Called 9 findings blockers against our 5; rewrote the author's file; the small model never showed its tests failing on the PR | Ranking, proof and a verdict: owning, verifying, communication |
+
+What this means for you (our reading):
+
+- **The task itself earns little.** If one prompt can pass the tests, passing them says little about you.
+- **Explanation is the gap no run closes for you.** Nobody asked the models "what does this code do?" In the round,
+  someone asks you.
+- **Platform models may be older** than ours; candidates name late-2025 lists
+  ([Company Formats](/ai-assisted-coding/guide/company-formats)).
+
+Candidate reports agree. A Rippling candidate finished the whole task in Cursor and was still rejected. Shopify
+candidates who had the AI write everything reportedly passed when they directed it well and could explain it.
+
+## The questions that test ownership
+
+Ownership is tested by asking. Reported questions:
+
+| Question | Who reports it | A strong answer has (our view) |
+| --- | --- | --- |
+| "What does this code do?", after each generation | Canva's interviewer guide (official, October 2025) | Inputs, outputs and the one branch that matters, in under a minute |
+| "What remains before production?" | Canva's interviewer guide (official, October 2025) | Named gaps: missing tests, limits, monitoring, rollout |
+| What would you watch when pushing to production? | DoorDash, a debugging round in an AI loop (one report, November 2026) | Two or three numbers to watch, and when you would roll back |
+| Explain the generated code, after adding partial refunds | DoorDash (one report, 2026) | The change in your words, and why it fits the existing code |
+| "What does this return on empty input? Why did the original author make this choice?" | Google's pilot (secondary blogs, 2026) | A trace on that input, and the author's reason before your opinion |
+| Run a real coverage report, after the AI claimed 80 percent | Shopify (one report, December 2025) | The run first, then the number |
+
+A candidate answers the first two questions about the
+[Payment Rule Engine](/ai-assisted-coding/scenarios/payment-rule-engine). Pick the sentences that cost points.
+
+<SpotTheFlag
+  title="Spot the red flags in the ownership answer"
+  prompt="What does this code do, and what remains before production?"
+  sentences={[
+    {
+      text: "The AI wrote the parser and the given tests pass, so it does what the brief says.",
+      flag: "Passing tests is not an explanation, and the given tests never mix and with or.",
+    },
+    {
+      text: "Each rule is parsed once at load time into a small tree; screening walks the trees in file order and the first match decides.",
+      note: "Inputs, the key decision and the order, in two sentences.",
+    },
+    {
+      text: "I am not sure how the grammar works, but the AI explained it well.",
+      flag: "You are scored on your explanation, not the AI's.",
+    },
+    {
+      text: "Before production I would cap nesting depth, because 900 levels crash the loader, and add review and rollback for rule edits.",
+      note: "Specific gaps, one with a number.",
+    },
+    {
+      text: "It should be fine in production.",
+      flag: "No risk named and nothing to watch.",
+    },
+    {
+      text: "I would count hits per rule and alert when a rule change moves the block rate.",
+      note: "Something concrete to watch, tied to how the rules change.",
+    },
+  ]}
+/>
+
+## Expectations by level (our view)
+
+No company publishes level bars. Google's pilot targets junior and mid-level roles, Stripe's rule engine is reported
+from new grad to staff, and sources conflict on Meta at E7. The table is our view.
+
+| Level | Scoping and planning | Owning the code | Verifying the AI's output | Communication |
+| --- | --- | --- | --- | --- |
+| Junior and mid | Asks two questions; works the parts in order | Explains every line | Runs the tests after each change | Narrates each prompt |
+| Senior | Finds what the brief leaves open; cuts scope on time | Defends the design; adds a rule live | A failing test for each risky rule; checks every AI claim | Trade-offs said unprompted; a clear verdict |
+| Staff | Challenges the brief; plans for scale and rollout | Shapes the code for the next change | Decides what not to test, and says why | Rollout, monitoring and who else must know |
+
+## Score yourself after any scenario
+
+The questions and cut lines are ours.
+
+1. Record the session, screen and voice. After the timer and the `checks/` run, score each question 0, 1 or 2 from
+   the recording, not from memory.
+2. Add up each area out of 6: 0 to 2 is weak, 3 to 4 a pass, 5 to 6 strong.
+3. Note your lowest area and pick the next scenario for it
+   ([Two-Week Practice Plan](/ai-assisted-coding/guide/two-week-practice-plan)).
+
+**Scoping and planning** (out of 6)
+
+| Question | 0 | 1 | 2 |
+| --- | --- | --- | --- |
+| Did you run the given tests before your first prompt? | No | After it | Before it, and you read the failures |
+| Did you ask what the brief left open? | Nothing | One or two general questions | The questions the scenario page lists |
+| Did you say the plan before prompting? | No | Roughly | The parts in order, each with a time box |
+
+**Owning the code** (out of 6)
+
+| Question | 0 | 1 | 2 |
+| --- | --- | --- | --- |
+| Could you explain every changed line without rereading the AI's reply? | No | Most lines | Every line |
+| Was each paste or edit small enough to read? | One large paste | Mixed | One function or file each time |
+| Could you defend the design against one alternative? | No | Named one | Named one and said why not |
+
+**Verifying the AI's output** (out of 6)
+
+| Question | 0 | 1 | 2 |
+| --- | --- | --- | --- |
+| Did you run the tests after every change? | Once, or never | After some changes | After every change |
+| Did you see each new test fail before your fix? | No new tests | New tests, never seen failing | Seen failing, then passing |
+| Did you check the AI's claims? | Took them as given | Checked one | Checked each with a run or a read |
+
+**Communication** (out of 6)
+
+| Question | 0 | 1 | 2 |
+| --- | --- | --- | --- |
+| Did you say why before each prompt? | Silent | Sometimes | Every prompt |
+| Did you say what came back, and your verdict? | No | Sometimes | Accept, fix or reject, each time |
+| Did you end with what works, what is left and what you would watch? | No | One or two of these | All three |
+
+Then read the `checks/` result next to your score:
+
+- **High score, failing checks:** you checked too little, and the AI's mistakes got through.
+- **Every check passes, low score:** the AI did the work and you did not show yours, which a round scores low.
+
+## Check yourself
+
+<Quiz>
+  <QuizItem question="Which published rubric weights its parts equally, and on what scale?">
+    HackerRank's debugging playbook: four parts at 25 percent each, scored 1 to 8. It is a guide for companies
+    building tasks, not one company's rubric.
+  </QuizItem>
+  <QuizItem question="Your AI-written code passes every test. Where is the score still open?" hint="What did our one-shot runs miss?">
+    The questions you ask, how you rank findings, proof such as a test seen failing first, and your explanation. Our
+    runs passed the tests and missed those.
+  </QuizItem>
+  <QuizItem question="A guide calls a three-area Meta rubric official. How do you treat it?">
+    As a candidate report: no Meta page confirms it and the guide cites no source. Hello Interview reports a
+    different list, and both map onto the same four areas.
+  </QuizItem>
+  <QuizItem question="Your round is on CoderPad. What can the interviewer look at after the call?">
+    Every prompt: CoderPad saves them for playback. Write each prompt as if it will be read again.
+  </QuizItem>
+  <QuizItem question="You scored 2 of 6 in Verifying the AI's output. What changes next session?">
+    Run the tests after every change, watch each new test fail first, and check one AI claim with a run. Then pick a
+    scenario that stresses checking, such as
+    [Review the AI Pull Request](/ai-assisted-coding/scenarios/review-the-ai-pull-request).
+  </QuizItem>
+</Quiz>
 
 ## Sources
+
+- [CoderPad AI Assist](https://coderpad.io/resources/docs/interview/pads/interview-ai-assist/),
+  [HackerRank AI-assisted interviews](https://hackerrank-knowledge-base.help.usepylon.com/articles/5821380141),
+  [HackerRank's April 2026 release](https://www.hackerrank.com/release/apr-2026) and
+  [CodeSignal](https://codesignal.com/blog/introducing-ai-assisted-coding-assessments-interviews/): what each platform
+  records; no published score. Official, current November 2026 (CodeSignal about May 2025).
+- [HackerRank debugging playbook](https://www.hackerrank.com/writing/designing-real-world-debugging-rag-tasks-technical-assessments-playbook):
+  four parts at 25 percent, 1 to 8. Vendor guide, undated (about 2026).
+- [Byteboard FAQ](https://byteboard.helpkit.so/faq-frequently-asked-questions/eWHUdGfo7CqDD2h9VoXK4g/how-do-ai-assistance-tools-impact-the-byteboard-interview/8kGA8hoG6De5oQvBgGMGX9):
+  "unambiguous Poor ratings". Official FAQ, current November 2026.
+- [Canva, interviewer guide](https://www.canva.dev/blog/engineering/ai-interview-success/): three areas, two
+  ownership questions. Official, 20 October 2025.
+- [daily.dev](https://daily.dev/posts/why-doordash-is-rebuilding-its-engineering-interviews-around-ai-7molfavfy) and
+  [Aceround](https://www.aceround.app/blog/doordash-ai-assisted-engineering-interview/) on DoorDash: both wordings of
+  the signals. Official post read second-hand, about 19 March 2026.
+- [Entrepreneur on Google](https://www.entrepreneur.com/business-news/google-is-testing-a-new-rule-transform-job-interviews):
+  the "AI fluency" wording. Read second-hand (Business Insider original unopened), 8 May 2026.
+- [Roo newsletter](https://roo.beehiiv.com/p/google-code-comprehension-round) and
+  [aced.io](https://www.aced.io/blog/google-ai-coding-interview): Google's reported grading and interviewer questions.
+  Secondary blogs, 2026 (Roo, 25 October 2026).
+- [Datadog AI guidelines](https://careers.datadoghq.com/candidate-experience/interviewing-at-datadog-ai-guidelines/):
+  the wording; explain how and why. Official, 13 May 2026.
+- [Hello Interview on LinkedIn](https://www.hellointerview.com/blog/linkedin-ai-enabled-coding) and
+  [on Shopify](https://www.hellointerview.com/blog/shopify-ai-enabled-coding): the 4-point scale; Shopify's screen share,
+  branch and reported passes. Candidate reports, 2026.
+- [Hello Interview on Meta](https://www.hellointerview.com/blog/meta-ai-enabled-coding),
+  [dglearning](https://dglearning.substack.com/p/inside-metas-new-ai-enabled-coding) and
+  [interviewing.io](https://interviewing.io/blog/how-to-use-ai-in-meta-s-ai-assisted-coding-interview-with-real-prompts-and-examples):
+  the two Meta lists and the "optional" claim. Prep sites and candidate reports, 2025 to 2026 (dglearning, 17 April
+  2026).
+- [PracHub, Stripe guide](https://prachub.com/resources/stripe-ai-coding-interview-how-the-round-works-and-how-to-prepare):
+  the pasted README, your own tests. 13 candidate reports, April to October 2026.
+- [PracHub, Rippling guide](https://prachub.com/resources/rippling-ai-coding-interview-how-the-round-works-and-how-to-prepare):
+  finished in Cursor, still rejected. Candidate reports, 2 November 2026.
+- PracHub single reports: [Meta](https://prachub.com/resources/meta-ai-coding-interview) (the 150-line paste),
+  [Shopify](https://prachub.com/interview-experiences/shopify-software-engineer-interview-experience-pair-programming-a-mars-rover-with-claude-code)
+  (the 80 percent claim, December 2025),
+  [Amazon](https://prachub.com/interview-experiences/amazon-software-engineer-interview-experience-online-assessment-with-a-bug-fixing-ai-coding-task)
+  (no time to run the tests),
+  [DoorDash with a DAG](https://prachub.com/interview-experiences/doordash-software-engineer-interview-experience-four-rounds-debugging-food-review-design-ai-coding-with-a-dag-bq)
+  (what to watch, November 2026) and
+  [DoorDash onsite](https://prachub.com/interview-experiences/doordash-software-engineer-interview-experience-four-round-onsite-with-an-ai-assisted-coding-round)
+  (explain the generated code, 2026). One report each.
+- [PracHub, Instacart](https://prachub.com/interview-experiences/instacart-senior-backend-engineer-interview-experience-a-5-part-oa-that-was-basically-vibe-coding-with-claude)
+  and [a second report](https://prachub.com/interview-experiences/instacart-full-stack-engineer-interview-experience-a-90-minute-ai-assisted-oa-and-next-day-rejection):
+  CodeSignal scores. Several candidate reports, 2026.
+- Our one-shot runs: Claude Haiku and Claude Opus on both finished scenarios, graded on every test and check. Our
+  runs, 29 November 2026, one run of two models, not a benchmark.

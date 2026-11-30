@@ -2,15 +2,386 @@
 title: "Reviewing AI-Written Code"
 description: "What AI-written code gets wrong, with the study numbers, a review order to follow, and how to check a claim that all tests pass."
 icon: search-code
-status: outline
+updated: 2026-11-30
 ---
 
-> **Outline.** This topic is planned and will be written up in a future iteration.
+<KeyIdea>
+  In a review round, finding defects is only the start. You are graded on ranking them, proving each blocker with a
+  test that fails on the code as written, and giving a verdict you can defend.
+</KeyIdea>
 
-## What AI-written code gets wrong
+## Why review is now a round of its own
 
-## A review order
+Candidates report rounds built around reading code and saying what is wrong with it:
 
-## Checking that all tests pass
+| Round | What candidates reviewed | AI | Reliability |
+| --- | --- | --- | --- |
+| Airbnb onsite | A repo and three PRs; depth per issue beat the number found | Not stated | Several reports |
+| Google L6 manager | 200+ lines of broken code in a doc, no IDE | None | One report |
+| Google pilot | Multi-file code: fix bugs, add a feature, speed it up | Gemini only | Press, May 2026 |
+| Bloomberg screen | About 100 lines of booking code, 5 known bugs; finding 4 reportedly passed | Allowed | One report, Nov 2026 |
+| Datadog senior-plus | A large AI-written PR that adds batching | Expected | One report, collected Nov 2026 |
+| Coinbase onsite | Part 3 of 4: an AI-written PR whose "snapshot" keeps references to live rows | Not stated | One report, Apr 2026 |
+| Toast onsite | A multi-file HTTP API: wrong method, payload, missing validation | Not stated | One report, Sep 2026 |
+
+Platforms have review question types too (official docs, as of Nov 2026):
+
+- **HackerRank code review:** the rubric is a set of expected comments pinned to lines. Candidates comment inline, and
+  optional AI scoring matches each comment to the rubric by location and meaning.
+- **HackerRank code repository questions** list code review beside feature and bug-fix tasks.
+- **CoderPad Projects:** one exercise is to prompt an AI, verify its output and refactor; the live round then reviews
+  the take-home code.
+
+Our reading: a line-pinned rubric rewards a comment at the right line that says what breaks, and ten vague comments
+match nothing.
+
+## What studies say AI-written code gets wrong
+
+Each row is a study, not our measurement. The last column says whether our research opened it or saw a summary.
+
+| Study (date) | What it found | Limits | Research read |
+| --- | --- | --- | --- |
+| CodeRabbit (Dec 2025) | 10.83 vs 6.45 issues per PR, about 1.7x; excess I/O about 8x; error handling nearly 2x; security up to 2.74x | Vendor; 470 PRs; AI authorship inferred from markers | Opened |
+| Veracode (Jul 2025, updated Oct 2025) | Flaws in 45% of its tests; newer, larger models were no more secure | Vendor; 80 tasks, 100+ models | Headline opened; breakdowns summary only |
+| Sonar (Aug 2025) | Smells over 90% of issues; Claude Sonnet 4 passed 6.3% more tests than 3.7 yet was 93% more likely to produce blocker bugs | Vendor; 4,400+ Java tasks, 6 models | Opened |
+| Spracklen et al., USENIX Security (2025) | 19.7% of recommended packages did not exist (commercial models 5.2%, open-source 21.7%) | Peer-reviewed; 576k samples, 16 models | Opened |
+| GitClear (Feb 2025) | Duplicated blocks of 5+ lines up 8x in 2024; moved (reused) code down from 20.6% to 6.9% of changes | Vendor; 211M lines | Summary only |
+| Apiiro (Sep 2025) | Privilege-escalation paths up 322%, design flaws up 153%, syntax errors down 76% | Vendor; Fortune-50 repos; detector hits, not confirmed bugs | Summary only |
+| DORA 2024 (Oct 2024) | Per 25% more AI adoption: stability down 7.2%, throughput down 1.5%; 39% little or no trust | Survey | Opened |
+| DORA 2025 (Sep 2025) | 90% use AI, 30% little or no trust; AI still linked to instability | Survey, about 5,000 people | Summary only |
+| METR (Jul 2025) | Experienced developers 19% slower with AI, while believing they were about 20% faster | Trial: 16 developers, 246 tasks | Summary only |
+| Faros AI (2025) | High-AI teams: PRs 154% larger, review time up 91%, bugs per developer up 9% | Vendor; about 10k developers | Summary only |
+| Tambon et al. (Mar 2024) | Ten bug categories in 333 bugs, such as misinterpretation, missing corner case, hallucinated object | Older models | Abstract opened |
+| Test-smell papers (2024) | Weak assertions common in about 20.5k generated suites; one scored 0% on mutation testing | Preprints | Summary only |
+
+The places these studies point at, on one map:
+
+<AnimatedDiagram
+  spec="animated/ai-coding/reviewing-defect-map"
+  stepper
+  minWidth={760}
+  caption="Study data, with dates: where AI-written code fails most. Not our measurements."
+/>
+
+What to notice: the bars are rates against human-written PRs in one vendor study, so compare them with each other, not
+with the other studies. Error handling and concurrency, both near 2x, live on paths a demo never runs, so a passing
+demo says little about them. The right column adds what a diff hides: packages that may not exist, copies of helpers
+you already have, and tests that pass whatever the code does.
+
+## What our own runs show
+
+On 29 November 2026 two models reviewed the PR in
+[Review the AI Pull Request](/ai-assisted-coding/scenarios/review-the-ai-pull-request) from one prompt, without the
+grader suite (our runs, one run of two models, not a benchmark). Both found all 5 planted blockers and all 6
+should-fix items. The gaps were elsewhere:
+
+- **Ranking:** each called 9 comments blockers; the reference review has 5.
+- **Rewriting instead of reviewing:** both rewrote `batch_processor.py`, a new PR nobody has reviewed.
+- **Unproven tests:** the small model showed none of its new tests failing on the PR first; the large model showed
+  all 15 of its new tests failing first.
+
+So spend your minutes on ranking and proof, not on hunting for a fourteenth issue.
+
+## A review order that fits 60 minutes
+
+Our order, the one the review scenario is built around:
+
+1. **Contract (0 to 5 min).** The README's numbers and guarantees. Not the diff yet.
+2. **Claims (5 to 10).** Every claim in the PR description, written down and judged later.
+3. **The small deciding files, by hand (10 to 16).** Config, start-up and shutdown are short and decide the most.
+4. **Targeted AI traces (16 to 22).** Every exception path, every line that removes data, every config read, each with
+   a line number you then open.
+5. **A test per blocker (22 to 40).** Each fails on the PR as opened, using the repo's own fakes, not mocks.
+6. **Rank and write (40 to 55).** Blocker, should fix or nit for each comment, and the smallest fix per blocker.
+7. **Verdict (55 to 60).** Say it first, then the three reasons that decide it.
+
+<AnimatedDiagram
+  spec="animated/ai-coding/reviewing-order"
+  stepper
+  minWidth={760}
+  caption="Our review order for a 60-minute round, drawn to scale. Step through the seven phases."
+/>
+
+What to notice: nothing in the first 16 minutes reads the big file, and nothing in the first 22 writes a test. The
+widest block is proof, 18 minutes, because that is where a finding becomes evidence. The AI gets one 6-minute block of
+its own; everywhere else it types what you have already decided.
+
+## Checking "all tests pass"
+
+"All tests pass" is a claim like any other. Five checks, in order:
+
+1. **Run them yourself.** The description's count is not a run.
+2. **Read what each test asserts.** A test with no assert, or one that asserts `>= 0`, cannot fail.
+3. **Break the code on purpose and run them again.** If the suite stays green, it does not guard that behaviour.
+4. **Look for weakened assertions and deleted or skipped tests** in the diff. GitHub's docs warn that an AI may delete
+   or skip failing tests to get a green build.
+5. **Look for mocks of the unit under test.** thoughtbot's checklist asks whether tests exercise real code or only
+   mocks (Dec 2025).
+
+Four of the tests the Relay PR adds (`tests/test_batch_processor.py`, copied from the review scenario's starter):
+
+```python
+    def test_flush_is_triggered_when_buffer_is_full(self):
+        proc, _, _ = make_processor(batch_size=25)
+        with mock.patch.object(BatchProcessor, "flush") as flush:
+            for e in events(25):
+                proc.submit(e)
+        flush.assert_called()
+
+    def test_batches_respect_batch_size(self):
+        proc, store, _ = make_processor(batch_size=25)
+        for e in events(60):
+            proc.submit(e)
+        for call in store.write_batch.call_args_list:
+            self.assertLessEqual(len(call.args[0]), 25)
+
+    def test_store_error_does_not_crash(self):
+        store = mock.MagicMock()
+        store.write_batch.side_effect = Exception("boom")
+        proc, _, _ = make_processor(store=store, batch_size=25)
+        for e in events(25):
+            proc.submit(e)  # must not raise
+
+    def test_retry_on_store_unavailable(self):
+        store = mock.MagicMock()
+        store.write_batch.side_effect = [StoreUnavailable(), None]
+        proc, _, clock = make_processor(store=store, batch_size=25)
+        for e in events(25):
+            proc.submit(e)
+        clock.advance(1.0)
+        proc.tick()
+        self.assertGreaterEqual(proc.stats()["retries"], 0)
+```
+
+- `test_flush_is_triggered_when_buffer_is_full` patches `flush`, the method it claims to test.
+- `test_batches_respect_batch_size` loops over the mock's calls: with zero calls, it passes.
+- `test_store_error_does_not_crash` makes swallowing every exception the expected behaviour.
+- `test_retry_on_store_unavailable` asserts a count is at least 0, which is always true.
+
+In the scenario, all 40 tests still pass with every batch written twice. The fix is one test per blocker that fails on
+the patch and passes after the fix, the evidence step of PracHub's CLEAR checklist.
+
+## Ranking: blocker, should fix, nit
+
+Our decision rule: if this were the only finding, would you stop the merge? If yes, it is a blocker. With findings
+from the Relay PR:
+
+| Severity | When | Example |
+| --- | --- | --- |
+| Blocker | Breaks a written guarantee on a normal path, or loses or duplicates data | `close()` drops the buffer on every deploy |
+| Should fix | A real break on a rare path, a false claim, or a gap that hides bugs | Retried batches land after newer ones, only during a store outage |
+| Nit | Style, or a tidy-up unrelated to the change; never blocks | The drive-by default in `deadletter.py` |
+
+- **Depth beats count.** Airbnb reports say depth on each issue counted more than the number found.
+- **Only nits is a red flag** in Jacob Kaplan-Moss's reverse code review (Dec 2021), as is a wrong claim about code.
+- **The label is an argument.** PracHub's guide labels comments blocker, suggestion or nit. In our view the reason
+  behind a label matters more than the label.
+
+## Writing a comment
+
+Every comment has five parts: **where** (file and line), **severity**, **what breaks** (the behaviour and the rule it
+violates), **evidence** (a test, or an input and its output) and **a fix** specific enough to apply. PracHub's guide
+uses nearly the same five, and thoughtbot adds that a comment should be clear enough to paste into an agent.
+
+Two hunks from the Relay PR, copied from `review/pr.patch`. First, a helper near the top of the new file:
+
+<Diff
+  file="relay/batch_processor.py"
+  hunk="@@ -0,0 +36,17 @@"
+  comments={[
+    {
+      line: 8,
+      severity: "should-fix",
+      text: "jsonsize_accel is neither standard library nor a dependency, yet the description says no new dependencies; whoever installs a package of that name runs unknown code here. Evidence: TestDependencies. Fix: drop the try, keep the json line.",
+    },
+    {
+      line: 15,
+      severity: "should-fix",
+      text: "Reimplements relay.events.validate, which SyncProcessor calls, but checks only id and key: a 5,000-byte payload gets a 202 (guarantee 4). Evidence: TestValidation. Fix: call validate().",
+    },
+  ]}
+>
+
+```diff
++def _payload_size(payload: dict) -> int:
++    """Byte size of a payload as compact JSON.
++
++    Uses the C-accelerated `jsonsize_accel` package when it is installed (about 3x faster
++    on large payloads) and falls back to the standard library otherwise.
++    """
++    try:
++        import jsonsize_accel  # optional speed-up
++
++        return jsonsize_accel.compact_size(payload)
++    except ImportError:
++        return len(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
++
++
++def _is_valid(event: Event) -> bool:
++    """Hot-path check: an event needs an id and a key to be routed to the store."""
++    return bool(event.id) and bool(event.key)
+```
+
+</Diff>
+
+Both are kinds the studies describe: a package name nobody can vouch for (Spracklen et al.) and a copy of a helper the
+repo already has (GitClear, thoughtbot). Second, a file the change never needed:
+
+<Diff
+  file="relay/deadletter.py"
+  hunk="@@ -13,15 +13,17 @@"
+  comments={[
+    {
+      line: 17,
+      severity: "nit",
+      text: "Unrelated to batching, and it drops the check that every dead letter has a reason, which the replay runbook relies on. Split it out; keep the ValueError.",
+    },
+  ]}
+>
+
+```diff
+ 
+ 
+ class DeadLetterSink:
+-    """In-memory sink. Production replays these by hand, so the reason must say why."""
++    """In-memory dead-letter sink.
+ 
++    Entries are kept in arrival order. Operators replay them by hand after an incident.
++    """
++
+     def __init__(self) -> None:
+         self.entries: list[DeadLetter] = []
+ 
+-    def record(self, event: Event, reason: str) -> None:
+-        if not reason:
+-            raise ValueError("a dead letter needs a reason")
+-        self.entries.append(DeadLetter(event, reason))
++    def record(self, event: Event, reason: str = "unknown") -> None:
++        """Record an event that could not be written, with the reason why."""
++        self.entries.append(DeadLetter(event, reason or "unknown"))
+ 
+     def ids(self, reason: str | None = None) -> list[str]:
+         return [d.event.id for d in self.entries if reason is None or d.reason == reason]
+```
+
+</Diff>
+
+The nit still has a where, a what and a fix. It lacks only a test, because nothing breaks today.
+
+## Published checklists, in brief
+
+Four checklists for reviewing AI-written code, summarised in our own words:
+
+- **CLEAR, PracHub (Aug 2026).** Treat the patch as untrusted: restate the contract, trace the risky logic, run and
+  read the tests, check security boundaries and dependencies, then rank the risks and accept, revise or reject.
+- **GitHub Docs (current, Nov 2026).** Build and test, then scan the code and its dependencies. Confirm each new
+  package exists and is maintained; check no failing test was deleted or skipped; ask the AI for its assumptions.
+- **thoughtbot (Dec 2025).** The author may not have read every line. Flag reimplemented helpers and unrelated changes,
+  check that tests exercise real code, and write comments you could paste into an agent.
+- **techinterview.org (May 2026).** Expect invented APIs, wrong defaults, greedy regexes, the wrong exception class so a
+  catch never fires, and tests that mirror the code. Look hardest at database, network, concurrency and security code.
+
+## Giving the feedback to the author
+
+- **Verdict first,** then the two or three issues that decide it, then what is good and should stay.
+- **Aim at the code, never the person.** Kaplan-Moss lists kind feedback aimed at the code among what a good reviewer
+  shows (Dec 2021).
+- **A test with every blocker,** so the author can watch it fail, and a fix they can paste into their agent.
+- **Comments, not a rewrite.** A rewrite is a new PR nobody has reviewed; both of our model runs did it anyway.
+
+A candidate reads out their review of the Relay PR. Pick the sentences that would cost points.
+
+<SpotTheFlag
+  title="Spot the weak review"
+  prompt="Walk me through your review of this pull request."
+  sentences={[
+    {
+      text: "I read the diff from the top, then checked the README at the end.",
+      flag: "Diff before contract: a line cannot be judged without the guarantee it must keep.",
+    },
+    {
+      text: "All 40 tests pass, so the new processor is covered.",
+      flag: "The PR's tests mock the unit and still pass with every batch written twice.",
+    },
+    {
+      text: "Blocker: close() returns before the buffer is written, so every deploy loses up to 24 accepted events. A 7-event test fails on the PR.",
+      note: "Where, what breaks, how often, and a test: what a line-pinned rubric matches.",
+    },
+    {
+      text: "The AI said jsonsize_accel exists, so that import is fine.",
+      flag: "Check it yourself: in one study, 19.7% of recommended packages did not exist.",
+    },
+    {
+      text: "Should fix: retried batches go after newer ones, so per-key order breaks during a store outage.",
+      note: "A real break on a rare path, ranked below the blockers.",
+    },
+    {
+      text: "I rewrote batch_processor.py from scratch, so most comments no longer apply.",
+      flag: "A rewrite is a new, unreviewed PR; the deliverable is ranked comments and small fixes.",
+    },
+  ]}
+/>
+
+## Check yourself
+
+<Quiz>
+  <QuizItem question="The PR description says 'All tests pass (40 tests, 0 failures)'. What do you do with it?">
+    Treat it as a claim. Run the suite, read what each test asserts, then break the code on purpose: a suite that
+    stays green with every batch written twice guards nothing.
+  </QuizItem>
+  <QuizItem question="A finding breaks per-key order, but only during a store outage. Blocker or should fix?">
+    Should fix, by our rule: a real break on a rare path. You can argue either way; name the path and the guarantee.
+  </QuizItem>
+  <QuizItem question="What five parts does a review comment need?">
+    Where, severity, what breaks, the evidence, and a fix specific enough to apply.
+  </QuizItem>
+  <QuizItem question="The AI says jsonsize_accel is a well-known package. Is that enough?" hint="What did USENIX find?">
+    No. Check yourself: in one study, 19.7% of recommended packages did not exist. The PR also claims no new
+    dependencies.
+  </QuizItem>
+  <QuizItem question="Why read the small files by hand but trace the big one with the AI?">
+    The small files decide start-up, capacity and shutdown, and take a minute each. Across the big file the AI is
+    faster, as long as it names lines you then open.
+  </QuizItem>
+</Quiz>
 
 ## Sources
+
+- [aced.io, code review](https://www.aced.io/blog/how-to-ace-a-code-review): the Airbnb and Google L6 rounds.
+  Candidate reports via a prep site, 2026.
+- [Roo newsletter, Google](https://roo.beehiiv.com/p/google-code-comprehension-round): the Gemini pilot. Newsletter
+  citing the press, 25 Oct 2026.
+- [PracHub, Bloomberg](https://prachub.com/interview-experiences/bloomberg-software-engineer-interview-experience-first-round-was-ai-assisted-debugging-of-a-booking-system),
+  [Datadog](https://prachub.com/interview-experiences/datadog-seniorplus-software-engineer-interview-experience-reviewing-an-ai-assisted-batching-pr),
+  [Coinbase](https://prachub.com/interview-experiences/coinbase-software-engineer-interview-experience-three-oas-a-block-mining-coding-round-and-two-ai-assisted-rounds)
+  (with its [question page](https://prachub.com/interview-questions/debug-and-extend-cursor-queries)) and
+  [Toast](https://prachub.com/interview-questions/code-review-of-a-multi-file-http-api-wrong-method-payload-and-validation-bugs):
+  one candidate report each, Apr to Nov 2026.
+- [HackerRank, code review questions](https://hackerrank-knowledge-base.help.usepylon.com/articles/4262355406-code-review-questions),
+  [HackerRank, interview features](https://hackerrank-knowledge-base.help.usepylon.com/articles/5377881818) and
+  [CoderPad Projects](https://coderpad.io/features/projects/): question types and the line-pinned rubric. Official,
+  current Nov 2026.
+- [CodeRabbit](https://www.coderabbit.ai/blog/state-of-ai-vs-human-code-generation-report) (17 Dec 2025, opened),
+  [Veracode](https://www.veracode.com/resources/2025-genai-code-security-report/) (Oct 2025 update, headline opened),
+  [Sonar](https://www.sonarsource.com/blog/the-coding-personalities-of-leading-llms) (13 Aug 2025, opened),
+  [GitClear](https://www.gitclear.com/ai_assistant_code_quality_2025_research) (Feb 2025, summary only),
+  [Apiiro](https://apiiro.com/blog/4x-velocity-10x-vulnerabilities) (4 Sep 2025, summary only) and
+  [Faros AI](https://www.faros.ai/blog/ai-productivity-paradox-report-2025) (2025, summary only): vendor studies.
+- [Spracklen et al., USENIX Security](https://www.usenix.org/conference/usenixsecurity25/presentation/spracklen):
+  hallucinated packages. Peer-reviewed study, 2025, opened.
+- [DORA 2024](https://cloud.google.com/blog/products/devops-sre/announcing-the-2024-dora-report) (23 Oct 2024, opened)
+  and [DORA 2025](https://dora.dev/dora-report-2025/) (Sep 2025, summary only): survey studies.
+- [METR](https://metr.org/blog/2025-07-10-early-2025-ai-experienced-os-dev-study/): the slower-but-felt-faster trial.
+  Study, 10 Jul 2025, summary only.
+- [Tambon et al.](https://arxiv.org/abs/2403.08937) (Mar 2024, abstract read),
+  [arXiv 2410.10628](https://arxiv.org/abs/2410.10628) and [arXiv 2407.00225](https://arxiv.org/html/2407.00225v3)
+  (2024, summaries only): bug categories and weak generated tests. Preprints.
+- [PracHub, CLEAR](https://prachub.com/resources/how-to-review-ai-generated-code-in-a-technical-interview-bugs-tests-security-and-trade-offs)
+  (31 Aug 2026), [GitHub Docs](https://docs.github.com/en/copilot/tutorials/review-ai-generated-code) (current Nov
+  2026), [thoughtbot](https://thoughtbot.com/blog/how-to-review-ai-generated-prs) (12 Dec 2025) and
+  [techinterview.org](https://www.techinterview.org/post/3233475092/reviewing-ai-generated-code-skills/) (May 2026):
+  the checklists. Prep sites, official docs and a practitioner blog, all opened.
+- [PracHub, code review guide](https://prachub.com/resources/code-review-interview-guide-how-to-find-bugs-and-explain-trade-offs)
+  (3 Aug 2026) and [Jacob Kaplan-Moss](https://jacobian.org/2021/dec/15/wst-reverse-review/) (15 Dec 2021): comment
+  format, labels and red flags. Prep site and practitioner blog.
+- Our one-shot runs: two models on the review scenario. Our data, 29 Nov 2026.

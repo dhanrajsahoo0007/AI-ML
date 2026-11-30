@@ -2,21 +2,283 @@
 title: "Working With the AI"
 description: "A loop for every change: read the code, plan, send a small prompt, review what comes back, then run the tests."
 icon: refresh-cw
-status: outline
+updated: 2026-11-30
 ---
 
-> **Outline.** This topic is planned and will be written up in a future iteration.
+<KeyIdea>
+  You make every decision and the AI does most of the typing. Each change is one lap of the loop, and nothing the AI
+  writes reaches your files or your tests before you have read it.
+</KeyIdea>
 
-## The loop
+## The loop, station by station
 
-## Read
+[How the Round Works](/ai-assisted-coding/guide/how-the-round-works) introduces the loop; this page is the method
+behind each station. The "done when" column is ours, built from what reports say graders reward.
 
-## Plan
+| Station | What you do | Done when |
+| --- | --- | --- |
+| Read | README, tests, entry point; one test run | You can say which tests fail and why, and you have two or three questions |
+| Plan | Pick the next change; say it aloud | You can name its file, function, contract and the test that proves it |
+| Small prompt | That one change, with a boundary | Five lines or fewer, one test named |
+| Review | Read the diff before anything runs | Files and size match the prompt, and you can explain every line |
+| Run | The named test, then everything earlier | The new test failed before and passes after; old tests stay green |
+| Say what you did | One or two sentences, then commit | The interviewer heard what changed, how you know, and what is next |
 
-## Prompt small
+Each station blocks one failure. Two of them end rounds often enough to draw:
 
-## Review
+<AnimatedDiagram
+  spec="animated/ai-coding/working-control-loop"
+  stepper
+  minWidth={760}
+  caption="The loop with its two failure exits. Step 4 is the way back from a red test."
+/>
 
-## Run
+What to notice: neither exit skips any typing; both skip reading. Exit 1 sends the reply straight into your files, so
+the first time you read the code is when the interviewer asks you to walk through it. Exit 2 treats a red test as a
+reason to ask again instead of a message to read; the recovery in step 4 costs a minute of reading, not a new prompt.
+
+- **Exit 1 is reported:** a Meta candidate pasted about 150 lines of AI-written code that passed, then stumbled when
+  asked to walk through it (one report). Meta guides call large unreviewed pastes a red flag.
+- **Exit 2 inverts what debugging graders score:** one hypothesis at a time, the cause proved before the fix (aced.io).
+
+## By hand or delegated
+
+Delegate what a test or a one-minute read can check; keep the decisions, exact rules and proofs. Ramp graders
+reportedly look for that line: what the AI did (regexes, tests) kept apart from what was checked by hand (match
+thresholds) (candidate reports, 2026).
+
+| Work | Who | Why |
+| --- | --- | --- |
+| The contract: inputs, outputs, errors | You | The AI codes against it; a wrong contract makes every line wrong |
+| The design or the grammar | You | Stripe reports: interviewers wanted a design the candidate owned (several reports) |
+| Money and other exact rules | You | Our amounts-as-text trap passes the given threshold test |
+| Rankings and verdicts | You | Our review runs called 9 findings blockers; the reference review has 5 |
+| Scanners and regexes | AI | Mechanical, and a test checks them in seconds |
+| Boilerplate | AI | Low risk and quick to read |
+| Test bodies | AI, from your cases | You pick the cases, such as the 8-row truth table; it types the asserts |
+| Traces across files | AI, then you check | Fast, and every answer names a line you can open |
+
+Across a round, with [Payment Rule Engine](/ai-assisted-coding/scenarios/payment-rule-engine) as the example:
+
+<AnimatedDiagram
+  spec="animated/ai-coding/working-hand-or-delegate"
+  stepper
+  minWidth={760}
+  caption="Who does what in each phase of Payment Rule Engine. Our split, not a company rule."
+/>
+
+What to notice: the by-hand column is never empty, and the delegated column is empty at both ends. You own the first
+3 minutes and the last 7. Inside each part you keep the one decision the grade turns on, the grammar in part 2 and the
+money type in part 4, and the AI types everything around it.
+
+## The context you give, and the context you keep out
+
+Give the AI five things:
+
+1. **The place:** the file and the function, such as `screening/parser.py` and `or_expr()`.
+2. **The contract:** inputs, outputs, errors, and the rule in one sentence.
+3. **The proof:** the test by name, or the case it must pass.
+4. **What to reuse:** existing types and helpers, such as `Kind`, `Token` and `RuleSyntaxError`. thoughtbot flags AI
+   code that reimplements a helper the repo already has (Dec 2025).
+5. **The boundary:** the files, public names and tests it must not touch.
+
+Keep four things out:
+
+- **The whole brief.** Later parts pull the AI into work you have not planned. Meta and Rippling guides warn against
+  pasting the problem in; Stripe reports say a pasted README showed nothing (candidate reports).
+- **Guesses stated as facts.** "Prompt-biased code" is one of ten bug categories Tambon et al. found in code-model
+  output (study, abstract read, Mar 2024).
+- **The interviewer's raw text.** An Instacart assessment forbade pasting its product chat's answers into the AI, and a
+  Scale AI candidate could not paste in the question (candidate reports). Restating it is the planning graders want.
+- **Files the change does not need.** They invite drive-by edits, which thoughtbot tells reviewers to check.
+
+## Reading a diff in under a minute
+
+Our method: seven questions, about ten seconds each, before anything runs.
+
+1. **Files.** Only the ones you named?
+2. **Size.** Twice what you expected means it did more than you asked.
+3. **Names.** Public names and signatures unchanged; the README lists the ones the tests rely on.
+4. **The contract line.** The one line that carries the rule: for "the first match decides", a `return` inside the
+   loop.
+5. **Every `except` and every default.** A broad `except Exception` turns a real bug into a polite message.
+6. **Tests.** Edited, deleted or skipped? GitHub's docs warn that an AI may do that to get a green build (as of Nov
+   2026).
+7. **Imports.** A package you do not know may not exist; see
+   [Reviewing AI-Written Code](/ai-assisted-coding/guide/reviewing-ai-written-code).
+
+Question 4 on one of our wrong answers, the body of `screen()` in `traps/t4-last-match-wins/screening/engine.py`:
+
+```python
+        decided = None
+        for rule in self._rules:
+            if rule.condition.matches(txn):
+                decided = Decision(txn.txn_id, rule.source.action, rule.source.line, rule.source.text)
+        if decided is not None:
+            return decided
+        # The brief: no matching rule means allow. Rules exist to stop traffic, not to approve it.
+        return Decision(txn.txn_id, Action.ALLOW)
+```
+
+- No `return` inside the loop, so the last match decides. The comment is right; the code is not.
+- The given `test_first_match_wins` catches it after a run. Reading catches it first, and you can say why.
+
+## Working in the two tooling models
+
+Who uses which model is in [How the Round Works](/ai-assisted-coding/guide/how-the-round-works#two-ways-companies-run-it).
+What changes for you:
+
+<Compare
+  columns={["", "A chat that cannot edit files", "An agent that edits files"]}
+  rows={[
+    ["How code reaches the files", "You paste it, piece by piece", "The agent writes it, often in several files"],
+    ["What to ask for", "One function or hunk, never a whole file", "A plan first, then one change per prompt"],
+    ["When you review", "While you paste: you are the diff", "In the diff, before you run"],
+    ["The main risk", "Pasting a whole file over your fixes", "A large change in files you never named"],
+    ["Your stop rule", "A reply you cannot read in a minute: ask for less", "A file outside your list: stop, undo, prompt smaller"],
+  ]}
+  caption="Our working rules for each model."
+/>
+
+- **Read-only chats still read.** Hello Interview reports that Meta's chat reads the files but cannot edit them, so
+  name the file instead of pasting it (candidate reports).
+- **Plan modes.** CoderPad has Ask (read-only), Edit and Plan; HackerRank has Plan, Ask and Agent, and shows the
+  interviewer a diff view and the transcript (official docs, as of Nov 2026).
+- **Stop large changes as they happen.** An agent editing a file outside your list is off the plan: interrupt it, undo,
+  prompt smaller. In your own IDE, commit before each prompt so one command undoes it.
+
+## When the AI is slow, wrong twice, or offers ten options
+
+| Situation | What to do (our rule) | What was reported |
+| --- | --- | --- |
+| Slow | Type small fixes yourself; run one test file, not the suite | Instacart: a slow agent, and a full test run froze the page. Meta: the AI was slower than editing by hand (one report each) |
+| Wrong twice | Stop. Read the failure, form one hypothesis, then write it by hand or split it | Meta E7: the AI put the if-statements in the wrong order, so he wrote them himself (one report) |
+| Ten options | Ask for two that fit the existing code; choose aloud | DoorDash: a candidate walked through about ten and felt it cost points (one report, 2026) |
+| Confident and wrong | Prove it with a test before changing anything | A mock of Google's round: Gemini confidently wrong on `>` versus `>=` (newsletter, Oct 2026) |
+
+Two wrong answers mean the prompt lacks something: the contract, a case, or the right file. A third prompt with the
+same gaps gets a third guess. The prompts are in [Prompts That Work](/ai-assisted-coding/guide/prompts-that-work).
+
+## One agent, and a commit after each part
+
+- **One agent per set of files.** Two agents editing the same files broke one Instacart candidate's build (one report,
+  2026). Give a second helper read-only work: explain a file, list the callers of a function.
+- **Commit after each part,** that candidate's other lesson. The next diff then shows only the next part.
+- **Test before you commit:** the part's own tests, then every earlier part's.
+
+## Narrate while you work
+
+Platforms record what you type: CoderPad saves every prompt, HackerRank puts the transcript in the report, and
+CodeSignal reviewers judge whether your questions were well informed (official, 2025 to 2026). Datadog says you must
+explain how and why you used AI (official, May 2026). The transcript shows what you asked; you supply why.
+
+One sentence per station, from part 1 of Payment Rule Engine:
+
+| Station | What you might say |
+| --- | --- |
+| Read | "The engine returns review when nothing matches; the brief says allow." |
+| Plan | "Lexer first, quoted strings before words, so an 'and' in quotes stays part of the value." |
+| Prompt | "Tokenizer only, and I'm giving it the escape rule so it doesn't guess." |
+| Review | "The string pattern comes first. That keeps 'Salt and Pepper Diner' whole." |
+| Run | "Part 1 passes. No given test mixes and with or, so that test is mine to write." |
+| Say | "Part 1 is committed. Next, precedence." |
+
+## When not to use the AI
+
+- **When the round says so.** One Shopify round turned the AI off for its last part, collision handling (one report,
+  Dec 2025). Instacart's onsite debugging round let the AI explain code and help find bugs, but not write the fix (one
+  report, Sep 2026). Some Meta interviewers reportedly restrict AI in the bug-fix phase.
+- **When the fix is one line.** Payment Rule Engine's two planted bugs are one line each: typing them, and saying why,
+  beats a prompt and a review.
+- **When the decision is the graded thing:** the grammar, the money type, the ranking of review findings.
+- **When the interviewer asks you to talk.** One Meta interviewer had a candidate talk through the last part instead
+  of coding it (one report).
+
+Practise each scenario's no-AI version once. If you cannot write `or_expr` yourself, you cannot check the AI's.
+
+## What our one-shot runs show
+
+On 29 November 2026 we gave two models each scenario's starter, without the grader suite, and one instruction: do the
+whole task, ask nothing. Our runs, one run of two models, not a benchmark.
+
+| Model | Payment Rule Engine | Review the AI Pull Request |
+| --- | --- | --- |
+| Small (Claude Haiku) | 61 of 63 tests; guessed keyword case and quote escapes | All 5 blockers; 9 comments called blockers; rewrote the file; no new test shown failing first |
+| Large (Claude Opus) | 63 of 63 tests | All 5 blockers; 9 called blockers; rewrote the file; every new test shown failing first |
+
+- **A strong model finishes these tasks from one paste.** It missed what the brief never said, and what a review needs
+  beyond finding: ranking and proof.
+- **Reports say a paste earns nothing.** In the Stripe rule-engine round, feeding the README straight to the AI was
+  judged as showing nothing (13 candidate reports, Apr to Oct 2026). A Rippling candidate finished a whole task in
+  Cursor and was still rejected; the report does not say why.
+- **So the code is not the evidence.** Your questions, tests and reasons are, and a paste produces none of them.
+
+## Check yourself
+
+<Quiz>
+  <QuizItem question="A reply passes the test you named, but you have not read it yet. Can you move on?">
+    No. Read the diff (files, size, the contract line), run the earlier parts' tests, say what changed and commit. A
+    pass you cannot explain is exit 1.
+  </QuizItem>
+  <QuizItem
+    question="Which do you keep: the tokenizer's regex, the precedence grammar, the truth-table cases, or the asserts?"
+    hint="Which of them is the grade about?"
+  >
+    The grammar and the cases. The regex and the asserts are typing: delegate them and check them with a test.
+  </QuizItem>
+  <QuizItem question="In a chat that cannot edit files, the AI sends back a whole new parser.py. What do you do?">
+    Do not paste it over your file. Ask for the one function you need, then read it as you paste it.
+  </QuizItem>
+  <QuizItem question="The AI has given two wrong answers to the same change. What next?">
+    Stop prompting. Read the failing output and form one hypothesis. Then write it by hand, or send a smaller prompt
+    with the missing case.
+  </QuizItem>
+  <QuizItem question="A strong model can finish the whole task from one paste. Why not do that?">
+    Graders reportedly judged a pasted README as showing nothing, and you could not explain the 300 lines it writes.
+    The round grades your questions, tests and reasons.
+  </QuizItem>
+</Quiz>
 
 ## Sources
+
+- [Hello Interview, Meta](https://www.hellointerview.com/blog/meta-ai-enabled-coding) and
+  [interviewing.io, Meta](https://interviewing.io/blog/how-to-use-ai-in-meta-s-ai-assisted-coding-interview-with-real-prompts-and-examples):
+  the read-only chat, the restricted bug-fix phase, no pasting, unreviewed pastes. Candidate reports and prep sites,
+  2025 to 2026.
+- [PracHub, Meta](https://prachub.com/resources/meta-ai-coding-interview): the 150-line paste, the E7 rewrite, the AI
+  slower than by hand, the talk-through. Candidate reports, 2025 to 2026.
+- [aced.io, debugging course](https://www.aced.io/courses/practical-coding-interviews/debugging-interviews): one
+  hypothesis at a time. Prep site, 2026.
+- [PracHub, Ramp](https://prachub.com/interview-questions/reconcile-records-across-sources): AI work against hand
+  checks. Several reports, Jan 2026.
+- [PracHub, Stripe](https://prachub.com/resources/stripe-ai-coding-interview-how-the-round-works-and-how-to-prepare):
+  an owned design; the pasted README. 13 reports, Apr to Oct 2026.
+- [PracHub, Rippling](https://prachub.com/resources/rippling-ai-coding-interview-how-the-round-works-and-how-to-prepare)
+  and the [AI-assisted listing](https://prachub.com/ai-assisted): no pasting; a full Cursor solve rejected. Candidate
+  reports, 2026; our notes do not record which page holds the rejected solve.
+- [thoughtbot](https://thoughtbot.com/blog/how-to-review-ai-generated-prs): reimplemented helpers, unrelated changes.
+  Practitioner blog, 12 Dec 2025.
+- [Tambon et al., arXiv 2403.08937](https://arxiv.org/abs/2403.08937): "prompt-biased code". Study of 333 bugs
+  (abstract read), Mar 2024.
+- [PracHub, Instacart assessment](https://prachub.com/interview-experiences/instacart-senior-backend-engineer-interview-experience-a-5-part-oa-that-was-basically-vibe-coding-with-claude):
+  slow agent, frozen test run, two agents, commit per feature; the no-paste rule is from the same set of reports.
+  Candidate reports, 2026.
+- [PracHub, Instacart onsite](https://prachub.com/interview-experiences/instacart-software-engineer-interview-experience-ai-debugging-and-unclear-coding-assumptions):
+  explain, not fix. One report, Sep 2026.
+- [PracHub, Scale AI](https://prachub.com/interview-experiences/scale-ai-backend-engineer-interview-experience-full-onsite-loop-with-a-claude-assisted-coding-round):
+  no pasting the question. One report, Jul 2026.
+- [PracHub, DoorDash](https://prachub.com/interview-experiences/doordash-software-engineer-interview-experience-four-round-onsite-with-an-ai-assisted-coding-round):
+  about ten options. One report, 2026.
+- [Roo newsletter, Google](https://roo.beehiiv.com/p/google-code-comprehension-round): Gemini confidently wrong in a
+  mock. Newsletter, 25 Oct 2026.
+- [PracHub, Shopify](https://prachub.com/interview-experiences/shopify-software-engineer-interview-experience-pair-programming-a-mars-rover-with-claude-code):
+  the AI off for the last part. One report, Dec 2025.
+- [GitHub Docs](https://docs.github.com/en/copilot/tutorials/review-ai-generated-code): deleted or skipped tests.
+  Official, current Nov 2026.
+- [CoderPad](https://coderpad.io/resources/docs/interview/pads/interview-ai-assist/),
+  [HackerRank](https://hackerrank-knowledge-base.help.usepylon.com/articles/5821380141) and
+  [CodeSignal](https://codesignal.com/blog/introducing-ai-assisted-coding-assessments-interviews/): modes, diff view,
+  transcripts. Official, current Nov 2026 (CodeSignal about 2025).
+- [Datadog AI guidelines](https://careers.datadoghq.com/candidate-experience/interviewing-at-datadog-ai-guidelines/):
+  explain how and why. Official, 13 May 2026.
+- Our one-shot runs: two models on both scenarios. Our data, 29 Nov 2026.

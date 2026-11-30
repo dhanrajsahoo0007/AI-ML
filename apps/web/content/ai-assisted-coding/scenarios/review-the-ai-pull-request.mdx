@@ -216,7 +216,7 @@ python3 -m relay.bench --batch-size 50    # mode=batch batch_size=50: 11,111 eve
 
 - The README before the diff; the numeric claim checked first.
 
-<Callout title="Trap: fixing the comment, not the number" tone="orange" icon="triangle-alert">
+<Callout title="Trap: fixing the comment, not the number" tone="orange" icon="alert-triangle">
   An AI can add `target_events_per_s = 9000` and leave `batch_size = 25`. The bench still prints 7,692.
 </Callout>
 
@@ -549,7 +549,7 @@ python3 -m unittest discover -s checks -t .    # Ran 26 tests ... OK
 - "Request changes" first, then three deciding reasons.
 - Five blockers, not nine, and small fixes, not a rewrite.
 
-<Callout title="Trap: draining twice" tone="orange" icon="triangle-alert">
+<Callout title="Trap: draining twice" tone="orange" icon="alert-triangle">
   An AI can write a copy of the buffer in `close()` and then flush "to be sure". Every leftover event is stored
   twice. `TestShutdownSafety` catches it.
 </Callout>

@@ -171,7 +171,7 @@ python3 -m screening data/rules.txt data/transactions.csv   # t-1001,allow,6 and
 - Tests run in minute 2, `FAIL`s read first.
 - The default fixed by hand, quoting the brief.
 
-<Callout title="Trap: last match wins" tone="orange" icon="triangle-alert">
+<Callout title="Trap: last match wins" tone="orange" icon="alert-triangle">
   A loop that keeps going after a match lets the last rule decide. It is the only trap the given tests catch
   (`test_first_match_wins`).
 </Callout>
@@ -266,7 +266,7 @@ Then make `or_expr` fold both keywords in one loop for a moment: two of the eigh
 - Why `and` binds tighter, in one sentence.
 - The missing test, written with the code.
 
-<Callout title="Traps: left to right, and splitting on keywords" tone="orange" icon="triangle-alert">
+<Callout title="Traps: left to right, and splitting on keywords" tone="orange" icon="alert-triangle">
   Both reported for the Stripe round (several reports). One loop gets precedence wrong; splitting on `and`/`or`
   before reading strings cuts "Salt and Pepper Diner" in half. Both pass every visible test.
 </Callout>
@@ -373,7 +373,7 @@ Line 3 is right because the blank line counts. At minute 53, `checks/` should re
 - "Money, so `Decimal`", said before the AI says it.
 - `5000 <= amount` on the same path as `amount >= 5000`.
 
-<Callout title="Traps: amounts as text, and parsing per transaction" tone="orange" icon="triangle-alert">
+<Callout title="Traps: amounts as text, and parsing per transaction" tone="orange" icon="alert-triangle">
   Comparing `str()` of both sides puts "950.00" after "5000", yet the given threshold test passes. Re-parsing per
   transaction passes every correctness test; only `checks/test_scale.py` catches it.
 </Callout>

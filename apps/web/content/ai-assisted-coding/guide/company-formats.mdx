@@ -2,17 +2,264 @@
 title: "Company Formats"
 description: "Which companies run an AI-assisted round, the tools and rules each one sets, which ones ban AI, and how fresh each report is."
 icon: table
-status: outline
+updated: 2026-11-30
 ---
 
-> **Outline.** This topic is planned and will be written up in a future iteration.
+<KeyIdea>
+  A few companies describe their AI-assisted round themselves; most of what is known comes from candidate reports that
+  age within months. Read every row with its status and date, then confirm your own round's rules with your recruiter.
+</KeyIdea>
 
 ## Formats at a glance
 
+[How the Round Works](/ai-assisted-coding/guide/how-the-round-works) has the short list; this page has every company
+in our research, as of November 2026. Status words:
+
+- **Official:** the company's own page, or a spokesperson.
+- **Press:** a news report or a quote.
+- **Candidate reports:** accounts collected mostly by prep sites (PracHub, Hello Interview), with a count where the
+  research gives one.
+- **Conflicting:** sources disagree.
+
+"Scenario here" names the practice round in this section modelled on that company's reports.
+
+<AnimatedDiagram
+  spec="animated/ai-coding/formats-company-map"
+  stepper
+  minWidth={720}
+  caption="Companies by tooling model and by how well the format is confirmed, as of November 2026. Step through one row at a time."
+/>
+
+What to notice: the official row is thin and leans towards your own tools (Canva, DoorDash). The busiest cell,
+highlighted, is platform assistants known only from candidate reports, and it holds most of the reported rounds.
+Amazon appears twice because its interviews and its online assessments follow different rules.
+
 ## Company by company
+
+### Platform assistant
+
+**Meta: AI-enabled coding.** The round is confirmed by the press (404 Media, 29 July 2025) and by CoderPad (30
+October 2025); the format comes from candidate reports and prep sites, as of April 2026.
+
+- **Round:** 60 minutes, replacing one of two onsite coding rounds; rolled out from October 2025.
+- **Tooling:** CoderPad with three panels: files, editor and an AI chat beside the instructions. The chat reportedly
+  cannot edit files, so you paste code in.
+- **Models:** GPT-4o mini, GPT-5, Claude Haiku 3.5 and 4.5, Sonnet 4 and 4.5, Opus 4, Gemini 2.5 Pro and Llama 4
+  Maverick, switchable mid-round. A late-2025 list, probably out of date.
+- **Task:** one multi-file project with tests, in phases: fix a bug (AI may be restricted), build the core feature,
+  then optimise for larger inputs (Hello Interview). dglearning lists build, extend or debug instead.
+- **Who:** Hello Interview says engineers and managers up to E7 and M2; dglearning says E7 and above get only the AI
+  round. The two conflict.
+- **Rules:** AI is reportedly "optional"; guides call that misleading.
+- **Practice pad:** recruiters can give you one. Reportedly harder than the real problems, it teaches the panels,
+  model switching and the test runner.
+- **Graded on:** not confirmed ([How You Are Graded](/ai-assisted-coding/guide/how-you-are-graded)).
+- **Scenario here:** none; its reported problems are puzzles, and this section covers real work.
+
+**Google: code comprehension pilot.** Official: a spokesperson to Business Insider, read second-hand (May 2026).
+
+- **Who and when:** junior and mid-level roles on select US teams, from the second half of 2026.
+- **Tooling:** Gemini only, the "approved" assistant; an internal document calls it "human-led, AI-assisted".
+- **Task:** find bugs, improve performance and refine an existing codebase; a newsletter reports 200 to 500 lines
+  across several files in CoderPad (October 2026). One blog's 60 minutes is unconfirmed.
+- **Graded on** "AI fluency, including prompt engineering, output validation, and debugging skills".
+
+| Company | Status, as of | Round and tooling | Task and rules | Graded on | Scenario here |
+| --- | --- | --- | --- | --- | --- |
+| LinkedIn | Candidate reports via Hello Interview (2026, undated) | CoderPad; the chat cannot edit code; replaces one of two coding rounds | Classic problems, the LRU cache most often, with production follow-ups. AI rules vary by interviewer | A 4-point scale, 3 to pass; prompt quality is named | None |
+| Rippling | 22 of 42 reports were AI rounds (PracHub, 2 Nov 2026) | A phone screen of about an hour in parts, mostly on HackerRank's assistant | AI optional in some reports, required in others: decide at the start, and do not paste the whole problem | Not reported | [Courier Pay Tracker](/ai-assisted-coding/scenarios/courier-pay-tracker) |
+| Instacart | Several candidate reports (May to Sep 2026) | A 90-minute online assessment on CodeSignal with Claude Code required; earlier, a Karat round (Oct 2025 to Jan 2026) | A library app in five parts, starting with an "AI PM" chat whose answers you may not paste into Claude. One onsite let the AI explain but not write the fix | Opaque; reported scores of 844 and 650 | [Library App](/ai-assisted-coding/scenarios/library-app-debug-and-extend), [Idempotent Reminders](/ai-assisted-coding/scenarios/idempotent-reminders) |
+| Atlassian | Candidate reports (2026) | HackerRank with a built-in agent | Debug or add a feature in an unfamiliar repo. No official policy | One guide: read the README, build files and tests first; run targeted tests; review the diff | None |
+| Stripe | Conflicting | HackerRank with company-chosen models (candidate reports) | A rule engine in parts, 13 reports from April to October 2026. An undated document attributed to Stripe bans AI unless agreed in writing. A candidate was told off for leaving autocomplete on in a non-AI round | A modular design you own, not one AI-written block; a pasted README shows nothing | [Payment Rule Engine](/ai-assisted-coding/scenarios/payment-rule-engine); [Invoice Payment Matching](/ai-assisted-coding/scenarios/invoice-payment-matching), from a screen (AI status not reported) |
+| Amazon assessments | Several candidate reports (Jan to Jul 2026) | An online assessment with a built-in assistant; Node.js, Spring Boot, C++ or Django | Trace and fix bugs in a project repo; one report had 60 minutes as one part of four | Not reported; one candidate passed 2 of 6 tests on the AI part (search summary) | [Watchlist API Bug Hunt](/ai-assisted-coding/scenarios/watchlist-api-bug-hunt) |
+
+### Your own IDE and AI
+
+**Canva: "AI-Assisted Coding".** Official engineering blog: the policy (11 June 2025) and an interviewer guide (20
+October 2025).
+
+- **Round:** replaces the CS Fundamentals screen for backend, frontend and ML roles. You are told in advance that AI
+  use is expected.
+- **Tooling:** your own; Copilot, Cursor and Claude are named.
+- **Task:** an ambiguous product build that one prompt cannot solve, such as a takeoff and landing control system for
+  an airport.
+- **Graded on:** engineering problem-solving, technical depth and ownership, AI collaboration effectiveness. CS
+  fundamentals still count, and the guide names three failure modes: "AI Showcase", "Feature Marathon", "Hands-Off".
+- **Scenario here:** none; [Peer Payments App](/ai-assisted-coding/scenarios/peer-payments-app) is the nearest
+  blank-repo build.
+
+**DoorDash: AI-assisted engineering working session.** Official careers blog (about 19 March 2026), read through
+two summaries.
+
+- **Round:** 60 minutes on your own machine, replacing the algorithmic coding rounds. Candidates call it "AI Code
+  Craft" (reports from September to November 2026).
+- **Tooling:** Cursor, Claude Code or Codex; free tiers are said to be enough.
+- **Task:** feature work in an unfamiliar codebase, such as extending an order-dispatch system. The pilot used three
+  services, candidates spent 15 to 20 minutes exploring, and the projects got smaller.
+- **Graded on:** five signals ([How You Are Graded](/ai-assisted-coding/guide/how-you-are-graded)), with finishing
+  counting less than "a tight loop and good judgment".
+- **Scenario here:** [Order Refund Service](/ai-assisted-coding/scenarios/order-refund-service).
+
+| Company | Status, as of | Round and tooling | Task and rules | Graded on | Scenario here |
+| --- | --- | --- | --- | --- | --- |
+| Shopify | Candidate reports (Dec 2025 to 2026) | Your own IDE and AI (Cursor, Claude Code, Copilot or ChatGPT), screen shared; one round in the screen, one onsite; 75 to 90 minutes | An empty repo and one problem that grows; push a branch at the end. The interviewer may let the AI write flawed code to see how you react | Workflow and decisions, extensibility, owning the architecture, readability, testing, communication | None |
+| Brex | Two reports (onsite, Aug 2026) | Any tool; Brex reimburses it | A vaguely worded payments app from a blank repo: agree the scope first | Scoping before code; a clean domain, transport and storage split; catching AI mistakes; running tests often | [Peer Payments App](/ai-assisted-coding/scenarios/peer-payments-app) |
+| Ramp | Several candidate reports (2026) | Cursor, Copilot or Claude Code expected in some loops; mostly frontend roles, says one prep site | Record reconciliation (January 2026); defend an AI-assisted change in an unfamiliar repo (one report, May 2026) | Stages you can test apart; precision and recall; what the AI did against what you checked | [Record Reconciliation](/ai-assisted-coding/scenarios/record-reconciliation) |
+| Glean | One source, a question bank (undated) | Cursor or Claude Code allowed; a 75-minute ML onsite | A rate-limited crawler that favours unseen title initials | Rate limiting, link handling, errors, and disciplined use of AI-written code | None |
+
+### Set-up not reported
+
+| Company | Status, as of | What is known | Graded on | Scenario here |
+| --- | --- | --- | --- | --- |
+| Datadog | Official (13 May 2026) | AI-assisted rounds for some roles, announced ahead, with Claude as an example; misuse or not disclosing it can disqualify you | How effectively you use AI; you must explain how and why | [Review the AI Pull Request](/ai-assisted-coding/scenarios/review-the-ai-pull-request), from one senior report |
+| Scale AI | Several reports (Jul 2026) | Claude Code allowed. A CSV-to-JSON service with an LLM category per row; one candidate could not paste the question in and wrote the prompt by hand | Not reported | [LLM Categoriser Service](/ai-assisted-coding/scenarios/llm-categoriser-service) |
+| Coinbase | One guide and one review: AI-assisted pre-screen since March 2026. One detailed onsite report (April 2026) | A four-part round: find a bug, talk through a feature, review a pull request, debug a production issue | A concrete trace of the bug; keyset, not offset, pagination | [Cursor Query Round](/ai-assisted-coding/scenarios/cursor-query-round) |
+| Bloomberg | One report (phone screen, Nov 2026) | AI allowed; about 100 lines of booking code with 5 known bugs | Communication and how AI was used; finding 4 bugs reportedly passed | None |
+| Cognition | Press: the CEO (2 Apr 2026) | "You can use as much AI as you want"; a few hours building a whole product surface | What you choose to build, and the trade-offs | None |
+| OpenAI | Official guide (current, Nov 2026) | Rules vary by interview; ask your recruiter. A rumoured "agentic coding" round is unconfirmed | Not stated | None |
+| Zapier | Official blog (May 2025, Mar 2026) | AI fluency is a hiring bar for every role | Four levels, Unacceptable to Transformative; no coding rubric | None |
 
 ## Rounds that ban AI
 
+| Company | Status, as of | Rule |
+| --- | --- | --- |
+| Amazon interviews | Press: Business Insider via ITPro (14 Mar 2025) | No generative AI without explicit permission; misuse can disqualify you, and interviewers got tips for spotting it |
+| Anthropic | Official (10 Jul 2025) | "No AI assistance unless we indicate otherwise" in live interviews; take-homes AI-free by default |
+| Robinhood | Official, seen via a search summary (Jun 2026) | No AI in interviews unless told otherwise |
+| Cursor | Press: the CEO via Business Insider (12 Jun 2025) | No AI except autocomplete in the first screens, then a two-day onsite build. A claim that later stages allow AI is unconfirmed |
+| Datadog, other rounds | Official (13 May 2026) | Banned outside the announced AI rounds |
+
+**Amazon has two answers.** The reported ban covers interviews, and our research found no AI-allowed Amazon
+interview in 2026. Separately, candidates report online assessments with a built-in assistant (January to July 2026).
+Ask about each stage.
+
+We found no usable report of an AI-assisted round at Netflix, Airbnb, Uber, Snowflake, Figma, Databricks, Vercel,
+Sourcegraph, Block or Duolingo. No report is not a ban.
+
+## The platforms
+
+| Platform | What you see | What the interviewer sees | Source, as of |
+| --- | --- | --- | --- |
+| CoderPad | AI Assist, on by default, in Ask (read-only), Edit and Plan modes; GPT, Claude, Gemini and Llama models; Claude Code and Codex only in Enterprise multi-file pads | A shared chat, or a private mode only they see; every prompt saved for playback; no scoring guidance | Official docs, current Nov 2026 |
+| HackerRank | Plan, Ask and Agent modes and inline completion; models the company picks, including Claude, Gemini and GPT-5.6 or 6 variants; Guarded mode gives no full solutions | The chat live, a diff view, the transcript in the report; integrity checks and full-screen replay | Official help centre, current Nov 2026; release notes, Apr 2026 |
+| CodeSignal | Cosmo, in Full Co-Pilot or Guided Support mode; a separate agentic test allows Claude Code, Cursor and Codex (search summary only) | A transcript and a replay of every session; no published rubric | Official blog, about May 2025 |
+| Karat NextGen | A live interviewer, multi-file projects, and an assistant that proposes a plan before it changes anything; outside AI tools reportedly banned | The live session | Launched 10 Dec 2025; search summaries only |
+| Byteboard | A design-doc review, then items built in an existing codebase (search summary) | Anonymised work graded on more than 20 skills (search summary); suspected AI use flagged to the company (FAQ) | FAQ, current Nov 2026; silent on whether AI is allowed |
+
 ## How fresh this is
 
+<AnimatedDiagram
+  spec="animated/ai-coding/formats-timeline"
+  stepper
+  minWidth={720}
+  caption="When each format first appears in our research, by quarter. Step through 2025, then each half of 2026."
+/>
+
+What to notice: 2025 holds most of the bans and policies, plus two rounds: Canva's, official, and Meta's, in the
+press. DoorDash, Google and Datadog all post officially in the first half of 2026, and candidate reports arrive in
+every quarter after that. A row two quarters old may already describe a different round.
+
+Model lists age fastest: Meta's reported list is from late 2025, while HackerRank already lists GPT-5.6 and 6
+variants (November 2026).
+
+## How to find out your round's rules
+
+Ask your recruiter about each round. The list is ours, built from what varies in the reports above:
+
+1. **Is AI allowed in this round, and in the others?** Datadog bans it outside its AI rounds.
+2. **Platform assistant or my own IDE?** Can the assistant edit files, and which models will I have?
+3. **Is AI allowed in every part?** Meta's first phase may restrict it.
+4. **May I paste the brief into the AI?** A Scale AI candidate could not; Instacart forbade pasting the AI PM's
+   answers.
+5. **Which language, which stack, and is there starter code?** One Amazon assessment offered four stacks.
+6. **Is there a practice pad?** Meta candidates report that recruiters can give one.
+
+## How many companies allow AI
+
+Karat surveyed 400 engineering leaders (published 7 January 2026):
+
+- **62 percent** still prohibit AI in technical interviews.
+- **38 percent** of US companies allow it in live interviews, against **68 percent** of Chinese companies.
+- Leaders think more than half of candidates use AI anyway.
+
+## Check yourself
+
+<Quiz>
+  <QuizItem question="A prep site lists seven models for Meta's round. Should you practise with that list?">
+    Not as fact: it is a late-2025 list, probably out of date. Ask your recruiter, and check the practice pad.
+  </QuizItem>
+  <QuizItem question="Amazon bans AI in interviews. Can you skip AI practice for an Amazon online assessment?">
+    No. Candidates report assessments with a built-in assistant in 2026; the ban covers interviews. Ask about each
+    stage.
+  </QuizItem>
+  <QuizItem question="Is AI allowed at Stripe?">
+    Unclear: the reports conflict. Candidates describe an AI round on HackerRank, an undated document bans AI unless
+    agreed in writing, and one candidate was told off for autocomplete in a non-AI round.
+  </QuizItem>
+  <QuizItem question="Your round is on HackerRank. What does the interviewer get?">
+    The chat live, a diff view and the transcript in the report, plus integrity checks and a full-screen replay.
+  </QuizItem>
+  <QuizItem question="Which companies describe the round themselves?" hint="Official, not press or candidates.">
+    Canva, DoorDash and Datadog, and Google through a spokesperson. OpenAI, Anthropic, Robinhood and Zapier publish
+    policies rather than a round.
+  </QuizItem>
+</Quiz>
+
 ## Sources
+
+- Meta: [404 Media](https://www.404media.co/meta-is-going-to-let-job-candidates-use-ai-during-coding-tests/) (press,
+  29 Jul 2025), [CoderPad](https://coderpad.io/blog/hiring-developers/ai-in-the-interview-is-not-cheating-it-is-the-job-according-to-meta/)
+  (vendor, 30 Oct 2025), [Hello Interview](https://www.hellointerview.com/blog/meta-ai-enabled-coding),
+  [interviewing.io](https://interviewing.io/blog/how-to-use-ai-in-meta-s-ai-assisted-coding-interview-with-real-prompts-and-examples)
+  and [dglearning](https://dglearning.substack.com/p/inside-metas-new-ai-enabled-coding) (prep sites, 2025 to 2026;
+  dglearning 17 Apr 2026): the format, models, E7 and practice pad.
+- Google: [Entrepreneur](https://www.entrepreneur.com/business-news/google-is-testing-a-new-rule-transform-job-interviews)
+  (second-hand, 8 May 2026), [aced.io](https://www.aced.io/blog/google-ai-coding-interview) and
+  [Roo](https://roo.beehiiv.com/p/google-code-comprehension-round) (secondary, 2026; Roo 25 Oct 2026).
+- Canva: [policy](https://canva.dev/blog/engineering/yes-you-can-use-ai-in-our-interviews) (11 Jun 2025) and
+  [interviewer guide](https://www.canva.dev/blog/engineering/ai-interview-success/) (20 Oct 2025). Official.
+- DoorDash: [daily.dev](https://daily.dev/posts/why-doordash-is-rebuilding-its-engineering-interviews-around-ai-7molfavfy)
+  and [Aceround](https://www.aceround.app/blog/doordash-ai-assisted-engineering-interview/): the official post
+  read second-hand (about 19 Mar 2026).
+- [Datadog AI guidelines](https://careers.datadoghq.com/candidate-experience/interviewing-at-datadog-ai-guidelines/),
+  [OpenAI interview guide](https://openai.com/interview-guide/),
+  [Anthropic candidate guidance](https://www.anthropic.com/candidate-ai-guidance) and
+  [Zapier](https://zapier.com/blog/raising-ai-fluency-bar-in-hiring) (levels via a search summary). Official; dated
+  in the tables.
+- [Robinhood careers blog](https://robinhood.com/us/en/careers/blog/everything-you-need-to-know-about-interviewing-at-robinhood/):
+  official, seen via a search summary, Jun 2026.
+- Press: [ITPro on Amazon](https://www.itpro.com/business/careers-and-training/amazon-bans-ai-tools-during-job-interviews)
+  (14 Mar 2025), [AOL on Cursor](https://www.aol.com/inside-cursors-hiring-strategy-no-052015324.html) (12 Jun 2025),
+  [OfficeChai on Cognition](https://officechai.com/ai/cognition-ceo-scott-wu-explains-why-they-let-people-use-as-much-ai-as-they-like-in-job-interviews)
+  (2 Apr 2026).
+- Hello Interview on [LinkedIn](https://www.hellointerview.com/blog/linkedin-ai-enabled-coding) and
+  [Shopify](https://www.hellointerview.com/blog/shopify-ai-enabled-coding): candidate reports, 2026.
+- PracHub guides for [Rippling](https://prachub.com/resources/rippling-ai-coding-interview-how-the-round-works-and-how-to-prepare)
+  (22 of 42, 2 Nov 2026), [Stripe](https://prachub.com/resources/stripe-ai-coding-interview-how-the-round-works-and-how-to-prepare)
+  (13 reports), [Atlassian](https://prachub.com/resources/atlassian-ai-assisted-coding-interview-guide-2026-repository-tasks-agent-use-and-values)
+  and [Amazon](https://prachub.com/resources/amazon-ai-assisted-coding-oa-guide-2026-repository-bugs-ai-prompts-and-hidden-tests):
+  candidate reports, 2026.
+- PracHub reports: [Instacart](https://prachub.com/interview-experiences/instacart-senior-backend-engineer-interview-experience-a-5-part-oa-that-was-basically-vibe-coding-with-claude),
+  [Instacart onsite](https://prachub.com/interview-experiences/instacart-software-engineer-interview-experience-ai-debugging-and-unclear-coding-assumptions),
+  [Amazon](https://prachub.com/interview-experiences/amazon-advertising-software-engineer-interview-experience-a-four-part-oa-with-ai-assisted-debugging-efc566b721),
+  [Brex](https://prachub.com/interview-questions/build-a-simplified-venmo-style-peer-to-peer-payments-app-with-ai-tools),
+  [Ramp](https://prachub.com/interview-questions/reconcile-records-across-sources),
+  [Scale AI](https://prachub.com/interview-experiences/scale-ai-backend-engineer-interview-experience-full-onsite-loop-with-a-claude-assisted-coding-round),
+  [Coinbase](https://prachub.com/interview-experiences/coinbase-software-engineer-interview-experience-three-oas-a-block-mining-coding-round-and-two-ai-assisted-rounds),
+  [Datadog](https://prachub.com/interview-experiences/datadog-seniorplus-software-engineer-interview-experience-reviewing-an-ai-assisted-batching-pr),
+  [Bloomberg](https://prachub.com/interview-experiences/bloomberg-software-engineer-interview-experience-first-round-was-ai-assisted-debugging-of-a-booking-system)
+  and [Glean](https://prachub.com/interview-questions/ai-paired-rate-limited-wikipedia-crawler-that-prioritizes-unseen-title-initials):
+  counts and dates as in the tables.
+- [Aceround on Ramp](https://www.aceround.app/blog/ramp-ai-assisted-coding-interview/) (prep site, 2026) and
+  [datainterview on Coinbase](https://www.datainterview.com/blog/coinbase-software-engineer-interview) (search summary
+  only): Ramp's frontend focus; Coinbase's AI-assisted pre-screen.
+- Platforms: [CoderPad AI Assist](https://coderpad.io/resources/docs/interview/pads/interview-ai-assist/),
+  [HackerRank](https://hackerrank-knowledge-base.help.usepylon.com/articles/5821380141),
+  [HackerRank April 2026 release](https://www.hackerrank.com/release/apr-2026),
+  [CodeSignal](https://codesignal.com/blog/introducing-ai-assisted-coding-assessments-interviews/),
+  Karat's [launch](https://www.businesswire.com/news/home/20251210685922/en) and
+  [NextGen page](https://karat.com/technical-interviews-ai-era/) (search summaries only) and
+  [Byteboard FAQ](https://byteboard.helpkit.so/faq-frequently-asked-questions/eWHUdGfo7CqDD2h9VoXK4g/how-do-ai-assistance-tools-impact-the-byteboard-interview/8kGA8hoG6De5oQvBgGMGX9).
+  Dated in the table.
+- [Karat, engineering interview trends 2026](https://karat.com/engineering-interview-trends-2026/): the survey.
+  Vendor survey, 7 Jan 2026.
