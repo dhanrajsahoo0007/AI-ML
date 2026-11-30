@@ -76,7 +76,7 @@ notes folder). "Visible" means the given `tests/` catch it.
 | --- | --- | --- | --- | --- |
 | t1-all-pairs | `candidate_pairs` yields every pair | `test_part3`: pair bound on medium; the five medium-run checks | No | Reported constraint (too big for all-pairs); the mistake is ours, backed by CodeRabbit (Part C row 1) |
 | t2-single-threshold | Decision is match or no match; the band is gone | `test_part2`: decision follows the thresholds; some sample pairs land in the band | No | Reported (thresholds and a manual-review band) |
-| t3-transitive-closure | Union every match | `test_part3`: three chain checks, refused link queued, precision floor | No | Reported follow-up (weak transitive links) |
+| t3-transitive-closure | Union every match | `test_part3`: two chain checks, the refused link in the queue, the precision floor | No | Reported follow-up (weak transitive links) |
 | t4-accuracy | `pair_metrics` returns accuracy over all labelled pairs | `test_part2`: four metric checks; `test_part4`: the command line | Yes (`tests.test_part2.TestMetrics`) | Reported grader focus (precision and recall, not accuracy) |
 | t5-file-order-precedence | First record with a value wins | `test_part4`: seven precedence checks and the sample provenance check | No | Ours (Tambon et al., misinterpretation, Part C row 13) |
 | t6-initial-and-surname | `normalise_name` returns first initial plus surname | `test_part1` names; `test_part2` weak links and review band; `test_part3` chains, review, precision; one merge check | No | Ours (Tambon et al., prompt-biased code, Part C row 13) |
@@ -91,8 +91,8 @@ Reasoning and how each is found:
 - **t2** keeps both constants, so the visible "review below match" test passes, and the review queue still has
   the refused merges. A candidate finds it by printing a few pairs with scores between the thresholds.
 - **t3** is the textbook union-find answer and the reason the follow-up exists. On the sample it merges all six
-  chain households, two people each: precision 0.990 becomes 0.848. A candidate finds it by printing groups that contain two different
-  first names, or by asking "what if a record matches two people who conflict?".
+  chain households, two people each: precision 0.990 becomes 0.848. A candidate finds it by printing groups that
+  hold two different first names, or by asking "what if a record matches two people who conflict?".
 - **t4** is the AI's default answer to "how good is it?". On the sample, merging nobody scores 0.994 accuracy and
   the reference 0.999. It is the one trap the given tests catch, to contrast with the five they miss.
 - **t5** passes the visible merge test, which lists billing first. In the pipeline, groups arrive sorted by record
@@ -161,8 +161,10 @@ the ticket's only evidence fits both. That is the "explain a wrong merge" follow
 
 ### Blocking misses a typo in an email. How do you win that recall back?
 
-- Measure it first: count labelled true pairs that share no blocking key (the reference loses 19 such pairs on the sample).
-- Add keys that survive a typo: the email's local part, the domain with the local part's first four letters, name plus town.
+- Measure it first: count labelled true pairs that share no blocking key (the reference loses 19 such pairs on
+  the sample).
+- Add keys that survive a typo: the email's local part, the domain with the local part's first four letters, name
+  plus town.
 - Or sort by email and compare each record with its next few neighbours (sorted neighbourhood).
 - Score the extra pairs with a fuzzy email comparison (one edit apart counts as a partial agreement).
 - Watch the pair count: every key you add must stay inside the bound.
@@ -205,7 +207,8 @@ the ticket's only evidence fits both. That is the "explain a wrong merge" follow
 
 - 235 labelled records is a small sample: one more wrong merge moves precision by about 0.005.
 - Label a fresh random sample each month, plus every pair a reviewer overturns.
-- Track the review queue's size and how often reviewers say "same person"; a rising rate means the match threshold is too high.
+- Track the review queue's size and how often reviewers say "same person"; a rising rate means the match
+  threshold is too high.
 - Never tune on the same pairs you report on; keep a held-out set.
 
 ### What would you log for an audit?
@@ -240,8 +243,9 @@ the ticket's only evidence fits both. That is the "explain a wrong merge" follow
 ## 13. Variations
 
 - **Other companies:** a DoorDash ML intern round (November 2026, one report, `scenarios-first-pass.md` item 31)
-  asked candidates to build a training dataset from five HackerRank datasets with Codex, with duplicate rows and
-  missing values planted. The dedupe half of this scenario is that task's first step; the label is "same person".
+  asked candidates to clean five HackerRank datasets with Codex, choose features and create a label, with
+  duplicate rows and missing values planted. Its cleaning step is a small version of Parts 1 to 3 here; a
+  variation could hand over the canonical records as the clean table and ask for the label.
 - **Junior:** Parts 1 and 2 only, with the thresholds given; the candidate measures precision and recall.
 - **Senior:** add incremental matching (section 10) as Part 5, or ask for per-field trust.
 - **No AI:** the same repo in 75 minutes; drop the address normaliser and give the blocking keys.
