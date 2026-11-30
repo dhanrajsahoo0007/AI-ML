@@ -22,7 +22,7 @@ its failures.
 | 1. Orient | 10 | Run the tests and read each failure. Trace one request from `App.handle` to the store and back. Say where each failing test points. |
 | 2. Fix what the tests show | 20 | Fix the bugs behind the failing tests in `tests/test_api.py`. Make the smallest change that fixes each one, and rerun the tests after each fix. |
 | 3. Find what they don't show | 15 | Two bugs have no failing test. Find them by reading the layers the failing tests did not touch. Fix each one and write a test for it that fails on the code as you received it. |
-| 4. Harden | 12 | Make add idempotent and remove safe to repeat, keep concurrent writes to one list, and add `field=all` to search. `tests/test_hardening.py` has a first test for each. |
+| 4. Harden | 12 | Make add idempotent and remove safe to repeat, keep concurrent writes to one list, and add `field=all` to search. `tests/test_hardening.py` has a first test for three of these; the concurrency test is yours to write. |
 
 Part 4 in detail:
 
