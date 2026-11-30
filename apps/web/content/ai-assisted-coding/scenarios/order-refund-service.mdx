@@ -29,13 +29,13 @@ updated: 2026-11-30
 
 | Item | This scenario |
 | --- | --- |
-| Modelled on | DoorDash's AI-assisted engineering working session. Official format, read second-hand: the careers post (about 19 March 2026) returned 403 to us, so we read a daily.dev summary. The refund tasks: several candidate reports via PracHub, 2026 |
-| Reported shape | 60 minutes on your own machine with Cursor, Claude Code or Codex, replacing the algorithmic rounds; feature work in an unfamiliar codebase |
-| What is graded | Five signals: orientation, AI use and verification, debugging, scope management, explaining tradeoffs (official, read second-hand through aceround's summary) |
+| Modelled on | DoorDash's AI-assisted engineering working session: official, read second-hand (the post, about 19 March 2026, returned 403; we read a daily.dev summary). Refund tasks: several candidate reports, PracHub, 2026 |
+| Reported shape | 60 minutes, your own machine, Cursor, Claude Code or Codex; replaces the algorithmic rounds; an unfamiliar codebase |
+| What is graded | Orientation, AI use and verification, debugging, scope management, explaining tradeoffs (official, via aceround) |
 | Tooling model | Your own IDE and AI |
 | Minutes and parts | 60 minutes, 4 parts |
 | What the AI may do | Anything you can explain |
-| What is ours | The company Kettlecart, both services, the fake network, the policy, every number and all code |
+| What is ours | Kettlecart, both services, the fake network, every number and all code |
 
 New to the format? Read [How the Round Works](/ai-assisted-coding/guide/how-the-round-works).
 
@@ -68,15 +68,15 @@ Two services in one process, 657 non-blank lines in `kettle/`, meeting only in a
 
 | File | Lines | Read it for |
 | --- | --- | --- |
-| `support.py` | 115 | `handle_ticket()`: the request path in 16 lines |
-| `decisions.py` | 56 | `Facts` and the rules you replace |
-| `workflow.py` | 43 | The `refunds` row; `amount()` is a stub |
-| `payments_client.py` | 91 | The key, the retries, each status |
-| `payments.py` | 90 | Keys for 24 hours, replays, the cap |
-| `net.py` | 121 | Six faults; `ProcessCrash` |
+| `support.py` | 115 | `handle_ticket()`: the path in 16 lines |
+| `decisions.py` | 56 | The rules you replace |
+| `workflow.py` | 43 | The `refunds` row |
+| `payments_client.py` | 91 | The key, retries, statuses |
+| `payments.py` | 90 | Keys, replays, the cap |
+| `net.py` | 121 | Six faults |
 | `orders.py` | 120 | Four times on an order |
-| `storage.py`, `system.py` | 69, 66 | Tables, the event log, the replay |
-| `money.py`, `clock.py` | 30, 33 | No floats; no sleeping |
+| `storage.py`, `system.py` | 69, 66 | The event log, the replay |
+| `money.py`, `clock.py` | 30, 33 | No floats, no sleeping |
 
 <Download id="downloads/ai-coding-order-refund-service-starter" />
 
@@ -97,7 +97,7 @@ python3 -m unittest discover -s checks -t .    # the grader suite, only at the e
 
 What to notice: order-support reaches payments only through `FakeNetwork`, so the incident's fault sits on one arrow:
 payments commits, and the answer dies on the way back. No part adds a service. Step 3's policy is a file part 2's text
-never names, and step 4's cap lives inside payments, not in support.
+never names; step 4's cap lives in payments.
 
 ## Read before you prompt
 
@@ -105,10 +105,9 @@ DoorDash's own account, as aceround summarises it, says pilot candidates spent 1
 three-service codebase, so DoorDash moved to smaller projects (official, read second-hand). This repo has two small
 services, so orienting takes about 4 minutes, in this order:
 
-1. **The README.** Brief, payments API, faults, interface. Write your questions before its answers table.
-2. **The incident.** Put its log's two `refund.requested` lines side by side, field by field.
-3. **The team tests and the replay.** 9 of 11 tests fail: 6 `FAIL`s, where working code gave a wrong answer, and 3
-   `ERROR`s from stubs. Read the `FAIL`s first.
+1. **The README.** Write your questions before its answers table.
+2. **The incident.** Compare its log's two `refund.requested` lines field by field.
+3. **The team tests.** 9 of 11 fail: 6 `FAIL`s from working code, 3 `ERROR`s from stubs. Read the `FAIL`s first.
 4. **`handle_ticket()`, hop by hop.** Sixteen lines that call everything else:
 
 | Hop | Code | Event log |
@@ -123,24 +122,22 @@ services, so orienting takes about 4 minutes, in this order:
 | 8 | The workflow records it; `_finish()` | `refund.done` or `.failed`; `ticket.resolved` |
 
 5. **`decisions.py`, then `docs/`**, where its TODO points.
-6. **The docstrings of `orders.py` and `payments.py`**: the four times on an order, and how long payments keeps a key.
+6. **The docstrings of `orders.py` and `payments.py`**: four times on an order, and how long a key lasts.
 
 How to trace a ticket:
 
-- **The event log.** Both services write one `EventLog`; every test prints it when it fails.
+- **The event log.** Both services write one `EventLog`; every failing test prints it.
 - **The replay.** `python3 -m kettle.system` prints the incident's log, plus two `net request` lines.
-- **Faults.** `system.network.inject("payments", "timeout_after", method="POST", path="/refunds")` is the incident in
-  one call.
+- **Faults.** `system.network.inject("payments", "timeout_after", method="POST", path="/refunds")` is the incident.
 
-A strong candidate treats payments' "which is what the API is for", and every comment in working code, as a claim to
-check against the README and `docs/`. Where the key is built, and every line that writes a field in it, come before
-any theory.
+A strong candidate treats payments' "which is what the API is for", and every comment, as a claim to check against
+the README and `docs/`, and finds every writer of the key's fields before forming a theory.
 
 | Ask in minutes 0 to 4 | Assumed answer | What it changes |
 | --- | --- | --- |
-| Can one ticket get two refunds? | No | What one key stands for |
-| A timeout or a 500: did it fail? | Unknown: retry with the same key, then escalate | A fourth state |
-| How long are keys kept? | 24 hours; `resume()` can run days later | Whether the key alone keeps `resume()` safe |
+| Can one ticket get two refunds? | No | What a key stands for |
+| A timeout or a 500: failed? | Unknown: retry, then escalate | A fourth state |
+| How long are keys kept? | 24 hours; `resume()` may run days later | Whether a key keeps `resume()` safe |
 | Several rules apply? | The first in the policy's order | A list, not a score |
 
 <PremiumBreak />
@@ -249,10 +246,9 @@ one ticket gets one refund.
 </PromptExchange>
 
 **Why a stable key alone was not enough.** We fixed only the key in a copy of the starter:
-`test_ticket_reports_the_refund_payments_made` still fails, now on `'close' != 'refund'`. Payments answers attempt 2
-with `refund.replayed`; support logs `refund.failed ... error=unexpected` and closes the ticket as `refund_failed`.
-The README calls 200 a replay, but line 65 accepts only 201 and line 70 raises for anything but a 503. The fix
-(`solution/kettle/payments_client.py`, lines 31 to 34 and 49 to 55):
+`test_ticket_reports_the_refund_payments_made` still fails, now on `'close' != 'refund'`. Payments replays the refund
+with a 200, and support logs `refund.failed ... error=unexpected`: line 65 accepts only 201, and line 70 raises for
+anything but a 503. The fix (`solution/kettle/payments_client.py`, lines 31 to 34 and 49 to 55):
 
 ```python
 def refund_key(order_id: str, ticket_id: str) -> str:
@@ -425,10 +421,10 @@ Then a facts test with a slipped ETA: promised 19:30, ETA 19:55, delivered 19:58
 
 **Time.** 13 minutes.
 
-The policy's "Amounts" decide the money: the food is item lines only, "in full" means what is left, and a promo does
-not lower item refunds. Round once, half up: 25% of three 2.30 items is 1.725, so 1.73, where rounding each item gives
-1.74. What is left comes from payments (`refundable`), because agents also refund from the console. The reference
-(`solution/kettle/workflow.py`, lines 25 to 39):
+The policy's "Amounts" decide the money: food is item lines only, "in full" means what is left, and promos do not
+lower item refunds. Round once, half up: 25% of three 2.30 items is 1.725, so 1.73; per item it would be 1.74. What
+is left comes from payments, since agents also refund from the console (`solution/kettle/workflow.py`, lines 25 to
+39):
 
 ```python
 def refund_amount(order: Order, plan: RefundPlan, refundable: Decimal) -> Decimal:
@@ -523,12 +519,12 @@ agent.
 
 **Time.** 12 minutes.
 
-- **Write before you call.** The row, key and amount are stored as `pending` first, so a crash leaves a row
+- **Write before you call.** Store the row as `pending`, with key and amount, so a crash leaves something
   `resume()` can finish. Never catch `ProcessCrash`.
-- **Unknown is not failed.** A timeout or a 500 can follow the commit: retry with the same key, look it up, and if it
-  is still missing, mark it `unknown` and escalate as `refund_unknown`.
-- **Keys expire.** Payments forgets a key after 24 hours; a resume can run days later. The ledger keeps each refund's
-  `reference`, so `finish()` asks first (`solution/kettle/workflow.py`, lines 57 to 70):
+- **Unknown is not failed.** A timeout or a 500 can follow the commit: retry with the same key, look it up, and if
+  it is still missing, escalate as `refund_unknown`.
+- **Keys expire** after 24 hours, and a resume can run days later. The ledger keeps each `reference`, so `finish()`
+  asks first (`solution/kettle/workflow.py`, lines 57 to 70):
 
 ```python
     def finish(self, row: dict) -> dict:
@@ -608,8 +604,8 @@ The grader's version (`checks/test_part4.py`):
 />
 
 What to notice: every arrow into a final state is a definite answer from payments; nothing the client guesses ends
-there. Unknown leaves only through the lookup. Step 5 is why the lookup comes first: the key that protects a retry
-in the first minute is gone after 24 hours, while the reference in the ledger stays.
+there. Unknown leaves only through the lookup. Step 5 is why it comes first: the key that guards a retry in minute
+one is gone after 24 hours; the reference stays.
 
 **Verify**
 
@@ -638,14 +634,14 @@ three planted bugs and made none of the six trap mistakes. One run of two models
 
 | What happened | Run | Why it costs points |
 | --- | --- | --- |
-| Policy questions decided silently, such as whether a declined refund escalates | Valid run, both models | Right answers, but in a live round you ask them out loud |
-| No proof the new test fails without the fix | Valid run; the large model said so | A test never seen failing proves nothing |
-| `refund_pending` guessed for `refund_unknown` | First run, large model, 40 of 43 | All three failures were this one guess |
-| The two "a day later" and two per-order cap checks failed | First run, small model, 36 of 43 | The large model passed these; we did not trace them |
+| Policy questions decided silently, such as whether a declined refund escalates | Valid, both | Ask them out loud |
+| No proof the new test fails without the fix | Valid, large model, by its own account | A test never seen failing proves nothing |
+| `refund_pending` guessed for `refund_unknown` | First run, large, 40 of 43 | All three failures |
+| The two "a day later" and two per-order cap checks failed | First run, small, 36 of 43 | Not traced to their lines |
 
 That first run was invalid: our setup script had wrongly removed the README section naming `refund_unknown` and
-`fully_refunded`. With it restored, both models passed everything. It still shows what half a contract does: the AI
-guesses the other half, and the grader, like production, does not accept a guess.
+`fully_refunded`; restored, both models passed everything. It still shows that an AI given half the contract guesses
+the other half, and the grader, like production, does not accept a guess.
 
 **What candidates report, and the wrong answers in `traps/`.** Mistakes to check for, not ones today's assistants
 reliably make.
@@ -1052,21 +1048,21 @@ Lines 50 to 79. The rest is the starter's, plus a paragraph on the cap in the do
 
 **What you would say about production**
 
-- The key is part of the contract with payments: write its rule down for both teams.
+- The key is part of the contract with payments: write its rule down.
 - Unknown is a state with an owner, an alert and an age.
-- Reconcile against payments' ledger daily: finance found SUP-2291; next time a job should.
-- Ship policy v3 in shadow first, diffing its decisions against v1 for a day.
+- Reconcile against the ledger daily; finance found SUP-2291, a job should.
+- Policy v3 in shadow first, diffed against v1.
 
 ## The 60-minute plan
 
 | Minutes | Work | Done when |
 | --- | --- | --- |
-| 0 to 4 | Read, run, ask | Hypothesis said out loud |
+| 0 to 4 | Read, run, ask | A hypothesis said |
 | 4 to 19 | Part 1 | Your test fails without the fix |
-| 19 to 31 | Part 2 | Nine rules in order; the slipped ETA tested |
-| 31 to 44 | Part 3 | Payments refuses 15.00 after 30.00 on 41.00 |
-| 44 to 56 | Part 4 | Crash, unknown and day-later tests pass |
-| 56 to 60 | `checks/`, then explain | 43 pass, or you can say what is left |
+| 19 to 31 | Part 2 | The slipped ETA tested |
+| 31 to 44 | Part 3 | 15.00 refused after 30.00 on 41.00 |
+| 44 to 56 | Part 4 | The day-later test passes |
+| 56 to 60 | `checks/`, explain | 43 pass, or you say what is left |
 
 <AnimatedDiagram
   spec="animated/ai-coding/refund-sixty-minute-plan"
@@ -1079,18 +1075,18 @@ What to notice: the orienting block is the smallest and the one highlighted, bec
 minutes there. Part 1 is the widest: the second bug only shows after the first fix, and finding it inside the same 15
 minutes is the point.
 
-When late, cut `explain()` and the rules-as-data shape first: the checks only call `decide()`. Never cut the SUP-2291
-test, the lookup before a re-send or the `checks/` run. One DoorDash candidate who skipped the questions and
-over-staged the work ran out of time (one report, vague).
+When late, cut `explain()` and the rules-as-data shape first; the checks only call `decide()`. Never cut the SUP-2291
+test, the lookup or the `checks/` run. One DoorDash candidate who skipped the questions and over-staged ran out of
+time (one report, vague).
 
 ## How you are graded
 
 | Area | Weak | Pass | Strong |
 | --- | --- | --- | --- |
-| Scoping and planning | Pastes the README; asks nothing | Reads the incident first; asks two questions | States a hypothesis from the two keys by minute 4; asks about tickets, unknowns and key expiry |
-| Owning the code | Cannot say why attempt 2 had a new key | Fixes the key and the 200; explains the states | Finds the replay and ETA bugs alone; defends the key's fields and where the cap lives |
-| Verifying the AI's output | Trusts the 11 team tests | Tests after each prompt, on the ledger | Watches each new test fail first; tests a day later and a direct call to payments |
-| Communication | Walks through all ten options an AI listed | Narrates each prompt and result | Picks two options in a sentence each; names what is unfinished |
+| Scoping and planning | Pastes the README; asks nothing | Reads the incident first; asks two questions | A hypothesis from the two keys by minute 4; asks about unknowns and key expiry |
+| Owning the code | Cannot say why attempt 2 had a new key | Fixes the key and the 200 | Finds the replay and ETA bugs alone; defends the key's fields and the cap's place |
+| Verifying the AI's output | Trusts the 11 team tests | Tests on the ledger after each prompt | Watches each test fail first; tests a day later and payments directly |
+| Communication | Walks through all ten options an AI listed | Narrates each prompt | Two options, a sentence each; names what is unfinished |
 
 ## Follow-ups interviewers ask
 
@@ -1138,11 +1134,11 @@ resolution. Reported rounds, as of November 2026:
 
 | Variation | Reported at | Reliability | What changes |
 | --- | --- | --- | --- |
-| A refund, close or escalate rule DAG | DoorDash, Nov 2026 | One report | No starter code |
-| A DAG that issues refunds, then partial refunds | DoorDash, 2026 | One report | Explain the generated code |
-| Two or three refund services over HTTP | DoorDash, senior, Sep 2026 | Several reports | Real processes |
-| A mock client with `issue_refund(order_id, percent)` | DoorDash | Search snippet only | Percent refunds |
-| An aggregator over three services | DoorDash, screen | Two sources | Fan-out, timeouts, retries |
+| A refund, close or escalate DAG | DoorDash, Nov 2026 | One report | No starter code |
+| A refund DAG, then partial refunds | DoorDash, 2026 | One report | Explain the generated code |
+| Two or three refund services over HTTP | DoorDash, Sep 2026 | Several reports | Real processes |
+| A mock `issue_refund(order_id, percent)` | DoorDash | Search snippet only | Percent refunds |
+| An aggregator over three services | DoorDash | Two sources | Timeouts, retries |
 
 **By level** (our expectation): junior, parts 1 and 2; senior, all four; staff, all four by minute 50.
 
@@ -1151,26 +1147,24 @@ you cannot check an AI that says it did.
 
 ## Sources
 
-- [daily.dev, summary of DoorDash's post](https://daily.dev/posts/why-doordash-is-rebuilding-its-engineering-interviews-around-ai-7molfavfy):
-  format and criteria. Official, read second-hand, about 19 March 2026.
+- [daily.dev summary](https://daily.dev/posts/why-doordash-is-rebuilding-its-engineering-interviews-around-ai-7molfavfy):
+  the format. Official, second-hand, about 19 March 2026.
 - [DoorDash careers blog](https://careersatdoordash.com/blog/doordash-is-rebuilding-its-engineering-interviews-around-ai/):
-  the original; it returned 403 to us.
-- [aceround](https://www.aceround.app/blog/doordash-ai-assisted-engineering-interview/): the five signals and the
-  pilot. Summary of the official post, collected November 2026.
-- [aced.io, DoorDash guide](https://www.aced.io/guides/doordash-software-engineer-interview): matching examples. Prep
-  site, 2026.
-- [PracHub, DoorDash AI-assisted onsite](https://prachub.com/interview-experiences/doordash-software-engineer-interview-experience-four-round-onsite-with-an-ai-assisted-coding-round):
+  returned 403 to us.
+- [aceround](https://www.aceround.app/blog/doordash-ai-assisted-engineering-interview/): signals, pilot. Summary of
+  the post, November 2026.
+- [aced.io](https://www.aced.io/guides/doordash-software-engineer-interview): matching examples. Prep site, 2026.
+- [PracHub, AI-assisted onsite](https://prachub.com/interview-experiences/doordash-software-engineer-interview-experience-four-round-onsite-with-an-ai-assisted-coding-round):
   partial refunds, latency, ten options. One report, 2026.
-- [PracHub, two refund services](https://prachub.com/interview-questions/build-two-interacting-services-that-carry-out-a-realistic-refund-flow)
-  and [three over HTTP](https://prachub.com/interview-questions/build-a-three-service-refund-workflow-over-http): the
-  state machine and the integration test. Several reports, 2026.
-- [PracHub, timeout refund workflow](https://prachub.com/coding-questions/implement-timeout-refund-workflow): emitted
-  refunds first; the key. One report, summary, June 2026.
-- [PracHub, DoorDash four rounds](https://prachub.com/interview-experiences/doordash-software-engineer-interview-experience-four-rounds-debugging-food-review-design-ai-coding-with-a-dag-bq):
-  the decision DAG and what to watch. One report, November 2026.
-- [PracHub AI-assisted listing](https://prachub.com/ai-assisted): the April 2026 over-staging report. One report; our
-  notes do not record its page.
-- [CodeRabbit](https://www.coderabbit.ai/blog/state-of-ai-vs-human-code-generation-report): error handling, behind t6.
-  Vendor study, 17 December 2025.
-- [Tambon et al.](https://arxiv.org/abs/2403.08937): bug categories, behind t5. Study, abstract read, March 2024.
-- Our one-shot runs: two models, 43 checks, a valid run and a discarded first run. Our data, 30 November 2026.
+- [PracHub, two services](https://prachub.com/interview-questions/build-two-interacting-services-that-carry-out-a-realistic-refund-flow)
+  and [three](https://prachub.com/interview-questions/build-a-three-service-refund-workflow-over-http): the
+  integration test. Several reports, 2026.
+- [PracHub, timeout workflow](https://prachub.com/coding-questions/implement-timeout-refund-workflow): the key. One
+  report, June 2026.
+- [PracHub, four rounds](https://prachub.com/interview-experiences/doordash-software-engineer-interview-experience-four-rounds-debugging-food-review-design-ai-coding-with-a-dag-bq):
+  the DAG, what to watch. One report, November 2026.
+- [PracHub listing](https://prachub.com/ai-assisted): over-staging. One report, April 2026; page not recorded.
+- [CodeRabbit](https://www.coderabbit.ai/blog/state-of-ai-vs-human-code-generation-report): behind t6. Vendor study,
+  17 December 2025.
+- [Tambon et al.](https://arxiv.org/abs/2403.08937): behind t5. Study, March 2024.
+- Our one-shot runs: 43 checks, two runs. Our data, 30 November 2026.
