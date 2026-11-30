@@ -196,7 +196,7 @@ The reference's 11 lines are 7 asked and 4 assumed. Its dropdowns, lines 17 to 2
 - Questions said with the code they change.
 - The stop at minute 8.
 
-<Callout title="Trap: the requirements part eats the round" tone="orange" icon="triangle-alert">
+<Callout title="Trap: the requirements part eats the round" tone="orange" icon="alert-triangle">
   One candidate's report says they spent too long on requirements. Stop at 8 minutes and mark the rest assumed.
 </Callout>
 
@@ -260,7 +260,7 @@ python3 -m wrenlib "GET /books?genre=crime"           # status 400, invalid_para
 - "Before pagination", said before the AI writes it.
 - `fold` and `ParamError` reused, not rewritten.
 
-<Callout title="Traps: filtering one page, and OR between the dropdowns" tone="orange" icon="triangle-alert">
+<Callout title="Traps: filtering one page, and OR between the dropdowns" tone="orange" icon="alert-triangle">
   Both reported (several reports). Filtering while the page is built shows 2 of 3 `harbour` titles, with `total` 57;
   the team's tests catch it. `any()` over the dropdowns gives 16 rows for mystery with audiobook, not 1; no team test
   sets both.
@@ -385,7 +385,7 @@ python3 -m unittest tests.test_books_api -v              # Ran 12 tests ... OK, 
 - What you checked first, and why.
 - Five numbers checked against a second source.
 
-<Callout title="Traps: fixing it where the ticket points, and counting the page" tone="orange" icon="triangle-alert">
+<Callout title="Traps: fixing it where the ticket points, and counting the page" tone="orange" icon="alert-triangle">
   Reported (one to three reports): duplicated filter logic, aggregating after pagination, a changed response. Filters
   copied into `metrics.py` with `lower()` drift: `q=calderon` shows 4 rows above 0 titles. A summary of `page_rows`
   changes as you page.
@@ -480,7 +480,7 @@ python3 -m unittest discover -s checks -t .                                   # 
 - The fixture explained book by book.
 - The mutation shown, not claimed.
 
-<Callout title="Trap: the blind fixture" tone="orange" icon="triangle-alert">
+<Callout title="Trap: the blind fixture" tone="orange" icon="alert-triangle">
   A fixture where every book matches every filter passes with LIB-212 put back. Only the two mutation checks see it.
 </Callout>
 
