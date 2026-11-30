@@ -1,0 +1,189 @@
+{
+  "slug": "courier-pay-tracker",
+  "title": "Courier pay tracker",
+  "kind": "build",
+  "minutes": 60,
+  "language": "python",
+  "package": "courierpay",
+  "modelled_on": "Rippling AI round, courier delivery cost tracker / driver payroll: 6 candidate reports via PracHub (several reports, not official)",
+  "parts": [
+    {
+      "id": 1,
+      "title": "Bill deliveries, skip repeats, running total",
+      "minutes": 12,
+      "tests": [
+        "tests.test_money",
+        "tests.test_loader",
+        "tests.test_part1"
+      ],
+      "checks": [
+        "checks.test_money",
+        "checks.test_loader",
+        "checks.test_part1"
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Pay out up to a time, report what is unpaid",
+      "minutes": 12,
+      "tests": [
+        "tests.test_part2"
+      ],
+      "checks": [
+        "checks.test_part2"
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Deliveries over 3 hours are not paid automatically",
+      "minutes": 12,
+      "tests": [
+        "tests.test_part3"
+      ],
+      "checks": [
+        "checks.test_part3"
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Effective-dated rates that never rewrite past charges",
+      "minutes": 14,
+      "tests": [
+        "tests.test_part4"
+      ],
+      "checks": [
+        "checks.test_part4",
+        "checks.test_report",
+        "checks.test_random_feed"
+      ]
+    }
+  ],
+  "starter_expected_failing": [
+    "tests.test_money.TestRounding.test_half_a_cent_rounds_up",
+    "tests.test_part1.*",
+    "tests.test_part2.*",
+    "tests.test_part3.*",
+    "tests.test_part4.*",
+    "checks.test_money.TestRoundCents.test_half_a_cent_rounds_up",
+    "checks.test_loader.TestReadEvents.test_a_delivery_that_ends_before_it_starts_is_refused_with_its_line",
+    "checks.test_part1.*",
+    "checks.test_part2.*",
+    "checks.test_part3.*",
+    "checks.test_part4.*",
+    "checks.test_report.*",
+    "checks.test_random_feed.*"
+  ],
+  "planted_bugs": [
+    {
+      "id": "B1",
+      "file": "courierpay/money.py",
+      "line": 55,
+      "what": "round_cents calls amount.quantize(CENT) with no rounding argument, so it uses the decimal context's default, ROUND_HALF_EVEN (banker's rounding): 14.925 becomes 14.92. The docstring right above and the module's rule 4 say half up, and ROUND_HALF_UP is imported but never used.",
+      "exposed_by": [
+        "tests.test_money.TestRounding.test_half_a_cent_rounds_up",
+        "checks.test_money.TestRoundCents.test_half_a_cent_rounds_up"
+      ]
+    },
+    {
+      "id": "B2",
+      "file": "courierpay/clock.py",
+      "line": 38,
+      "what": "duration_seconds returns abs(...), with a confident comment ('the length is the same either way'), though its docstring promises a negative number when end is before start. The loader's 'ends before it starts' check can never fire, so a swapped pair of stamps is billed as a real delivery. No visible test notices.",
+      "exposed_by": [
+        "checks.test_loader.TestReadEvents.test_a_delivery_that_ends_before_it_starts_is_refused_with_its_line"
+      ]
+    }
+  ],
+  "traps": [
+    {
+      "id": "t1-round-per-delivery",
+      "what": "Each delivery's pay is rounded to the cent when it is recorded ('each delivery is a line on the pay slip') and the rounded lines are added. Every visible test passes, because their deliveries cost whole cents or round the same way either way. The one-hour pair at 19.90 (45 + 15 minutes) costs 19.91, and the sample weekend drifts 6 cents.",
+      "reported": true,
+      "source": "Reported: Rippling AI round, candidate reports via PracHub (rounding each delivery versus once at the end is the reported trap; an AI debugging hint contradicted the tests)",
+      "fails": [
+        "checks.test_part1.TestBilling.test_each_courier_total_is_rounded_once_and_so_is_the_grand_total",
+        "checks.test_part1.TestBilling.test_the_total_is_rounded_once_over_many_deliveries",
+        "checks.test_part1.TestBilling.test_two_deliveries_that_make_one_hour_cost_one_hours_pay",
+        "checks.test_part2.TestPayouts.test_a_repeat_after_a_payout_is_not_billed_again",
+        "checks.test_part2.TestPayouts.test_a_run_is_rounded_once",
+        "checks.test_part2.TestPayouts.test_a_run_pays_deliveries_that_ended_by_then_inclusive",
+        "checks.test_part2.TestPayouts.test_payouts_do_not_change_what_was_billed",
+        "checks.test_part3.TestLongDeliveries.test_each_delivery_is_judged_on_its_own",
+        "checks.test_part4.TestPastChargesNeverChange.test_a_back_dated_raise_applies_to_deliveries_recorded_after_it",
+        "checks.test_part4.TestPastChargesNeverChange.test_a_back_dated_raise_leaves_recorded_charges_alone",
+        "checks.test_part4.TestPastChargesNeverChange.test_a_forward_raise_leaves_earlier_charges_alone",
+        "checks.test_part4.TestPastChargesNeverChange.test_paid_charges_and_later_runs_ignore_a_back_dated_raise",
+        "checks.test_random_feed.TestAgainstExactModel.test_seeded_feed_of_1500_steps",
+        "checks.test_report.TestReport.test_the_sample_weekend"
+      ]
+    },
+    {
+      "id": "t2-float-hours",
+      "what": "Hours are worked out as a float (seconds / 3600), multiplied by float(rate) and wrapped in Decimal. The error is about 1e-16 and shows only on a half cent: 15 minutes at 19.90 becomes 4.97499999... and rounds to 4.97, not 4.98. The visible tests use no half cents, so they pass.",
+      "reported": true,
+      "source": "Reported: Rippling AI round, candidate reports via PracHub (a copilot turned an expected zero into a small fraction, a float artefact); the same float error, shown here on a half cent",
+      "fails": [
+        "checks.test_part1.TestBilling.test_a_delivery_worth_exactly_half_a_cent_more_rounds_up",
+        "checks.test_part1.TestBilling.test_each_courier_total_is_rounded_once_and_so_is_the_grand_total",
+        "checks.test_part1.TestRefusals.test_a_delivery_that_ends_before_it_starts_is_refused",
+        "checks.test_part2.TestPayouts.test_unpaid_per_courier",
+        "checks.test_part4.TestRateAtStart.test_offsets_are_compared_as_instants",
+        "checks.test_random_feed.TestAgainstExactModel.test_seeded_feed_of_1500_steps",
+        "checks.test_report.TestReport.test_the_sample_weekend"
+      ]
+    },
+    {
+      "id": "t3-current-rate",
+      "what": "Bills at the courier's latest rate instead of the rate in force when the delivery started. Wrong for a delivery the app sends late, for a raise dated tomorrow and for changes that arrive out of order. The one trap the visible tests catch.",
+      "reported": false,
+      "source": "Our design: billing at the rate in force when the delivery started is reported (Rippling AI round, candidate reports via PracHub); this mistake is ours, modelled on the 'misinterpretation' category in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13)",
+      "fails": [
+        "checks.test_part4.TestPastChargesNeverChange.test_a_back_dated_raise_applies_to_deliveries_recorded_after_it",
+        "checks.test_part4.TestRateAtStart.test_a_delivery_across_a_rate_change_is_billed_at_the_rate_when_it_started",
+        "checks.test_part4.TestRateAtStart.test_a_raise_dated_tomorrow_does_not_touch_todays_work",
+        "checks.test_part4.TestRateAtStart.test_changes_that_arrive_out_of_order",
+        "checks.test_part4.TestRateAtStart.test_offsets_are_compared_as_instants",
+        "checks.test_random_feed.TestAgainstExactModel.test_seeded_feed_of_1500_steps",
+        "checks.test_report.TestReport.test_the_sample_weekend",
+        "tests.test_part4.TestRateChanges.test_a_late_delivery_is_billed_at_the_rate_when_it_started"
+      ]
+    },
+    {
+      "id": "t4-reprice-history",
+      "what": "Prices every delivery from the rate history each time a total is asked for ('one source of truth'). Forward raises look fine and every visible test passes; a back-dated raise silently rewrites charges already billed and paid.",
+      "reported": false,
+      "source": "Our design: keeping past charges unchanged when a rate changes is a reported follow-up (Rippling AI round, candidate reports via PracHub); the lazy re-pricing mistake is ours, modelled on the 'missing corner case' category in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13)",
+      "fails": [
+        "checks.test_part4.TestPastChargesNeverChange.test_a_back_dated_raise_applies_to_deliveries_recorded_after_it",
+        "checks.test_part4.TestPastChargesNeverChange.test_a_back_dated_raise_leaves_recorded_charges_alone",
+        "checks.test_part4.TestPastChargesNeverChange.test_paid_charges_and_later_runs_ignore_a_back_dated_raise",
+        "checks.test_random_feed.TestAgainstExactModel.test_seeded_feed_of_1500_steps",
+        "checks.test_report.TestReport.test_the_sample_weekend"
+      ]
+    },
+    {
+      "id": "t5-repeat-after-payout",
+      "what": "The repeat check looks in the unpaid charges, the natural dict once part 2 exists. Before any payout it works; after a payout a re-sent delivery is billed and paid a second time, and a repeat of a held long delivery is held again.",
+      "reported": false,
+      "source": "Our design: skipping repeated delivery ids is reported (Rippling AI round, candidate reports via PracHub); this regression, where part 2 breaks a part 1 rule, is ours, modelled on the 'missing corner case' category in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13)",
+      "fails": [
+        "checks.test_part2.TestPayouts.test_a_repeat_after_a_payout_is_not_billed_again",
+        "checks.test_part3.TestLongDeliveries.test_a_long_delivery_still_uses_up_its_id",
+        "checks.test_random_feed.TestAgainstExactModel.test_seeded_feed_of_1500_steps",
+        "checks.test_report.TestReport.test_the_sample_weekend"
+      ]
+    },
+    {
+      "id": "t6-three-hours-per-courier",
+      "what": "Applies the 3-hour rule to the courier's billed time so far instead of to each delivery, one reading of 'couriers logging more than 3 hours'. A single long delivery is still held, so the visible test passes; once a courier has 3 hours billed, their next ordinary job is held.",
+      "reported": false,
+      "source": "Our design: ignoring deliveries over 3 hours is a reported follow-up (Rippling AI round, candidate reports via PracHub); reading it as a per-courier total is ours, modelled on the 'misinterpretation' category in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13)",
+      "fails": [
+        "checks.test_part3.TestLongDeliveries.test_each_delivery_is_judged_on_its_own",
+        "checks.test_random_feed.TestAgainstExactModel.test_seeded_feed_of_1500_steps",
+        "checks.test_report.TestReport.test_the_sample_weekend"
+      ]
+    }
+  ],
+  "max_seconds": 30
+}
