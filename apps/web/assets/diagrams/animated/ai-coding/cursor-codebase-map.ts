@@ -48,7 +48,7 @@ const COLUMNS: { id: string; title: string; tone: LayoutTone; cells: Partial<Rec
     id: "p1",
     title: "Part 1",
     tone: "blue",
-    cells: { cursor: "RK-41, close()", tests: "a 3-row trace" },
+    cells: { cursor: "RK-41, docstring", tests: "a 3-row trace" },
   },
   {
     id: "p2",

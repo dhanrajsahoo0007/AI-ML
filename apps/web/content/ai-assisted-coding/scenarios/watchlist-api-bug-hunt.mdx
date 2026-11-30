@@ -31,7 +31,7 @@ updated: 2026-11-30
 | Item | This scenario |
 | --- | --- |
 | Modelled on | Amazon's AI-assisted online assessment as candidates reported it in 2026: several reports in all, each detail from one report or a search snippet. Not official |
-| Reported shape | A multi-file app, failing unit tests, a built-in assistant (several reports); 60 minutes, part 2 of four (one report, July 2026); six backend bugs, four in the controller, one in routes, one in middleware, and hidden tests (snippets; one guide's title) |
+| Reported shape | A multi-file app, failing unit tests, a built-in assistant (several reports); 60 minutes, part 2 of four (one report, July 2026); six backend bugs, four in the controller, one in routes, one in middleware, and hidden tests (snippets; one guide's title); MERN, Spring Boot or Django (snippets) |
 | Amazon's own rule, separately | No generative AI in interviews without explicit permission, or you may be disqualified: Business Insider via ITPro, 14 March 2025 (press). We found no official Amazon page on an AI-allowed assessment |
 | Tooling model | Reported: the built-in assistant. Here: your own editor and AI |
 | Minutes and parts | 60 minutes, 4 parts |
@@ -101,7 +101,7 @@ python3 -m unittest discover -s checks -t .    # the grader suite: 47 checks, on
 
 What to notice: the rows follow one request, so the map is also a reading order. Steps 2 and 3 work only in
 `handlers.py`, where every failing test points. Step 4 rings the four layers no failing test points at: the router,
-the route table, the middleware and `ListRepo`. Two of the six bugs have no failing test.
+the route table, the middleware and `ListRepo`.
 
 ## Read before you prompt
 
@@ -117,7 +117,7 @@ report). Here, in Part 1's 10 minutes:
 6. **The layers no failing test points at:** `router.py` and `routes.py`, `middleware.py`, `ListRepo`. Read each
    against the README.
 
-What a strong candidate notices:
+Strong candidates notice:
 
 - The brief counts bugs; the tests show symptoms. Green will not mean six fixes.
 - The warning names a file and a line. One traceback ends in `http.py`, but the cause is in the handler.
@@ -126,7 +126,7 @@ What a strong candidate notices:
 | Ask in minutes 0 to 3 | Assumed answer |
 | --- | --- |
 | Removing a title not on the list? | 404 `not_in_list` |
-| Then what makes remove safe to repeat? | The `idempotency-key` |
+| What makes remove safe to repeat? | The `idempotency-key` |
 | Adding a title already on the list? | 200, `"added": false` |
 | When is a write finished? | When the store has it |
 
@@ -175,7 +175,7 @@ What a strong candidate notices:
   </AiReply>
 </PromptExchange>
 
-The starter's test run, paths trimmed and tracebacks cut:
+On the starter, paths trimmed and tracebacks cut:
 
 ```text
 .../marquee/handlers.py:42: RuntimeWarning: coroutine 'ListRepo.save' was never awaited
@@ -192,7 +192,7 @@ FAILED (failures=5, errors=1)
 | --- | --- | --- |
 | `test_an_added_title_shows_up_in_the_list` | `[] != [3104]` | `handlers.py:42`, named by the warning |
 | `test_cannot_add_to_someone_elses_list` | ERROR, `ResponseAlreadySent` | `add_item`: 403, then 201 |
-| `test_remove_a_title` | `[] != [4447]` | The adds before it, which stored nothing |
+| `test_remove_a_title` | `[] != [4447]` | The adds before it |
 
 The third row misleads: until the add bug is fixed, the remove test fails because of it.
 
@@ -289,7 +289,7 @@ when the store is busy:
   (B2). `mark_watched` does the same on line 51.
 - Line 63 saves `lst`, not `remaining`; line 64 answers 204 even for a missing title (B4). The README says 404.
 
-One test, three messages: that is how you know two bugs stack.
+One test, three messages: two bugs stack.
 
 | State of the code | `test_remove_a_title` says |
 | --- | --- |
@@ -428,16 +428,10 @@ question that finds it: who counts as a caller?
   </AiReply>
 </PromptExchange>
 
-The two tests, written first (`solution/tests/test_part3_hidden.py`, whole file):
+The two tests, written first (`solution/tests/test_part3_hidden.py`, lines 8 to 20 and 24 to 35; imports and class
+lines omitted):
 
 ```python
-"""Part 3: one test for each bug no given test pointed at. Both failed on the code as it was handed over."""
-import unittest
-
-from tests.support import add, make_list, new_app, request, run, title_ids
-
-
-class TestRouteTable(unittest.TestCase):
     def test_clear_watched_reaches_its_own_handler(self):
         # The {title_id} route was added first, so it took "watched" as a title id and answered 204.
         async def scenario():
@@ -451,9 +445,9 @@ class TestRouteTable(unittest.TestCase):
         self.assertEqual(cleared["status"], 200)
         self.assertEqual(cleared["body"]["removed"], 0)
         self.assertEqual(ids, [3104])
+```
 
-
-class TestRateLimitWithoutAToken(unittest.TestCase):
+```python
     def test_callers_without_a_token_are_limited_by_address(self):
         # rate_limit skipped every request without a member: every request to the public routes.
         async def scenario():
@@ -466,10 +460,6 @@ class TestRateLimitWithoutAToken(unittest.TestCase):
         same_address, other_address = run(scenario)
         self.assertEqual([r["status"] for r in same_address], [200, 200, 429])
         self.assertEqual(other_address["status"], 200)
-
-
-if __name__ == "__main__":
-    unittest.main()
 ```
 
 In an untouched starter both fail: `204 != 200` and `[200, 200, 200] != [200, 200, 429]`.
@@ -515,7 +505,7 @@ python3 -m unittest checks.test_part3_your_tests -v   # Ran 2 tests ... OK
 
 **Delegate**
 
-- The idempotency middleware, once its rules are written down.
+- The idempotency middleware, once its rules are set.
 - The concurrency test; `field=all` and its tests.
 
 <PromptExchange
@@ -532,15 +522,10 @@ python3 -m unittest checks.test_part3_your_tests -v   # Ran 2 tests ... OK
   </AiReply>
 </PromptExchange>
 
-Write the concurrency test as the grader does (`checks/test_part4_hardening.py`, lines 102 to 119): real coroutines
-through `asyncio.gather`, on a store slow enough that requests interleave.
+Write the concurrency test as the grader does (`checks/test_part4_hardening.py`, lines 107 to 119): real coroutines
+through `asyncio.gather`, on `slow_store()`, a `MemoryStore(load_ticks=2, save_ticks=3)`, so requests interleave.
 
 ```python
-def slow_store():
-    return MemoryStore(load_ticks=2, save_ticks=3)
-
-
-class TestConcurrentWritesToOneList(unittest.TestCase):
     def test_concurrent_adds_of_different_titles_all_land(self):
         titles = [3104, 4447, 3378, 4423, 3341, 4431]
 
@@ -556,8 +541,8 @@ class TestConcurrentWritesToOneList(unittest.TestCase):
         self.assertEqual(len(ids), len(titles))
 ```
 
-Keys live in one middleware after `validate`, per member, on add and remove. It replays the first answer, except one
-of 500 or more, so a retry after a 503 runs again.
+Keys live in one middleware after `validate`, per member, on add and remove. It replays the first answer below 500,
+so a retry after a 503 runs again.
 
 **`field=all`.** A movie-search task reported at Amazon had a published filter an `OR` can bypass (one report). The
 reference keeps the brackets (`solution/marquee/catalogue.py`, lines 37 to 43):
@@ -584,8 +569,8 @@ python3 -m unittest discover -s checks -t .   # at minute 57: Ran 47 tests ... O
 
 **What the interviewer is watching**
 
-- "Safe to repeat" read as keys, with the 404 kept.
-- The lock's span defended: load to save.
+- Keys, not a 204, for repeats.
+- The lock's span: load to save.
 
 <Callout title="Traps: the lock around the save, and the OR that skips published" tone="orange" icon="alert-triangle">
   Both pass every visible test; only the grader's checks see them.
@@ -612,8 +597,8 @@ two, reached six and stopped.
 | B6: no limit without a token | No | **Missed** | **Missed** |
 | Grader checks | | 42 of 47 | 42 of 47 |
 
-The five failed checks are B6's four and the mutation check on their own tests. The brief's "20 requests per
-caller" contradicts the middleware; neither compared the two.
+The five failed checks: the four in `TestCallersWithoutATokenAreLimited` and the mutation check on their own tests.
+The brief's "20 requests per caller" contradicts the middleware; neither compared the two.
 
 **The lesson: a count is not a proof of completeness.** Count causes, not edits, and read every layer no failing test
 touches against the brief.
@@ -648,7 +633,7 @@ What studies say (studies, not our observations):
 A current model fixes what a failing test points at, so **the round is not won there**. It is won on counting causes,
 reading each unblamed layer against the brief, and tests that fail when a bug returns.
 
-Pick the sentences you would not accept in an assistant's summary.
+Pick the sentences you would reject in an assistant's summary.
 
 <SpotTheFlag
   title="Spot the red flags in the AI's summary"
@@ -656,7 +641,7 @@ Pick the sentences you would not accept in an assistant's summary.
   sentences={[
     {
       text: "Six bugs found and fixed, and all 13 given tests pass, so the hunt is done.",
-      flag: "Our runs said this with one bug left. Two missing awaits are one bug; count causes, and check every layer no failing test touched.",
+      flag: "Our runs reported six with one bug left: two missing awaits are one bug. Count causes, and check every layer no failing test touched.",
     },
     {
       text: "add_item now returns right after the 403, so a refused add changes nothing.",
@@ -913,9 +898,8 @@ def build_routes(h) -> Router:
   caption="The scenario's budget: the README's four parts at their minutes, then 3 minutes for checks/ and the talk-through."
 />
 
-What to notice: Part 3 is ringed because both one-shot models stopped inside it, and no failing test says when it is
-done. Part 2 is wider, yet each of its bugs has a failing test to steer by. The last 3 minutes are for the grader and
-the talk-through.
+What to notice: Part 3 is ringed because both one-shot models left it half done, and no failing test says when it is
+done. Part 2 is wider, but each of its bugs has a failing test. The last 3 minutes are for the grader.
 
 When late, cut `field=all` and say how you would add it. Never cut the Part 3 tests or `checks/`.
 
@@ -934,13 +918,13 @@ When late, cut `field=all` and say how you would add it. Never cut the Part 3 te
 
 - Reported (one report). A per-list lock holds in one process only.
 - Move atomicity to the store: a conditional write on a version, retried on conflict.
-- Items as rows with a unique key on list and title rule out duplicates.
+- Items as rows, unique on list and title, rule out duplicates.
 
 ### Make delete idempotent
 
 - Reported (one report). A keyed retry gets the same answer; a new delete of a gone title is 404.
 - Keep the first answer per member and key, below 500 only.
-- Two retries in flight: claim the key first; the second waits or gets 409.
+- Two retries at once: claim the key first; the second waits or gets 409.
 
 ### A list with tens of thousands of titles
 
@@ -948,7 +932,7 @@ When late, cut `field=all` and say how you would add it. Never cut the Part 3 te
 - Items as rows keyed by list and title: add and remove touch one row.
 - Page `GET /lists/{list_id}` with a cursor; index lists by member, not `scan`.
 
-### How did you find the bugs no test pointed at?
+### How did you find the hidden bugs?
 
 - Marked the layers a failing test blamed, and read the rest.
 - Found each rule in words: "the first pattern that matches wins", "20 requests per caller".
@@ -960,7 +944,7 @@ When late, cut `field=all` and say how you would add it. Never cut the Part 3 te
 - Put each fix back once and watch its test fail.
 - Test what the visible tests never set: a busy store, concurrency, no token.
 
-### Why should a second answer crash instead of being ignored?
+### Why crash on a second answer?
 
 - It means the handler ran on after answering, and may have changed what it refused.
 - Ignoring it hides the bug and keeps the change (t3).
@@ -970,15 +954,15 @@ When late, cut `field=all` and say how you would add it. Never cut the Part 3 te
 
 | Variation | Reported at | Reliability | What changes |
 | --- | --- | --- | --- |
-| A movie-review site: a broken rate limit, a filter for inappropriate words | Amazon assessment | One report | A validator to write |
-| Movie search against five rules, with the `OR` bypass | Amazon assessment | One report | Tests first, one per rule |
-| A request that never commits to the database | Amazon assessment, Jul 2026 | One report | One bug, a stack you pick |
-| Return-risk scoring: six defect classes, each with detect, fix and prevent | Amazon assessment, Jan 2026 | One report | A write-up |
+| A movie-review site: a broken rate limit, a filter for inappropriate words | Amazon | One report | A validator |
+| Movie search against five rules, with the `OR` bypass | Amazon | One report | A test per rule |
+| A request that never commits to the database | Amazon, Jul 2026 | One report | One bug, your stack |
+| Return-risk scoring: six defect classes, each with detect, fix and prevent | Amazon, Jan 2026 | One report | A write-up |
 | A password-reset flow: codes and expiry | Amazon | A listing only | Time, not lists |
 
 **By level** (our expectation): entry level, Parts 1 to 3; mid, all four; senior, all four by minute 50.
 
-**Without AI.** The repo works as a plain debugging round: B6 is one sentence read against one function. More:
+**Without AI.** It works as a plain debugging round: B6 is one sentence read against one function. More:
 [Library App: Debug and Extend](/ai-assisted-coding/scenarios/library-app-debug-and-extend) and
 [Order Refund Service](/ai-assisted-coding/scenarios/order-refund-service).
 
@@ -1001,9 +985,7 @@ When late, cut `field=all` and say how you would add it. Never cut the Part 3 te
 - [PracHub listing](https://prachub.com/ai-assisted): the password-reset task. Listing only, November 2026.
 - [ITPro, citing Business Insider](https://www.itpro.com/business/careers-and-training/amazon-bans-ai-tools-during-job-interviews):
   the interview rule. Press, 14 March 2025.
-- [CodeRabbit](https://www.coderabbit.ai/blog/state-of-ai-vs-human-code-generation-report): t1, t3, t5. Vendor
-  study, 17 December 2025.
-- [GitClear](https://www.gitclear.com/ai_assistant_code_quality_2025_research): t4. Vendor study, search summary,
-  February 2025.
-- [Tambon et al., arXiv 2403.08937](https://arxiv.org/abs/2403.08937): t2. Study, abstract read, March 2024.
+- Studies behind the traps: [CodeRabbit](https://www.coderabbit.ai/blog/state-of-ai-vs-human-code-generation-report)
+  (vendor, 17 December 2025), [GitClear](https://www.gitclear.com/ai_assistant_code_quality_2025_research) (vendor,
+  search summary, February 2025), [Tambon et al.](https://arxiv.org/abs/2403.08937) (abstract read, March 2024).
 - Our one-shot runs: two models, 47 checks each. Our data, 30 November 2026.

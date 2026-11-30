@@ -2,7 +2,7 @@ import type { LayoutShape, LayoutSpec } from "@/components/diagrams/types";
 
 // The watch-list bug hunt's 60 minutes, from the README's parts: 10 + 20 + 15 + 12 = 57, and the last 3 for one run
 // of checks/ and the talk-through. Widths are to scale, as in sixty-minute-plan.ts: 12 units per minute from x = 50,
-// minus a 2-unit gap so boxes never touch. Part 3 is ringed: both one-shot models stopped before finishing it.
+// minus a 2-unit gap so boxes never touch. Part 3 is ringed: both one-shot models left it half done.
 const X0 = 50;
 const PER_MIN = 12;
 const BAR_Y = 44;

@@ -31,17 +31,17 @@ updated: 2026-11-30
 | Item | This scenario |
 | --- | --- |
 | Modelled on | A Coinbase onsite round, AI expected: find a bug, a feature, review a pull request, debug a production issue, on an in-memory table whose query returns a forward-only cursor. One detailed report (April 2026) plus question pages; nothing official |
-| Sources disagree | Part 2 talked through (the write-up) or built (a question page). We build it, so it can be graded |
+| Sources disagree | Part 2 talked through (the write-up) or built (a question page). We build it, so it can be graded; a talk-through still opens it |
 | Tooling | AI expected, tool not named. Here: your own editor and AI |
 | Minutes and parts | 60: 6 to read, then 12, 12, 18 and 12 |
-| What is graded | A trace of the bug, a total order, a ranked review with evidence, an incident timeline |
+| What is graded | Reported (question page): a concrete trace of the bug, and keyset pages. Ours: a ranked review, a timeline |
 | What is ours | `rowkit`, Quaymark, all code and data, the 7 planted review findings, the 6 traps |
 
 New here? Read [How the Round Works](/ai-assisted-coding/guide/how-the-round-works).
 
 ## The codebase
 
-The folder is the repository with PR #57 already applied. `PR.patch` is its diff: **4 files, 145 lines added, 5
+The folder is the repository with PR #57 applied. `PR.patch` is its diff: **4 files, 145 lines added, 5
 removed.**
 
 <FileTree
@@ -238,7 +238,7 @@ python3 -m rowkit data/transfers.json acct-brindle --totals   # settled 783.19; 
 
 ## Part 2: Order, limit and keyset page tokens
 
-**The skill: extending a contract.** The code is short; the decisions are not: ties, what a token says, old tokens.
+**The skill: extending a contract.** The code is short; the decisions are not.
 
 **Goal.** `order_by` and `limit`; pages in the query's order; tokens that name the last row returned.
 
@@ -290,7 +290,7 @@ only when something is written between requests. An offset counts rows that move
 that no insert or delete moves. That is also Part 4's fix.
 
 Keyset needs a **total order**: 58 of the 72 sample transfers share their second with another on the same account.
-Ties go to `id`, in the sort's direction. The solution's tie test:
+Ties go to `id`, in the sort's direction. The solution's tie test (`solution/tests/test_pages.py`):
 
 ```python
     def test_a_tie_across_a_page_boundary(self):
@@ -351,7 +351,7 @@ python3 -m rowkit data/transfers.json acct-fernhill --page-size 5    # the same 
 
 ## Part 3: Review PR #57, the AI-written snapshot pull request
 
-**The skill: reviewing.** All six of the PR's tests pass. The review tests each claim, then ranks what breaks.
+**The skill: reviewing.** All six PR tests pass; the review tests each claim, then ranks what breaks.
 
 **Goal.** `REVIEW.md`: a verdict, ranked comments with evidence, the three blockers fixed.
 
@@ -557,8 +557,8 @@ The tests behind "all pass", and a second token codec:
 | F6 | Should-fix | `snapshot.py:50` | Duplicate codec; not URL-safe | `test_resume_tokens_are_url_safe` |
 | N1 | Nit | `snapshot.py:16` | `import copy` unused | Reading |
 
-**Ranking.** A blocker returns wrong or foreign rows today: F2 leaks another merchant's data, F3 recreates the
-incident where exports will use it. F4 hurts over days, so it is a blocker only if every export will use snapshots.
+**Ranking.** A blocker returns wrong or foreign rows today: F2 leaks another merchant's data; F3 recreates the
+incident where exports will use it. F4 hurts over days: a blocker only if every export uses snapshots.
 
 **One proof per blocker**, each failing on the PR as opened. F1 and F2, from the solution's `tests/test_snapshot.py`:
 
@@ -579,8 +579,8 @@ incident where exports will use it. F4 hurts over days, so it is a blocker only 
             other.cursor(resume=cur.resume_token())
 ```
 
-For F3, use the grader's test. The solution's own resume test deletes one row and inserts one before the resume
-point; under an offset they cancel out, so it passes on the PR.
+For F3, use the grader's test from `checks/test_part3.py`. The solution's own resume test deletes one row and inserts
+one before the resume point; under an offset they cancel out, so it passes on the PR.
 
 ```python
     def test_resume_after_a_delete_skips_nothing(self):
@@ -648,7 +648,8 @@ Lead with the verdict: request changes, for F1 to F3.
 
 - The tests that write between page requests.
 
-The comfortable reading is "Part 2 fixed pagination". It did not: `statements.py` never used `rowkit.pages`.
+The comfortable reading is "Part 2 fixed pagination". It did not: `statements.py` never used `rowkit.pages`
+(starter, lines 14 to 23):
 
 ```python
 def statement_page(table, account: str, token: str | None = None, page_size: int = 50) -> Page:
@@ -692,7 +693,7 @@ def statement_page(table, account: str, token: str | None = None, page_size: int
     return paginate(statement_query(table, account), page_size, token)
 ```
 
-The proof writes between page requests (`solution/tests/test_statements.py`):
+The proof (`solution/tests/test_statements.py`):
 
 ```python
     def test_a_new_transfer_at_the_top_is_not_a_duplicate(self):
@@ -745,18 +746,19 @@ cursor bugs, passed Part 2, requested changes, and fixed F1 and F3. What our run
 | F6, N1 | URL safety as a nit; N1 missed | Should-fix; N1 raised |
 | Part 4 | Said it reproduced the duplicate and derived the miss by hand | Explained and fixed |
 
-Both found a real defect we did not plant: a `Decimal` filter loses its type in the token, so a resumed cursor
-returns nothing (our review folds it into F6). The small model's plain "derived by hand" beats a confident timeline.
+Both also raised, as a separate finding, the second half of F6: a `Decimal` filter loses its type in the
+token, so a resumed cursor returns nothing. Our findings list keeps it inside F6. The small model's plain "derived by hand" beats a confident timeline.
 
-What candidates report, and the wrong fixes in `traps/` (neither run's final code failed their checks):
+What candidates report (one detailed report plus question pages), and the wrong fixes in `traps/`. Neither run's
+final code failed their checks.
 
 | Trap | Source | Caught by | Team tests |
 | --- | --- | --- | --- |
-| t1 Fix the loop | Reported bug shape (one report plus a question page); fix ours | `TestPeek`, 3 checks | Miss it |
-| t2 Copy the list | Reported PR flaw (same sources) | `TestSnapshotIsolation`, 3 checks | Miss it |
+| t1 Fix the loop | The reported bug shape; the fix is ours | `TestPeek`, 3 checks | Miss it |
+| t2 Copy the list | The reported PR flaw | `TestSnapshotIsolation`, 3 checks | Miss it |
 | t3 Copy at first read | Ours; Tambon et al. | `test_insert_after_open_is_not_seen`, 4 more | Miss it |
-| t4 Offset renamed | Keyset wanted (question page) | `test_resume_after_a_delete_skips_nothing`, 6 more | Miss it |
-| t5 No tie-break | Shared timestamps (one report) | `test_rows_sharing_a_value_page_exactly_once`, 12 more | 3 fail |
+| t4 Offset renamed | Graders want keyset; renaming is ours | `test_resume_after_a_delete_skips_nothing`, 6 more | Miss it |
+| t5 No tie-break | Shared timestamps (a second report, June 2026) | `test_rows_sharing_a_value_page_exactly_once`, 12 more | 3 fail |
 | t6 Anchor lookup | Ours, from the ops note | `test_last_row_of_a_page_deleted_before_the_next_request` | Miss it |
 
 What studies say (studies, not our observations):
@@ -1191,7 +1193,7 @@ def take(table, predicate) -> list[dict]:
 
 **What you would say about production**
 
-- Any endpoint that pages live data by offset has this incident: audit them.
+- Audit every endpoint that pages live data by offset.
 - Accept version 1 tokens for one page, watch their rate fall to 0, then remove the offset path.
 - Tell the three merchants and re-run their exports; the fix does not repair files already downloaded.
 
@@ -1269,7 +1271,7 @@ When late, leave F4 to F6 as comments. Never cut a blocker's failing test, the t
 
 - **Coinbase, Backend Senior+, June 2026** (one report, summary): shared timestamps break two-way cursor pages; then
   sort by amount without breaking old clients. Part 2 becomes the round.
-- **Google pilot, L3 and L4** (press via a newsletter): fix bugs, add a feature, speed it up; Gemini only.
+- **Google pilot, L3 and L4** (press, May 2026, via a newsletter): fix bugs, add a feature, speed it up; Gemini only.
 - **Airbnb** (several reports): a repo plus 3 pull requests; depth per issue beats count. Review only.
 
 **By level** (our view): junior, Parts 1 and 2; senior, all four; staff, all four plus signed tokens and the rollout.

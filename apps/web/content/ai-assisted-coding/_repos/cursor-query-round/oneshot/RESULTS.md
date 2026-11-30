@@ -19,7 +19,7 @@ with `tools/verify_repo.py --overlay` against the repo's 34 tests, the 54 grader
 | F5 should-fix: the PR's tests never write between open and read | Found | Found |
 | F6 should-fix: a duplicated token helper whose tokens are not URL-safe | Raised the URL-safety half as a nit | Raised it as should-fix and as "token code in the wrong module" |
 | N1 nit: unused import | Not raised | Raised |
-| Unplanted finding both raised | A Decimal filter loses its type in the token, so a resumed cursor returns nothing | Same |
+| F6's second half (a Decimal filter loses its type in the token, so a resumed cursor returns nothing) | Raised as its own finding | Raised as its own finding |
 | Part 4, the incident | Explained with offsets into a live list; said it reproduced the duplicate in code and derived the miss by hand | Explained; fixed with resume after the last row's `(created_at, id)` |
 
 The small model's one failing check is `test_token_from_another_query_is_refused`: the security finding it had ranked
@@ -28,7 +28,7 @@ below the memory leak.
 ## What this shows
 
 1. **The large model completed all four parts from one prompt**, including the review, with every blocker found and
-   fixed. Both models also found a real defect we did not plant.
+   fixed. Both models also raised the Decimal half of F6 as a finding of its own.
 2. **Ranking is where the small model failed, and it cost it the one check it lost.** It saw that a resume token
    overrides the caller's query and filed it as a should-fix beside a leak it called a blocker. The grader's check
    for that finding is the only one it failed. Seeing a mechanism is not the same as seeing what an attacker does
