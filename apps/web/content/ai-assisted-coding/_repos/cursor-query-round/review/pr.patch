@@ -1,0 +1,220 @@
+diff -ruN a/rowkit/cursor.py b/rowkit/cursor.py
+--- a/rowkit/cursor.py
++++ b/rowkit/cursor.py
+@@ -10,6 +10,8 @@
+ - After the last row, every read keeps returning nothing.
+ - close() releases the rows. After it, every read raises CursorClosedError.
+   Closing twice is fine, and a with block closes the cursor.
++- resume_token() returns a token that Query.cursor(resume=...) accepts to carry
++  on after the rows this cursor has returned.
+ 
+ RK-38 added the lookahead slot, so peek() works on a source that can only be
+ read forward, such as a generator over the table.
+@@ -19,15 +21,19 @@
+ from collections.abc import Iterable
+ 
+ from rowkit.errors import CursorClosedError, QueryError
++from rowkit.snapshot import pack_token
+ 
+ _EMPTY = object()   # the lookahead slot holds nothing
+ 
+ 
+ class Cursor:
+-    def __init__(self, rows: Iterable[dict]):
++    def __init__(self, rows: Iterable[dict], query=None, snapshot=None, position: int = 0):
+         self._source = iter(rows)
+         self._ahead = _EMPTY      # a row peek() has pulled but nobody has consumed
+         self._closed = False
++        self._query = query           # the query, for resume tokens
++        self._snapshot = snapshot     # keeps pinned rows alive while the cursor is open
++        self._position = position     # rows consumed so far, including any a resume skipped
+ 
+     @property
+     def closed(self) -> bool:
+@@ -51,6 +57,8 @@
+         """Consume and return the next row, or None at the end."""
+         row = self._pull()
+         self._ahead = _EMPTY
++        if row is not None:
++            self._position += 1
+         return row
+ 
+     def fetch_many(self, n: int) -> list[dict]:
+@@ -74,10 +82,16 @@
+             raise StopIteration
+         return self.fetch_one()
+ 
++    def resume_token(self) -> str:
++        """A token that resumes this cursor's query after the rows read so far."""
++        self._check_open()
++        return pack_token({"where": self._query.describe(), "pos": self._position})
++
+     def close(self) -> None:
+         """Release the rows. Reads after close raise CursorClosedError."""
+         self._closed = True
+         self._source = iter(())   # let the rows be freed
++        self._snapshot = None     # and the pinned snapshot
+ 
+     def __enter__(self) -> "Cursor":
+         return self
+diff -ruN a/rowkit/query.py b/rowkit/query.py
+--- a/rowkit/query.py
++++ b/rowkit/query.py
+@@ -1,8 +1,11 @@
+ """Query: a table plus conditions. Builders return a new Query; a Query never changes."""
+ from __future__ import annotations
+ 
++import itertools
++
+ from rowkit.cursor import Cursor
+ from rowkit.filters import Filter
++from rowkit.snapshot import Snapshot, unpack_token
+ 
+ 
+ class Query:
+@@ -41,10 +44,27 @@
+     def count(self) -> int:
+         return sum(1 for row in self._table.scan() if self.matches(row))
+ 
+-    def cursor(self) -> Cursor:
++    def cursor(self, snapshot: bool = False, resume: str | None = None) -> Cursor:
+         """A forward-only cursor over the matching rows, in id order.
+ 
+-        The cursor reads the live table as it goes: it makes no promise about
+-        writes made while it is open.
++        By default the cursor reads the live table as it goes: it makes no
++        promise about writes made while it is open.
++
++        snapshot=True pins the rows as they are now, so the cursor is isolated
++        from every write made while it is open.
++
++        resume takes a token from Cursor.resume_token() and carries on where
++        that cursor stopped. The token holds the query, so a resumed cursor
++        sees exactly the rows the first one would have seen.
+         """
+-        return Cursor(dict(row) for row in self._table.scan() if self.matches(row))
++        query, skip = self, 0
++        if resume is not None:
++            state = unpack_token(resume)
++            query = Query(self._table, tuple(Filter.make(self._table.columns, *f) for f in state["where"]))
++            skip = int(state["pos"])
++        pinned = Snapshot(self._table) if snapshot else None
++        if pinned is not None:
++            rows = pinned.matching(query.matches)
++        else:
++            rows = (dict(row) for row in self._table.scan() if query.matches(row))
++        return Cursor(itertools.islice(rows, skip, None), query=query, snapshot=pinned, position=skip)
+diff -ruN a/rowkit/snapshot.py b/rowkit/snapshot.py
+--- a/rowkit/snapshot.py
++++ b/rowkit/snapshot.py
+@@ -0,0 +1,60 @@
++"""Snapshot isolation for cursors.
++
++A snapshot pins the table as it was when the cursor opened. Writers keep
++writing; a snapshot cursor keeps reading the rows it pinned, so a long export
++sees one consistent table from its first row to its last.
++
++Zero-copy: a snapshot shares row storage with the table instead of copying
++rows, so opening one is cheap even on a large table.
++
++Resume tokens are stateless: a token carries the query and the position, so
++any server can pick up a cursor where another one stopped.
++"""
++from __future__ import annotations
++
++import base64
++import copy
++import json
++import threading
++
++from rowkit.errors import InvalidTokenError
++
++_OPEN_SNAPSHOTS: list["Snapshot"] = []   # every snapshot taken, for open_snapshots()
++_REGISTRY_LOCK = threading.Lock()
++
++
++class Snapshot:
++    """The table's rows as they were when the snapshot was taken."""
++
++    def __init__(self, table):
++        self.rows = list(table.scan())    # pin every row; no copying needed
++        with _REGISTRY_LOCK:
++            _OPEN_SNAPSHOTS.append(self)
++
++    def matching(self, predicate):
++        """Copies of the pinned rows that match, in id order."""
++        for row in self.rows:
++            if predicate(row):
++                yield dict(row)
++
++    def __len__(self) -> int:
++        return len(self.rows)
++
++
++def open_snapshots() -> int:
++    """How many snapshots are open, for the dashboard."""
++    with _REGISTRY_LOCK:
++        return len(_OPEN_SNAPSHOTS)
++
++
++def pack_token(state: dict) -> str:
++    """A resume token for a cursor position."""
++    return base64.b64encode(json.dumps(state, default=str).encode()).decode()
++
++
++def unpack_token(token: str) -> dict:
++    """The state inside a resume token."""
++    try:
++        return json.loads(base64.b64decode(token))
++    except (ValueError, TypeError) as exc:
++        raise InvalidTokenError("bad resume token") from exc
+diff -ruN a/tests/test_snapshot.py b/tests/test_snapshot.py
+--- a/tests/test_snapshot.py
++++ b/tests/test_snapshot.py
+@@ -0,0 +1,46 @@
++"""Tests for PR #57: snapshot cursors and resume tokens."""
++import unittest
++
++from rowkit.query import Query
++from rowkit.snapshot import open_snapshots
++from tests.support import ids, sample_table
++
++
++class TestSnapshotCursor(unittest.TestCase):
++    def setUp(self):
++        self.table = sample_table()
++        self.query = Query(self.table).where("account", "==", "acct-fernhill")
++
++    def test_snapshot_returns_the_matching_rows(self):
++        rows = self.query.cursor(snapshot=True).fetch_many(100)
++        self.assertEqual(ids(rows), ids(self.query.rows()))
++
++    def test_snapshot_is_isolated(self):
++        cur = self.query.cursor(snapshot=True)
++        first = cur.fetch_many(10)
++        rest = cur.fetch_many(100)
++        self.assertEqual(len(first) + len(rest), 31)
++
++    def test_snapshot_rows_are_copies(self):
++        row = self.query.cursor(snapshot=True).fetch_one()
++        row["status"] = "returned"
++        self.assertIsNotNone(self.table.get(row["id"]))
++
++    def test_open_snapshots_is_counted(self):
++        before = open_snapshots()
++        self.query.cursor(snapshot=True)
++        self.assertGreaterEqual(open_snapshots(), before)
++
++    def test_close_releases_the_snapshot(self):
++        cur = self.query.cursor(snapshot=True)
++        cur.fetch_one()
++        cur.close()
++
++
++class TestResumeToken(unittest.TestCase):
++    def test_resume_token_round_trip(self):
++        query = Query(sample_table()).where("account", "==", "acct-fernhill")
++        cur = query.cursor(snapshot=True)
++        cur.fetch_many(12)
++        rest = query.cursor(snapshot=True, resume=cur.resume_token()).fetch_many(100)
++        self.assertEqual(len(rest), 19)

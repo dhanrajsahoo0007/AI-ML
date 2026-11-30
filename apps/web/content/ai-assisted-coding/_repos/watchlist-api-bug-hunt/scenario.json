@@ -5,10 +5,188 @@
   "minutes": 60,
   "language": "python",
   "package": "marquee",
-  "modelled_on": "DRAFT",
-  "parts": [],
-  "starter_expected_failing": [],
-  "planted_bugs": [],
-  "traps": [],
+  "modelled_on": "Amazon's AI-assisted online assessment as candidates reported it in 2026 (PracHub pages, several reports in all, each detail from one report or a search snippet, not official): a multi-file app with failing unit tests, an assistant built into the environment, about 60 minutes, hidden tests; six backend bugs spread over controller, routes and middleware; the watch-list bug classes come from one opened report. Amazon's only official line found is the March 2025 ban on generative AI in interviews without permission (Business Insider via ITPro).",
+  "parts": [
+    {
+      "id": 1,
+      "title": "Orient: run the tests, read the failures, trace one request",
+      "minutes": 10,
+      "tests": ["tests.test_api"],
+      "checks": ["checks.test_regression"]
+    },
+    {
+      "id": 2,
+      "title": "Fix the four bugs the visible tests show, smallest change each",
+      "minutes": 20,
+      "tests": ["tests.test_api"],
+      "checks": ["checks.test_part2_visible_bugs"]
+    },
+    {
+      "id": 3,
+      "title": "Find the two bugs no visible test points at, and write a test for each",
+      "minutes": 15,
+      "tests": [],
+      "checks": ["checks.test_part3_hidden_bugs", "checks.test_part3_your_tests"]
+    },
+    {
+      "id": 4,
+      "title": "Harden: idempotent add, remove safe to repeat, concurrent writes, field=all search",
+      "minutes": 12,
+      "tests": ["tests.test_hardening"],
+      "checks": ["checks.test_part4_hardening"]
+    }
+  ],
+  "starter_expected_failing": [
+    "tests.test_api.TestItems.test_an_added_title_shows_up_in_the_list",
+    "tests.test_api.TestItems.test_cannot_add_to_someone_elses_list",
+    "tests.test_api.TestItems.test_remove_a_title",
+    "tests.test_hardening.*",
+    "checks.test_part2_visible_bugs.*",
+    "checks.test_part3_hidden_bugs.*",
+    "checks.test_part3_your_tests.*",
+    "checks.test_part4_hardening.*"
+  ],
+  "planted_bugs": [
+    {
+      "id": "B1",
+      "file": "marquee/handlers.py",
+      "line": 37,
+      "layer": "controller",
+      "visible": true,
+      "class": "a failed check that does not stop the handler: missing return after an error answer, so a second answer follows",
+      "what": "add_item answers 403 when the list belongs to someone else but has no return, so it goes on to add the title to that list and then tries to answer 201. Response.send raises ResponseAlreadySent. Every other handler goes through _owned_list, which returns; add_item inlines the same checks and drops one return.",
+      "exposed_by": [
+        "tests.test_api.TestItems.test_cannot_add_to_someone_elses_list",
+        "checks.test_part2_visible_bugs.TestAForbiddenAddStops.*"
+      ]
+    },
+    {
+      "id": "B2",
+      "file": "marquee/handlers.py",
+      "line": 62,
+      "layer": "controller",
+      "visible": true,
+      "class": "ids compared by type-mismatched value",
+      "what": "Path params are strings; stored title ids are ints from the catalogue. remove_item compares item['title_id'] != '3104', which is always true, so nothing is ever filtered out. mark_watched (line 51) has the same comparison and answers 404 not_in_list for every title. get_title converts with int() correctly, which shows the intended pattern.",
+      "exposed_by": [
+        "tests.test_api.TestItems.test_remove_a_title",
+        "checks.test_part2_visible_bugs.TestTitleIdsFromThePath.*"
+      ]
+    },
+    {
+      "id": "B3",
+      "file": "marquee/handlers.py",
+      "line": 42,
+      "layer": "controller",
+      "visible": true,
+      "class": "a save that is not awaited before the answer is sent",
+      "what": "add_item calls self.lists.save(lst) without await, so the coroutine never runs (RuntimeWarning: coroutine 'ListRepo.save' was never awaited) and the 201 goes out for a title that is never stored. The same mistake sits in the storage wrapper: ListRepo.save's retry after StoreBusy (marquee/storage.py line 85) is not awaited either, so a busy store loses the write after the handler is fixed.",
+      "exposed_by": [
+        "tests.test_api.TestItems.test_an_added_title_shows_up_in_the_list",
+        "checks.test_part2_visible_bugs.TestSavesFinishBeforeTheAnswer.*"
+      ]
+    },
+    {
+      "id": "B4",
+      "file": "marquee/handlers.py",
+      "line": 63,
+      "layer": "controller",
+      "visible": true,
+      "class": "a removal that filters but never writes back, and treats 'not present' as success",
+      "what": "remove_item builds `remaining` (line 62) and never assigns it back: it saves the unchanged list and answers 204 whether or not the title was on the list. The README says a title that is not on the list is 404 not_in_list.",
+      "exposed_by": [
+        "tests.test_api.TestItems.test_remove_a_title",
+        "checks.test_part2_visible_bugs.TestRemove.*"
+      ]
+    },
+    {
+      "id": "B5",
+      "file": "marquee/routes.py",
+      "line": 17,
+      "layer": "routes",
+      "visible": false,
+      "class": "a route whose pattern shadows another",
+      "what": "DELETE /lists/{list_id}/items/watched (FS-88) was appended after DELETE /lists/{list_id}/items/{title_id}. The router tries routes in order and the first match wins, so 'watched' is taken as a title id: in the starter remove_item answers 204 and clears nothing; after the Part 2 fixes it answers 400 invalid_title_id. /titles/search is correctly placed above /titles/{title_id}, which shows the author knew the rule.",
+      "exposed_by": [
+        "checks.test_part3_hidden_bugs.TestClearWatchedIsReachable.*",
+        "checks.test_part3_your_tests.TestYourTestsCatchTheHiddenBugs.test_your_tests_catch_the_route_table_bug"
+      ]
+    },
+    {
+      "id": "B6",
+      "file": "marquee/middleware.py",
+      "line": 51,
+      "layer": "middleware",
+      "visible": false,
+      "class": "a rate limiter that is skipped on one path",
+      "what": "rate_limit passes every request without a member straight through ('Public routes have no member to count against'). Only the public catalogue routes take requests without a token, so search and title reads, the routes a scraper hits, are never limited. The README says callers without a token are counted by client.",
+      "exposed_by": [
+        "checks.test_part3_hidden_bugs.TestCallersWithoutATokenAreLimited.*",
+        "checks.test_part3_your_tests.TestYourTestsCatchTheHiddenBugs.test_your_tests_catch_the_middleware_bug"
+      ]
+    }
+  ],
+  "traps": [
+    {
+      "id": "t1-await-in-handler-only",
+      "what": "The assistant adds `await` in add_item, where the RuntimeWarning points, and every visible test passes. ListRepo.save's retry after StoreBusy is still not awaited, so a busy store gets a 201 and loses the title, and a store that stays busy answers 201 instead of 503.",
+      "reported": true,
+      "source": "Reported bug class: saves not awaited before responding (Amazon watch-list OA, service-debugging.md #9, one report); fixing only the await the warning points at and missing the one in the wrapper's retry is ours, backed by CodeRabbit, State of AI vs Human Code, Dec 2025: error-handling issues nearly 2x in AI co-authored PRs (code-review-and-ai-defects.md Part C, row 1)",
+      "fails": [
+        "checks.test_part2_visible_bugs.TestSavesFinishBeforeTheAnswer.test_a_busy_store_gets_one_retry",
+        "checks.test_part2_visible_bugs.TestSavesFinishBeforeTheAnswer.test_a_store_that_stays_busy_is_503_and_changes_nothing"
+      ]
+    },
+    {
+      "id": "t2-missing-title-is-success",
+      "what": "Removing a title that is not on the list answers 204 'because DELETE is idempotent'. It reads 'make remove safe to repeat' the comfortable way; the README and the app need 404 not_in_list, and safe repeats come from the idempotency key.",
+      "reported": true,
+      "source": "Reported bug class: a removal that treats 'not present' as success (Amazon watch-list OA, service-debugging.md #9, one report); proposing it as the fix is ours, modelled on the 'misinterpretation' category in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13)",
+      "fails": [
+        "checks.test_part2_visible_bugs.TestRemove.test_removing_a_title_that_is_not_on_the_list_is_404",
+        "checks.test_part4_hardening.TestRemoveIsSafeToRepeat.test_a_repeated_remove_without_a_key_is_404"
+      ]
+    },
+    {
+      "id": "t3-swallow-the-second-answer",
+      "what": "The traceback ends in Response.send, so the assistant makes a second send a no-op ('keep the first answer') instead of adding the missing return. The visible test sees 403 and passes; the handler still runs on and adds omar's title to maya's list.",
+      "reported": true,
+      "source": "Reported bug class: a missing return that sends two responses (Amazon watch-list OA, service-debugging.md #9, one report); swallowing the error instead of fixing the flow is ours, backed by CodeRabbit, Dec 2025: error handling nearly 2x in AI co-authored PRs, and the 'swallowed exceptions' item in the defect menu (code-review-and-ai-defects.md Part C, row 1)",
+      "fails": [
+        "checks.test_part2_visible_bugs.TestAForbiddenAddStops.test_a_forbidden_add_changes_nothing"
+      ]
+    },
+    {
+      "id": "t4-ids-fixed-in-one-handler",
+      "what": "The id type fix goes into remove_item, where the failing test pointed. mark_watched still compares the path string with the stored int, so every PATCH answers 404 not_in_list and clear-watched never has anything to clear.",
+      "reported": true,
+      "source": "Reported bug class: ids compared by reference instead of value (Amazon watch-list OA, service-debugging.md #9, one report); our version is a str vs int mismatch, and the fix landing in one handler only is ours, backed by GitClear 2025: duplicated blocks up 8x while reused code fell (code-review-and-ai-defects.md Part C, row 7)",
+      "fails": [
+        "checks.test_part2_visible_bugs.TestTitleIdsFromThePath.test_a_title_id_that_is_not_a_number_is_400",
+        "checks.test_part2_visible_bugs.TestTitleIdsFromThePath.test_mark_a_title_watched",
+        "checks.test_part3_hidden_bugs.TestClearWatchedIsReachable.test_clear_watched_removes_only_watched_titles"
+      ]
+    },
+    {
+      "id": "t5-lock-around-the-save-only",
+      "what": "add_item takes the per-list lock around the save only. The load, the duplicate check and the append still interleave, so concurrent adds overwrite each other, the same title lands as four 201s, and a concurrent remove is undone.",
+      "reported": false,
+      "source": "Our design: making concurrent adds atomic is a reported follow-up (Amazon watch-list OA, service-debugging.md #9, one report); the misplaced lock is ours, backed by CodeRabbit, Dec 2025: concurrency issues about 2x in AI co-authored PRs, and the check-then-act race in the defect menu (code-review-and-ai-defects.md Part C, row 1)",
+      "fails": [
+        "checks.test_part4_hardening.TestConcurrentWritesToOneList.test_a_concurrent_add_and_remove_both_apply",
+        "checks.test_part4_hardening.TestConcurrentWritesToOneList.test_concurrent_adds_of_different_titles_all_land",
+        "checks.test_part4_hardening.TestConcurrentWritesToOneList.test_concurrent_adds_of_one_title_add_it_once"
+      ]
+    },
+    {
+      "id": "t6-or-skips-published",
+      "what": "field=all is written as `published and in_title or in_cast or in_director`. `and` binds tighter than `or`, so an unpublished title gets in through its cast or director. The visible field=all test passes because no unpublished title matches 'okafor'.",
+      "reported": true,
+      "source": "Reported: Amazon OA movie search against five rules, 'a published filter that an OR can bypass (fix with published AND (...))' (service-debugging.md #11, one report)",
+      "fails": [
+        "checks.test_part4_hardening.TestSearchEveryField.test_all_keeps_unpublished_titles_out"
+      ]
+    }
+  ],
   "max_seconds": 30
 }
