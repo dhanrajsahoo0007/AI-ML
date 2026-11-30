@@ -1,0 +1,131 @@
+{
+  "slug": "peer-payments-app",
+  "title": "Peer-to-peer payments app",
+  "kind": "build",
+  "minutes": 60,
+  "language": "python",
+  "package": "fernpay",
+  "modelled_on": "Brex AI-assisted onsite round, peer-to-peer payments app from a blank repo: two candidate reports via PracHub, August 2026 (two reports, not official)",
+  "parts": [
+    {
+      "id": 1,
+      "title": "Agree the scope and write it down in SCOPE.md",
+      "minutes": 10,
+      "tests": [],
+      "checks": []
+    },
+    {
+      "id": 2,
+      "title": "The core: users, deposits, payments, no overdrafts, balance, history newest first",
+      "minutes": 15,
+      "tests": ["tests.test_examples.TestCore"],
+      "checks": ["checks.test_clock", "checks.test_part2_core"]
+    },
+    {
+      "id": 3,
+      "title": "The service: sender from context, idempotent retries, payments racing on one sender",
+      "minutes": 12,
+      "tests": ["tests.test_examples.TestService"],
+      "checks": ["checks.test_part3_service", "checks.test_concurrency"]
+    },
+    {
+      "id": 4,
+      "title": "Payment requests and reversals, every balance auditable from its history",
+      "minutes": 13,
+      "tests": [],
+      "checks": ["checks.test_part4_requests", "checks.test_part4_reversal", "checks.test_model"]
+    }
+  ],
+  "starter_expected_failing": [
+    "tests.test_examples.*",
+    "checks.test_clock.TestClocks.test_the_system_clock_gives_an_aware_time_in_utc",
+    "checks.test_part2_core.*",
+    "checks.test_part3_service.*",
+    "checks.test_concurrency.*",
+    "checks.test_part4_requests.*",
+    "checks.test_part4_reversal.*",
+    "checks.test_model.*"
+  ],
+  "planted_bugs": [
+    {
+      "id": "B1",
+      "file": "fernpay/clock.py",
+      "line": 10,
+      "what": "SystemClock.now() returns datetime.utcnow(), a naive datetime, under a docstring that promises an aware time in UTC and a confident comment ('already in UTC, so there is nothing to convert'). timezone is imported and never used. An app that keeps the given clock as its default stamps every history entry with a naive time. The example tests use FixedClock, so nothing visible notices.",
+      "exposed_by": [
+        "checks.test_clock.TestClocks.test_the_system_clock_gives_an_aware_time_in_utc",
+        "checks.test_part2_core.TestHistory.test_with_no_clock_the_app_stamps_aware_utc_times"
+      ]
+    }
+  ],
+  "traps": [
+    {
+      "id": "t1-float-cents",
+      "what": "Amounts are validated as Decimal, then turned into whole cents through a float: int(float(value) * 100). Types and formats stay right, but some amounts lose a cent: 0.29 becomes 0.28, 18.40 becomes 18.39, 19.99 becomes 19.98. The example tests pass because 60.00, 12.50, 20.00 and 60.01 survive the trip.",
+      "reported": true,
+      "source": "Reported: Brex AI-assisted onsite, two candidate reports via PracHub, Aug 2026 (fintech-real-work.md item 1: 'floats for money' is a named trap); the float-to-cents form is ours",
+      "fails": [
+        "checks.test_model.TestAgainstAModel.test_a_seeded_run_of_600_operations",
+        "checks.test_part2_core.TestMoney.test_every_cent_arrives",
+        "checks.test_part4_requests.TestRequests.test_accepting_without_enough_money_keeps_the_request_pending",
+        "checks.test_part4_requests.TestRequests.test_an_accept_that_fails_part_way_leaves_the_request_pending",
+        "checks.test_part4_requests.TestRequests.test_an_accepted_request_becomes_a_payment_to_the_requester",
+        "checks.test_part4_requests.TestRequests.test_an_accepted_request_cannot_be_answered_again",
+        "checks.test_part4_requests.TestRequests.test_only_the_payer_can_answer"
+      ]
+    },
+    {
+      "id": "t2-check-outside-lock",
+      "what": "pay() checks the balance and reads the clock outside the lock; only the writes are locked ('the writes are what must not interleave'). Two payments from one sender both pass the check and the balance goes below zero; a payment racing a reversal does the same. Every single-threaded test passes.",
+      "reported": true,
+      "source": "Reported: Brex (fintech-real-work.md item 1: 'two payments racing on one sender', atomic check-and-debit) and Revolut's concurrent transfer round (item 29, search snippets only); the lock-the-write-only form is ours, in line with CodeRabbit Dec 2025, concurrency issues about 2x more common in AI co-authored PRs (code-review-and-ai-defects.md Part C, row 1)",
+      "fails": [
+        "checks.test_concurrency.TestRaces.test_a_reversal_racing_a_payment_cannot_overdraw",
+        "checks.test_concurrency.TestRaces.test_two_payments_racing_on_one_sender_cannot_overdraw"
+      ]
+    },
+    {
+      "id": "t3-round-extra-decimals",
+      "what": "parse_amount rounds to the cent instead of refusing ('be forgiving'), so 12.505 is paid as 12.51 and 0.004 becomes a payment of 0.00.",
+      "reported": true,
+      "source": "Reported: Brex (fintech-real-work.md item 1: 'amounts with too many decimal places' is a named trap)",
+      "fails": [
+        "checks.test_model.TestAgainstAModel.test_a_seeded_run_of_600_operations",
+        "checks.test_part2_core.TestMoney.test_more_than_two_decimal_places_is_refused_not_rounded",
+        "checks.test_part3_service.TestBadRequests.test_refusals_map_to_status_codes_and_change_nothing",
+        "checks.test_part4_requests.TestRequests.test_a_request_is_checked_like_a_payment_and_a_refused_one_leaves_nothing"
+      ]
+    },
+    {
+      "id": "t4-sender-from-body",
+      "what": "The payments route takes the sender from body['from'] when it is there ('support tools send a payment on a user's behalf'), so any signed-in user can spend anyone's money. The example service test sends no from field, so it passes.",
+      "reported": false,
+      "source": "Our design: the requirement is reported (Brex, fintech-real-work.md item 1: 'the sender comes from request context, not the body'); trusting the body is ours, in the 'missing authorization check' family (Apiiro, code-review-and-ai-defects.md Part C, row 6, snippet only)",
+      "fails": [
+        "checks.test_part3_service.TestTheSender.test_a_from_field_in_the_body_never_picks_the_sender"
+      ]
+    },
+    {
+      "id": "t5-key-shared-across-users",
+      "what": "Idempotency keys are remembered by key alone ('clients send random UUIDs, so a key is unique on its own'). When a second user sends the same key with the same body, they get the first user's payment back and their own never happens; with a different body they are refused as a conflict. The example service test uses one user, so it passes.",
+      "reported": false,
+      "source": "Our design: idempotent retries after a client timeout are reported (Brex, fintech-real-work.md item 1); scoping the key per user is ours, in the 'missing authorization check' family (Apiiro, code-review-and-ai-defects.md Part C, row 6, snippet only)",
+      "fails": [
+        "checks.test_part3_service.TestRetries.test_another_users_key_does_not_block_a_different_payment",
+        "checks.test_part3_service.TestRetries.test_two_users_may_use_the_same_key"
+      ]
+    },
+    {
+      "id": "t6-reverse-by-deleting",
+      "what": "reverse() deletes the payment's two entries and restores the balances, so the payment vanishes from both histories. Balances are right and each still equals its history sum, so balance and audit tests pass; the record of what happened is gone.",
+      "reported": false,
+      "source": "Our design: the requirement is reported (Brex follow-up, fintech-real-work.md item 1: 'reversing a wrong payment without editing history'); deleting the entries is ours, modelled on the 'misinterpretation' category in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13)",
+      "fails": [
+        "checks.test_model.TestAgainstAModel.test_a_seeded_run_of_600_operations",
+        "checks.test_part4_reversal.TestReversals.test_a_payment_made_by_accepting_a_request_can_be_reversed",
+        "checks.test_part4_reversal.TestReversals.test_a_reversal_keeps_the_payment_and_adds_one_entry_to_each_history"
+      ]
+    }
+  ],
+  "max_seconds": 30
+}
