@@ -22,10 +22,11 @@ and the model's own tests.
 An earlier run of both models used a README from which our setup script had wrongly removed the "Interface the
 grader relies on" section, which is where the reason strings `refund_unknown` and `fully_refunded` are named. In that
 run the large model passed 40 of 43 checks and the small model 36 of 43. The large model's three failures were all
-one thing: it escalated correctly but called the reason `refund_pending`. The small model additionally re-sent a
-refund a day later without asking payments first, and enforced the cap per request. With the interface section
+one thing: it escalated correctly but called the reason `refund_pending`. The small model additionally failed
+the two "a day later" checks (a crash or a repeated ticket after payments has forgotten the key) and the two
+per-order cap checks; we did not trace each of those four to its line. With the interface section
 restored, both passed everything. The lesson for the page: an AI given half the contract guesses the other half, and
-some of its guesses are wrong in ways that pay a customer twice.
+the grader, like production, does not accept a guess.
 
 ## What this shows
 
