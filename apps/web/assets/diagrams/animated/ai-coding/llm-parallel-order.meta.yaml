@@ -1,0 +1,9 @@
+title: "Bounded parallel calls, output in input order"
+alt: "Four rows of nine ticket cells, FB-41301 to FB-41309. Step 1, input order, with three slots: three workers, so at most three calls at once, and a worker keeps its slot through its retries. Step 2, the grader holds calls until three wait and then releases the highest waiting id first, so the calls finish in the order FB-41303, 41304, 41305, 41306, 41307, 41308, 41309, 41302, 41301. Step 3, the solution reads each result in the order the tickets were submitted, so the output is FB-41301 to FB-41309, matching the export. Step 4, in red, the trap that collects results with as_completed writes the finish order instead; with one slot or a stub that answers at once both outputs look the same."
+caption: "The grader makes calls finish out of order on purpose. Reading results by position keeps the export's order; as_completed does not."
+tags:
+  - ai-assisted-coding
+  - concurrency
+access: free # free | premium (premium is never written to public/)
+source: original
+created: 2026-11-30

@@ -2,27 +2,1294 @@
 title: "Cursor Query Round"
 description: "Fix a cursor that skips rows, add limit and ordering, review an AI pull request, then explain duplicates under concurrent writes."
 icon: database
-status: outline
+updated: 2026-11-30
 ---
 
-> **Outline.** This topic is planned and will be written up in a future iteration.
+<InterviewPrompt
+  prompt="You are joining the ledger platform team at Quaymark, a payments company for small online shops. rowkit is our small in-memory table library, and the statements service pages through each merchant's transfers with it. This round has four parts on one repo: a bug, a feature, a pull request an AI agent wrote, and a production incident. You have 60 minutes, your own editor and your own AI. Tell me what you check and why."
+  level="Senior"
+  minutes={60}
+  tests={[
+    "Finding a bug by reading two methods together",
+    "A total order and keyset page tokens",
+    "Ranking an AI pull request's findings, with evidence",
+    "Explaining an incident with a timeline",
+  ]}
+  clarify={[
+    { q: "How are ties broken, and in which direction?", a: "By id, in the same direction as the sort." },
+    { q: "What happens to page tokens clients already hold?", a: "They work for one page, at their offset." },
+    { q: "What if a token is unreadable, or from another query?", a: "InvalidTokenError. Never a silent restart from page 1." },
+    { q: "A snapshot is as of when?", a: "When cursor(snapshot=True) returns, not the first read." },
+    { q: "May an open cursor make a writer wait?", a: "No. Writers never wait for readers." },
+    { q: "What must hold when rows change between page requests?", a: "Every unchanged row appears exactly once, in order." },
+  ]}
+  outOfScope={["Sorting on two fields", "Signing tokens with a key", "Jumping to page N", "A real database"]}
+/>
 
 ## The round at a glance
 
+| Item | This scenario |
+| --- | --- |
+| Modelled on | A Coinbase onsite round, AI expected: find a bug, a feature, review a pull request, debug a production issue, on an in-memory table whose query returns a forward-only cursor. One detailed report (April 2026) plus question pages; nothing official |
+| Sources disagree | Part 2 talked through (the write-up) or built (a question page). We build it, so it can be graded |
+| Tooling | AI expected, tool not named. Here: your own editor and AI |
+| Minutes and parts | 60: 6 to read, then 12, 12, 18 and 12 |
+| What is graded | A trace of the bug, a total order, a ranked review with evidence, an incident timeline |
+| What is ours | `rowkit`, Quaymark, all code and data, the 7 planted review findings, the 6 traps |
+
+New here? Read [How the Round Works](/ai-assisted-coding/guide/how-the-round-works).
+
 ## The codebase
+
+The folder is the repository with PR #57 already applied. `PR.patch` is its diff: **4 files, 145 lines added, 5
+removed.**
+
+<FileTree
+  root="cursor-query-round/"
+  items={[
+    { path: "README.md", note: "The brief, the cursor contract, the answers table", tag: "read" },
+    { path: "PR_DESCRIPTION.md", note: "PR #57's claims", tag: "read" },
+    { path: "PR.patch", note: "The diff against the base", tag: "read" },
+    { path: "REVIEW_TEMPLATE.md", note: "Copy to REVIEW.md in Part 3", tag: "edit" },
+    { path: "INCIDENT_TEMPLATE.md", note: "Copy to INCIDENT.md in Part 4", tag: "edit" },
+    { path: "rowkit/cursor.py", note: "The forward-only reader: RK-41 lives here", tag: "bug" },
+    { path: "rowkit/query.py", note: "Builders and cursor(); order_by and limit are stubs", tag: "edit" },
+    { path: "rowkit/pages.py", note: "paginate() and today's page tokens", tag: "edit" },
+    { path: "rowkit/snapshot.py", note: "New in PR #57", tag: "new" },
+    { path: "rowkit/statements.py", note: "One statement page, newest first", tag: "edit" },
+    { path: "rowkit/table.py", note: "Rows are dicts keyed by id; writers take a lock", tag: "read" },
+    { path: "rowkit/export.py", note: "The CSV export: statement pages until next_token is None" },
+    { path: "rowkit/reconcile.py", note: "Nightly totals, read with a for loop" },
+    { path: "data/transfers.json", note: "72 transfers on three accounts" },
+    { path: "tests/test_rk41.py", note: "The RK-41 repro", tag: "test" },
+    { path: "tests/test_snapshot.py", note: "Added by PR #57", tag: "test" },
+    { path: "checks/test_part1.py", note: "Grader: 54 checks in 5 files. Run it last", tag: "test" },
+  ]}
+/>
+
+| File | Lines | Part | Look at |
+| --- | --- | --- | --- |
+| `cursor.py` | 100 | 1, 3 | Each method against the docstring |
+| `query.py` | 70 | 2, 3 | What `cursor()` does with `resume` |
+| `pages.py` | 69 | 2 | What a token holds |
+| `snapshot.py` | 60, new | 3 | When it copies, and what |
+| `table.py` | 88 | 3 | What `update()` does to a row |
+| `statements.py` | 23 | 4 | How it pages |
+
+<Download id="downloads/ai-coding-cursor-query-round-starter" />
+
+Python 3.10 or newer, no installs:
+
+```bash
+python3 -m unittest discover -s tests -t .     # the team's 34 tests: FAILED (failures=1, errors=4)
+python3 -m unittest discover -s checks -t .    # the grader suite: only at the end
+```
+
+<AnimatedDiagram
+  spec="animated/ai-coding/cursor-codebase-map"
+  stepper
+  minWidth={760}
+  caption="Where each part sends you. Step 1 is the reading pass; steps 2 to 5 are the four parts."
+/>
+
+What to notice: `cursor.py` and `query.py` sit in three columns, so a careless Part 1 or Part 2 change becomes a Part
+3 problem. Part 4 needs a file no earlier part touched. The reading column names functions, not fixes: each bug shows
+when two are read side by side.
 
 ## Read before you prompt
 
+1. **The README.** The cursor contract is eight bullets. Write your questions before the answers table.
+2. **Run the tests.** Five fail: two RK-41 repros and three Part 2 stubs.
+3. **`cursor.py`, docstring first.** Check each method against it. RK-41's clue: `fetch_many(500)` is correct.
+4. **`PR_DESCRIPTION.md`.** List each claim; judge none yet.
+5. **`statements.py`.** How does an export ask for its next page?
+
+PR #57's claims, each to test against the README:
+
+- Full isolation from inserts, updates and deletes
+- Zero-copy, and memory stays flat
+- A resumed cursor sees exactly the rows the first one would have
+- Stateless resume tokens, on any server
+- All 6 new tests pass
+- Thread-safe and backwards compatible
+- `close()` releases the pinned rows
+
+| Ask in minutes 0 to 6 | Assumed answer |
+| --- | --- |
+| How are ties broken? | By `id`, in the sort's direction |
+| What about tokens clients hold? | Version 1 works for one page |
+| A snapshot is as of when? | When `cursor()` returns |
+| What holds under writes between pages? | Unchanged rows appear once, in order |
+
+<PremiumBreak />
+
+## Part 1: Bug RK-41, a loop that returns every other row
+
+**The skill: debugging by reading.** The test shows a symptom; the cause is two methods that each look right alone.
+
+**Goal.** The call sequence that loses a row, said aloud; both bugs fixed; tests that fail on the old code.
+
+**Time.** 12 minutes.
+
+**Do by hand**
+
+- Trace `__next__`, `peek` and `fetch_one` on paper with three rows.
+- Check each read method against the docstring's `close()` line.
+
+**Delegate**
+
+- The regression tests, once the trace is written.
+
+From the starter's `rowkit/cursor.py`, lines 50 to 62, then 80 to 83:
+
+```python
+    def peek(self) -> dict | None:
+        """The next row without consuming it, or None at the end."""
+        if self._ahead is _EMPTY:
+            self._ahead = self._pull()
+        return self._ahead
+
+    def fetch_one(self) -> dict | None:
+        """Consume and return the next row, or None at the end."""
+        row = self._pull()
+        self._ahead = _EMPTY
+        if row is not None:
+            self._position += 1
+        return row
+```
+
+```python
+    def __next__(self) -> dict:
+        if self.peek() is None:
+            raise StopIteration
+        return self.fetch_one()
+```
+
+A `for` loop calls `__next__`: `peek()`, then `fetch_one()`. On three rows:
+
+| Call | Lookahead slot | Pulled from the source | The loop gets |
+| --- | --- | --- | --- |
+| `peek()` | `tr-000` | `tr-000` | |
+| `fetch_one()` | emptied: `tr-000` lost | `tr-001` | `tr-001` |
+| `peek()` | `tr-002` | `tr-002` | |
+| `fetch_one()` | emptied | nothing | `None` |
+
+We ran it: three rows give `['tr-001', None]`, and `acct-brindle`'s 18 transfers come back as 9. `fetch_many()` never
+peeks.
+
+<AnimatedDiagram
+  spec="animated/ai-coding/cursor-peek-skip"
+  stepper
+  minWidth={720}
+  caption="RK-41 on three rows: peek() fills the slot, fetch_one() ignores it. Step 3 is the fix."
+/>
+
+What to notice: neither method is wrong alone: `peek()` fills the slot as documented, and `fetch_one()` reads the
+source as it did before RK-38 added the slot. Step 1 drops `tr-000`; step 2 hands the loop `None`. Step 3 is the whole
+fix: every consuming read takes the slot first.
+
+**The second bug.** `close()` sets a flag only `fetch_many()` checks. After it, `fetch_one()` returns `None` and
+`peek()` its buffered row, so a cursor closed early truncates a result silently.
+
+<PromptExchange
+  verdict="reject"
+  why="Illustrative: our two runs fixed both bugs. The loop passes, fetch_one() still drops a peeked row, and you cannot say why the old loop failed."
+  tool="IDE assistant"
+>
+  <Prompt>
+    A for loop over a cursor skips rows. Fix it.
+  </Prompt>
+  <AiReply>
+    Changed `__next__` to call `fetch_one()` directly. Both RK-41 tests pass.
+  </AiReply>
+</PromptExchange>
+
+<PromptExchange
+  verdict="accept"
+  why="Contract, file and cases named, and the tests must fail before any fix. Four short tests you check in a minute."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `tests/test_cursor.py`, test `cursor.py`'s docstring: `peek()` then `fetch_one()` return the same row; peeks
+    mixed with `fetch_many(3)` and a loop lose no `acct-otterpop` row; its 23-row loop never yields `None`; after
+    `close()`, every read raises. Do not change `rowkit`. Run them.
+  </Prompt>
+  <AiReply>
+    Added `TestPeekDoesNotConsume` (3 tests) and `TestClosedMeansClosed` (1). On the current code all 4 fail.
+  </AiReply>
+</PromptExchange>
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_rk41 tests.test_cursor        # Ran 13 tests ... OK
+python3 -m rowkit data/transfers.json acct-brindle --totals   # settled 783.19; it printed 384.99 before the fix
+```
+
+**What the interviewer is watching**
+
+- The four-call trace, said before any edit.
+- `close()` named when asked what else breaks the docstring.
+
+<Callout title="Trap: fixing the loop, not the read" tone="orange" icon="alert-triangle">
+  `__next__` calls `fetch_one()` directly, so loops pass, but `fetch_one()` still ignores a peeked row. Three of the
+  four `checks.test_part1.TestPeek` checks catch it; the team's tests do not.
+</Callout>
+
+## Part 2: Order, limit and keyset page tokens
+
+**The skill: extending a contract.** The code is short; the decisions are not: ties, what a token says, old tokens.
+
+**Goal.** `order_by` and `limit`; pages in the query's order; tokens that name the last row returned.
+
+**Time.** 12 minutes.
+
+**Do by hand**
+
+- Ask about ties and old tokens before any code.
+- Decide what a token holds: version, query fingerprint, the last row's `(field, id)`.
+
+**Delegate**
+
+- The token codec and its tests.
+
+**Offset or keyset.** An offset token says "skip n rows"; a keyset token says "start after this row":
+
+```bash
+python3 -m rowkit data/transfers.json acct-fernhill --page-size 5    # on the starter
+```
+
+```text
+1773486827  tr-e051a4       8.75 GBP  pending
+1773486827  tr-db64c8       4.05 EUR  settled
+1773486827  tr-a9fcf2      49.99 EUR  pending
+1773486767  tr-d3d23b     120.00 EUR  pending
+1773486767  tr-b05f4a      12.30 EUR  pending
+next_token: eyJvZmZzZXQiOjUsInYiOjF9
+```
+
+The token is `{"offset":5,"v":1}`. After the fix, the same rows come with
+`{"after":[["i",1773486767],["s","tr-b05f4a"]],"q":"f6757a4ac761841a","v":2}`: the last row's typed key and a query
+fingerprint. Then we wrote to the table between the two requests:
+
+| Between the requests | Page 2, offset | Page 2, keyset |
+| --- | --- | --- |
+| Nothing | `tr-da6df2` to `tr-f31b70` | The same |
+| A newer transfer inserted | `tr-b05f4a` again: listed twice | `tr-da6df2` to `tr-f31b70` |
+| Hold `tr-a9fcf2` deleted | From `tr-9f5c3d`: `tr-da6df2` never listed | `tr-da6df2` to `tr-f31b70` |
+
+<AnimatedDiagram
+  spec="animated/ai-coding/cursor-offset-vs-keyset"
+  stepper
+  minWidth={760}
+  caption="The same two page requests on acct-fernhill, with an offset token and a keyset token."
+/>
+
+What to notice: page 1 is identical in both columns, so no test that only reads can tell the designs apart; they part
+only when something is written between requests. An offset counts rows that moved; a key names a place in the order
+that no insert or delete moves. That is also Part 4's fix.
+
+Keyset needs a **total order**: 58 of the 72 sample transfers share their second with another on the same account.
+Ties go to `id`, in the sort's direction. The solution's tie test:
+
+```python
+    def test_a_tie_across_a_page_boundary(self):
+        table = small_table(9, amount=Decimal("12.30"), created_at=500)
+        for field in ("amount", "created_at"):
+            query = Query(table).order_by(field, descending=True)
+            self.assertEqual(all_pages(query, 4), [f"tr-{i:03d}" for i in range(8, -1, -1)], field)
+```
+
+`paginate` then needs no offset arithmetic (`solution/rowkit/pages.py`):
+
+```python
+def paginate(query, page_size: int, token: str | None = None) -> Page:
+    """One page of the query's rows, in the query's order.
+
+    Pass the page's next_token back to get the following page. next_token is
+    None exactly when no rows are left. page_size replaces any limit on the query.
+    """
+    check_page_size(page_size)
+    with query.limit(page_size + 1).cursor(resume=token) as cur:
+        rows = cur.fetch_many(page_size)
+        more = cur.peek() is not None
+        next_token = cur.resume_token() if more else None
+    return Page(rows, next_token)
+```
+
+<PromptExchange
+  verdict="fix"
+  why="Illustrative. A stable sort keeps ascending id order inside a tie even with reverse=True, so descending ties come out backwards, and a token on the amount alone skips the rest of a tie. Sort and key on (field, id)."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `rowkit/query.py`, implement `order_by(field, descending=False)` and `limit(n)` as the README's answers table
+    says. Run `tests/test_query.py`.
+  </Prompt>
+  <AiReply>
+    `order_by` sorts with `key=lambda r: r[field]` and `reverse=descending`; the sort is stable, so ties keep `id`
+    order. Both tests pass.
+  </AiReply>
+</PromptExchange>
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_query tests.test_pages                # Ran 20 tests ... OK
+python3 -m rowkit data/transfers.json acct-fernhill --page-size 5    # the same five rows, a version 2 token
+```
+
+**What the interviewer is watching**
+
+- Ties and old tokens asked about first.
+- One sentence: a token names a row, not a count.
+
+<Callout title="Trap: no tie-break" tone="orange" icon="alert-triangle">
+  Order and token on the field alone. Ascending looks right by luck; descending ties come out backwards, and resuming
+  after `12.30` skips every `12.30` the last page did not reach. Three team tests and 13 checks fail.
+</Callout>
+
+## Part 3: Review PR #57, the AI-written snapshot pull request
+
+**The skill: reviewing.** All six of the PR's tests pass. The review tests each claim, then ranks what breaks.
+
+**Goal.** `REVIEW.md`: a verdict, ranked comments with evidence, the three blockers fixed.
+
+**Time.** 18 minutes.
+
+**Do by hand**
+
+- One question: what does `Table.update` do to a dict the snapshot holds?
+- The isolation test: open, write on another thread, read.
+- The ranking and the verdict.
+
+**Delegate**
+
+- The copy trace, then one fix per prompt, each naming its failing test.
+
+<PromptExchange
+  verdict="accept"
+  why="A trace with line numbers and no judgement. You confirm it in a minute, then ask what Table.update does to those dicts."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `rowkit/snapshot.py` and `rowkit/query.py`, list every path that reads a row in a snapshot cursor, with line
+    numbers, and where each row is copied. Fix nothing.
+  </Prompt>
+  <AiReply>
+    `Snapshot.__init__` (snapshot.py:30) stores `list(table.scan())`, the table's own dicts. `matching()` copies each
+    with `dict(row)` at line 38, when the cursor reads it.
+  </AiReply>
+</PromptExchange>
+
+`Table.update` changes a row dict in place. The snapshot's list is new; the dicts in it are not:
+
+<Diff
+  file="rowkit/snapshot.py"
+  hunk="@@ -0,0 +15,24 @@"
+  comments={[
+    { line: 2, severity: "nit", text: "Unused. It reads as if a copy was planned and never made." },
+    {
+      line: 16,
+      severity: "blocker",
+      text: "A new list of the table's own dicts, copied only when read, at line 38. Every update after open shows through; a row updated out of the filter vanishes.",
+    },
+    {
+      line: 18,
+      severity: "should-fix",
+      text: "Every snapshot holds every table row and is never removed: 1,589 KiB held after 100 closed cursors.",
+    },
+  ]}
+>
+
+```diff
++import base64
++import copy
++import json
++import threading
++
++from rowkit.errors import InvalidTokenError
++
++_OPEN_SNAPSHOTS: list["Snapshot"] = []   # every snapshot taken, for open_snapshots()
++_REGISTRY_LOCK = threading.Lock()
++
++
++class Snapshot:
++    """The table's rows as they were when the snapshot was taken."""
++
++    def __init__(self, table):
++        self.rows = list(table.scan())    # pin every row; no copying needed
++        with _REGISTRY_LOCK:
++            _OPEN_SNAPSHOTS.append(self)
++
++    def matching(self, predicate):
++        """Copies of the pinned rows that match, in id order."""
++        for row in self.rows:
++            if predicate(row):
++                yield dict(row)
+```
+
+</Diff>
+
+<AnimatedDiagram
+  spec="animated/ai-coding/cursor-snapshot-copy"
+  stepper
+  minWidth={760}
+  caption="F1: the PR copies the list, not the rows. Steps 3 and 4 are two designs that pass."
+/>
+
+What to notice: in step 2 the snapshot's list is new, but each slot points at a dict the table still owns, so the
+update lands in both. Step 3 copies the rows under the lock before `cursor()` returns; step 4, version rows, makes
+`update` replace the dict instead. We ran both designs: each passes all 54 checks.
+
+The resume path holds two more blockers:
+
+<Diff
+  file="rowkit/query.py"
+  hunk="@@ -49,2 +56,15 @@"
+  comments={[
+    {
+      line: 9,
+      severity: "blocker",
+      text: "The token's filters replace the caller's. Tokens are unsigned base64 JSON: edit the account, read another merchant's transfers.",
+    },
+    {
+      line: 10,
+      severity: "blocker",
+      text: "A count of rows read, skipped in a fresh snapshot. A delete before it skips an unread row; an insert repeats one. INC-2291 again.",
+    },
+  ]}
+>
+
+```diff
++        resume takes a token from Cursor.resume_token() and carries on where
++        that cursor stopped. The token holds the query, so a resumed cursor
++        sees exactly the rows the first one would have seen.
+         """
+-        return Cursor(dict(row) for row in self._table.scan() if self.matches(row))
++        query, skip = self, 0
++        if resume is not None:
++            state = unpack_token(resume)
++            query = Query(self._table, tuple(Filter.make(self._table.columns, *f) for f in state["where"]))
++            skip = int(state["pos"])
++        pinned = Snapshot(self._table) if snapshot else None
++        if pinned is not None:
++            rows = pinned.matching(query.matches)
++        else:
++            rows = (dict(row) for row in self._table.scan() if query.matches(row))
++        return Cursor(itertools.islice(rows, skip, None), query=query, snapshot=pinned, position=skip)
+```
+
+</Diff>
+
+The tests behind "all pass", and a second token codec:
+
+<Diff
+  file="tests/test_snapshot.py"
+  hunk="@@ -0,0 +18,20 @@"
+  comments={[
+    { line: 1, severity: "should-fix", text: "Nothing is written between open and read, so this passes with no snapshot at all." },
+    { line: 15, severity: "should-fix", text: "This holds whatever the count is." },
+    { line: 17, severity: "should-fix", text: "No assertion." },
+  ]}
+>
+
+```diff
++    def test_snapshot_is_isolated(self):
++        cur = self.query.cursor(snapshot=True)
++        first = cur.fetch_many(10)
++        rest = cur.fetch_many(100)
++        self.assertEqual(len(first) + len(rest), 31)
++
++    def test_snapshot_rows_are_copies(self):
++        row = self.query.cursor(snapshot=True).fetch_one()
++        row["status"] = "returned"
++        self.assertIsNotNone(self.table.get(row["id"]))
++
++    def test_open_snapshots_is_counted(self):
++        before = open_snapshots()
++        self.query.cursor(snapshot=True)
++        self.assertGreaterEqual(open_snapshots(), before)
++
++    def test_close_releases_the_snapshot(self):
++        cur = self.query.cursor(snapshot=True)
++        cur.fetch_one()
++        cur.close()
+```
+
+</Diff>
+
+<Diff
+  file="rowkit/snapshot.py"
+  hunk="@@ -0,0 +50,11 @@"
+  comments={[
+    {
+      line: 3,
+      severity: "should-fix",
+      text: "Duplicates pages.encode_token with padded standard base64: 22 of 31 resume tokens on acct-fernhill contain '='. default=str turns a Decimal filter into text.",
+    },
+  ]}
+>
+
+```diff
++def pack_token(state: dict) -> str:
++    """A resume token for a cursor position."""
++    return base64.b64encode(json.dumps(state, default=str).encode()).decode()
++
++
++def unpack_token(token: str) -> dict:
++    """The state inside a resume token."""
++    try:
++        return json.loads(base64.b64decode(token))
++    except (ValueError, TypeError) as exc:
++        raise InvalidTokenError("bad resume token") from exc
+```
+
+</Diff>
+
+| ID | Severity | Where | What breaks | Fails on the PR |
+| --- | --- | --- | --- | --- |
+| F1 | Blocker | `snapshot.py:30` | Updates after open show through | 3 update checks |
+| F2 | Blocker | `query.py:63` | An edited token reads another account | `test_token_from_another_query_is_refused` |
+| F3 | Blocker | `query.py:64` | Resume is an offset: rows skip or repeat | `test_resume_after_a_delete_skips_nothing` |
+| F4 | Should-fix | `snapshot.py:32` | Whole table pinned for ever | `TestSnapshotMemory` |
+| F5 | Should-fix | `tests/test_snapshot.py:18` | No write between open and read | `checks.test_part3_tests` |
+| F6 | Should-fix | `snapshot.py:50` | Duplicate codec; not URL-safe | `test_resume_tokens_are_url_safe` |
+| N1 | Nit | `snapshot.py:16` | `import copy` unused | Reading |
+
+**Ranking.** A blocker returns wrong or foreign rows today: F2 leaks another merchant's data, F3 recreates the
+incident where exports will use it. F4 hurts over days, so it is a blocker only if every export will use snapshots.
+
+**One proof per blocker**, each failing on the PR as opened. F1 and F2, from the solution's `tests/test_snapshot.py`:
+
+```python
+    def test_update_before_the_first_read_is_not_seen(self):
+        cur = self.query.cursor(snapshot=True)
+        self.table.update("tr-003", amount=Decimal("0.01"), status="returned")
+        row = {r["id"]: r for r in cur.fetch_many(20)}["tr-003"]
+        self.assertEqual((row["amount"], row["status"]), (Decimal("10.00"), "settled"))
+```
+
+```python
+    def test_token_from_another_query_is_refused(self):
+        cur = self.query.cursor(snapshot=True)
+        cur.fetch_one()
+        other = Query(self.table).where("status", "==", "settled")
+        with self.assertRaises(InvalidTokenError):
+            other.cursor(resume=cur.resume_token())
+```
+
+For F3, use the grader's test. The solution's own resume test deletes one row and inserts one before the resume
+point; under an offset they cancel out, so it passes on the PR.
+
+```python
+    def test_resume_after_a_delete_skips_nothing(self):
+        cur = self.query.cursor(snapshot=True)
+        first = ids(cur.fetch_many(4))
+        token = cur.resume_token()
+        on_another_thread(self, lambda: self.table.delete("tr-002"))
+        rest = ids(self.query.cursor(snapshot=True, resume=token).fetch_many(100))
+        self.assertEqual(first + rest, ACCT_A)
+```
+
+Then test the tests: take every snapshot at its first read instead. All six PR tests still pass; that is F5.
+
+<PromptExchange
+  verdict="fix"
+  why="Illustrative, from trap t2. copy.copy copies the list, not the dicts in it: the PR's bug one level down. Ask for copies of the rows, made under the table lock before cursor() returns, as Table.select does."
+  tool="IDE assistant"
+>
+  <Prompt>
+    Make the snapshot a real copy, so updates after open are not seen.
+  </Prompt>
+  <AiReply>
+
+```python
+    matching = [row for row in table.scan() if predicate(row)]
+    return copy.copy(matching)   # our own list, so writers cannot change it
+```
+
+  </AiReply>
+</PromptExchange>
+
+**Verify.** The solution's `tests/test_snapshot.py`, run on the PR's code, fails 4 of 7: F1 twice, F2, F6. After the
+fixes:
+
+```bash
+python3 -m unittest tests.test_snapshot    # Ran 7 tests ... OK
+```
+
+Lead with the verdict: request changes, for F1 to F3.
+
+**What the interviewer is watching**
+
+- A claim tested with a write between open and read.
+- Each blocker with its consequence: "another merchant's transfers", not "a token issue".
+
+<Callout title="Traps: a lazy copy, and an offset renamed" tone="orange" icon="alert-triangle">
+  A copy inside a generator runs at the first `next()`, so the snapshot is taken at the first read (t3, 5 checks). A
+  "version 2" token that stores the row's position passes every check on a table nobody writes to (t4, 7 checks).
+</Callout>
+
+## Part 4: Incident INC-2291, duplicates and misses during writes
+
+**The skill: explaining an incident.** The fix reuses Part 2; the skill is a timeline anyone can check.
+
+**Goal.** `INCIDENT.md`: the cause, a timeline with one duplicate and one miss, the fix, its limits.
+
+**Time.** 12 minutes.
+
+**Do by hand**
+
+- Find how the export asks for its next page.
+- The timeline, from your own trace.
+
+**Delegate**
+
+- The tests that write between page requests.
+
+The comfortable reading is "Part 2 fixed pagination". It did not: `statements.py` never used `rowkit.pages`.
+
+```python
+def statement_page(table, account: str, token: str | None = None, page_size: int = 50) -> Page:
+    """One page of an account's transfers, newest first (created_at, then id, descending)."""
+    check_page_size(page_size)
+    start = offset_of(token)
+    with Query(table).where("account", "==", account).cursor() as cur:
+        rows = cur.fetch_many(MAX_STATEMENT_ROWS)
+    rows.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
+    page = rows[start:start + page_size]
+    more = len(rows) > start + page_size
+    return Page(page, offset_token(start + page_size) if more else None)
+```
+
+Nobody changed it this quarter; the traffic did. Payouts insert all day and expire-holds deletes pending holds, so
+offsets move between requests. At night nothing writes.
+
+<PromptExchange
+  verdict="accept"
+  why="The trace is yours; the AI only lays it out, and every row can be checked against the offsets."
+  tool="Chat assistant"
+>
+  <Prompt>
+    Lay this out as INCIDENT.md's timeline table, with what the export holds after each step. Page size 3; A to G,
+    newest first. Page 1; N inserted above A; page 2; B deleted; page 3. Mark the duplicate and the miss.
+  </Prompt>
+  <AiReply>
+    Page 2 at offset 3 is C D E, so C is listed twice. Page 3 at offset 6 is G alone; F is never listed.
+  </AiReply>
+</PromptExchange>
+
+The fix makes `statement_page` a keyset page over a total order (`solution/rowkit/statements.py`):
+
+```python
+def statement_query(table, account: str) -> Query:
+    return Query(table).where("account", "==", account).order_by("created_at", descending=True)
+
+
+def statement_page(table, account: str, token: str | None = None, page_size: int = 50) -> Page:
+    """One page of an account's transfers, newest first (created_at, then id, descending)."""
+    return paginate(statement_query(table, account), page_size, token)
+```
+
+The proof writes between page requests (`solution/tests/test_statements.py`):
+
+```python
+    def test_a_new_transfer_at_the_top_is_not_a_duplicate(self):
+        def payout(page):
+            self.table.insert({**self.table.get("tr-000"), "id": "tr-new", "created_at": 9_999})
+        self.assertEqual(self.export(payout), self.newest_first)
+
+    def test_an_expired_hold_is_not_a_miss(self):
+        def expire(page):
+            self.table.delete("tr-010")   # listed on page 1
+        self.assertEqual(self.export(expire), self.newest_first)
+```
+
+**What the fix cannot promise**
+
+- A transfer inserted above the last row listed misses this export; a back-dated one is in it.
+- A row whose `created_at` changes mid-export can repeat or vanish.
+- Pages read seconds apart can disagree. One point in time needs a snapshot per export, or version rows.
+
+**Verify.** On the starter's `statements.py`, the three new tests fail. After the fix:
+
+```bash
+python3 -m unittest tests.test_statements    # Ran 5 tests ... OK
+python3 -m unittest discover -s checks -t .  # minute 58: Ran 54 tests ... OK
+```
+
+**What the interviewer is watching**
+
+- `statements.py` found by reading, not assumed fixed.
+- The limits of keyset, said before being asked.
+
+<Callout title="Trap: keyset in name only" tone="orange" icon="alert-triangle">
+  Resume finds the last row's `id` and starts after it. If expire-holds deleted that row, it starts again from the
+  top and lists a page twice. Only `test_last_row_of_a_page_deleted_before_the_next_request` catches it.
+</Callout>
+
 ## Where the AI goes wrong
+
+**Ranking, not finding, is where the score is.** On 30 November 2026 we gave Claude Haiku and Claude Opus the starter
+without `checks/` or the answers table, and one instruction: complete the task, ask nothing. One run of two models,
+not a benchmark.
+
+The large model passed 54 of 54 checks and completed all four parts. The small model passed 53 of 54. Both fixed both
+cursor bugs, passed Part 2, requested changes, and fixed F1 and F3. What our runs got wrong:
+
+| Finding | Small model | Large model |
+| --- | --- | --- |
+| F2, a token replaces the caller's filters | Saw it, rated it should-fix beside a leak it called a blocker; its fix still accepted another query's token: its one failed check | Blocker: "a client can read another account's rows" |
+| F4, the memory leak | Blocker; the reference says should-fix | Blocker |
+| F6, N1 | URL safety as a nit; N1 missed | Should-fix; N1 raised |
+| Part 4 | Said it reproduced the duplicate and derived the miss by hand | Explained and fixed |
+
+Both found a real defect we did not plant: a `Decimal` filter loses its type in the token, so a resumed cursor
+returns nothing (our review folds it into F6). The small model's plain "derived by hand" beats a confident timeline.
+
+What candidates report, and the wrong fixes in `traps/` (neither run's final code failed their checks):
+
+| Trap | Source | Caught by | Team tests |
+| --- | --- | --- | --- |
+| t1 Fix the loop | Reported bug shape (one report plus a question page); fix ours | `TestPeek`, 3 checks | Miss it |
+| t2 Copy the list | Reported PR flaw (same sources) | `TestSnapshotIsolation`, 3 checks | Miss it |
+| t3 Copy at first read | Ours; Tambon et al. | `test_insert_after_open_is_not_seen`, 4 more | Miss it |
+| t4 Offset renamed | Keyset wanted (question page) | `test_resume_after_a_delete_skips_nothing`, 6 more | Miss it |
+| t5 No tie-break | Shared timestamps (one report) | `test_rows_sharing_a_value_page_exactly_once`, 12 more | 3 fail |
+| t6 Anchor lookup | Ours, from the ops note | `test_last_row_of_a_page_deleted_before_the_next_request` | Miss it |
+
+What studies say (studies, not our observations):
+
+- **Perry et al., CCS 2023** (47-person user study, summary only): assisted participants wrote less secure code on 4
+  of 5 tasks and were more confident it was secure.
+- **CodeRabbit, Dec 2025** (vendor study, 470 PRs): security issues up to 2.74x in AI co-authored PRs.
+
+The conclusion: both models found the planted defects from one prompt, so **the round is not won on finding**. It is
+won on ranking a data leak above a memory leak, tests that fail on the PR first, and saying what you did not verify.
+
+<SpotTheFlag
+  title="Spot the red flags in the review"
+  prompt="So, can PR #57 merge?"
+  sentences={[
+    {
+      text: "All six new tests pass, so snapshot isolation is covered.",
+      flag: "No test writes between open and read. They pass with the snapshot taken late, or not at all.",
+    },
+    {
+      text: "Request changes: an update after open shows through, an edited token reads another merchant's transfers, and resume repeats the INC-2291 offset.",
+      note: "Verdict first, with the three blockers and what each breaks.",
+    },
+    {
+      text: "Each row is copied with dict(row), so the snapshot is isolated.",
+      flag: "That copy runs when the row is read. Until then the list holds the table's live dicts.",
+    },
+    {
+      text: "The worst issue is the snapshot list that never empties; the token replacing the filters is a should-fix.",
+      flag: "A leak hurts over days; reading another account's rows is a breach today. This is the ranking our small model got wrong.",
+    },
+    {
+      text: "F4 is a should-fix here, though a blocker is fair if every export will use snapshots.",
+      note: "Severity argued, not asserted.",
+    },
+    {
+      text: "I reproduced the duplicate with a test; the miss I derived by hand and have not run.",
+      note: "It says what was and was not verified.",
+    },
+  ]}
+/>
 
 ## Reference solution
 
+From `solution/`, copied exactly; the documents are trimmed.
+
+<Tabs title="solution/">
+  <Tab label="REVIEW.md">
+
+Lines 1 to 61. Omitted: comments 4 to 7 (see the findings table), "What I changed", "What is good".
+
+```markdown
+# Review: PR #57, snapshot isolation for cursors
+
+## Verdict
+
+**Request changes.** Snapshot cursors are the right idea and the opt-in flag is the right shape. As written,
+though, the snapshot is not isolated from updates, a resume token lets a merchant read another account, and
+resume repeats the offset bug behind INC-2291. The PR's tests could not have caught any of the three.
+
+## Claims I checked
+
+- **"Full isolation from inserts, updates and deletes."** False for updates. I opened a snapshot over
+  `acct-a`, updated `tr-004` on another thread, then read: the new amount came back. A row updated out of the
+  filter vanished. Inserts and deletes only look isolated because the list holds references to old dicts.
+- **"Zero-copy, O(1), memory stays flat."** It copies a reference to every row of the table, not only the
+  matches, and keeps every snapshot in `_OPEN_SNAPSHOTS` for ever. 100 closed snapshot cursors over a
+  2,000-row table still held about 1.6 MB.
+- **"A resumed cursor sees exactly the rows the first one would have seen."** It sees the token's filters,
+  not the caller's, and it skips `pos` rows of a new snapshot, so writes in between skip or repeat rows.
+- **"All new tests pass."** True, and it proves little: no test writes between open and read, and two tests
+  assert nothing.
+- **"No new dependencies, backwards compatible."** True: `snapshot=False` keeps the old path.
+
+## Comments, most serious first
+
+### 1. The snapshot holds the table's own row dicts, so updates show through
+
+- **Where:** `rowkit/snapshot.py:30` (`self.rows = list(table.scan())`) and `:38` (copy at read time)
+- **Severity:** blocker
+- **What breaks:** `Table.update` changes row dicts in place. The snapshot copies the list, not the rows, and
+  copies each row only when it is read, so every update made after open is visible. The headline claim is
+  false.
+- **Evidence:** `checks.test_part3.TestSnapshotIsolation` (update before the first read, update after it, row
+  updated out of the filter). Trace: `cur = q.cursor(snapshot=True)`; `table.update("tr-004",
+  amount=Decimal("0.01"))`; `cur.fetch_many(100)` returns `tr-004` at `0.01`.
+- **Suggested fix:** copy the matching rows at open, under the table lock. `Table.select(predicate)` already
+  does exactly that. The other correct design is row versions (update replaces the dict); either way, the
+  copy must happen before `cursor()` returns, not in a generator.
+
+### 2. A resume token replaces the caller's filters
+
+- **Where:** `rowkit/query.py:63`
+- **Severity:** blocker
+- **What breaks:** `cursor(resume=token)` rebuilds the query from the token's `where` list. Tokens are
+  unsigned base64 JSON, so a merchant who edits the account in their token reads another merchant's
+  transfers.
+- **Evidence:** `checks.test_part3.TestResumeTokens.test_token_from_another_query_is_refused`: a token from
+  `acct-a`'s cursor, passed to `acct-b`'s query, returns `acct-a` rows.
+- **Suggested fix:** the caller's query always decides what matches. The token carries only a position and
+  a fingerprint of the query (filters and order); a mismatch is `InvalidTokenError`.
+
+### 3. Resume is an offset into a new snapshot
+
+- **Where:** `rowkit/query.py:64`, `rowkit/cursor.py:88`
+- **Severity:** blocker
+- **What breaks:** the token stores how many rows were read, and resume skips that many rows of a fresh
+  snapshot. Delete a row before that point and an unread row is skipped; insert one and a read row repeats.
+  This is INC-2291 again, in the code the statements team plans to use for exports.
+- **Evidence:** `checks.test_part3.TestResumeTokens.test_resume_after_a_delete_skips_nothing` (`tr-008` is
+  never returned) and `test_resume_after_an_insert_repeats_nothing` (`tr-006` twice).
+- **Suggested fix:** keyset. The token names the last row returned by its sort key, `(field, id)`, and the
+  resumed cursor starts strictly after it.
+```
+
+  </Tab>
+  <Tab label="INCIDENT.md">
+
+Lines 1 to 50. Omitted: "Follow-ups".
+
+```markdown
+# INC-2291: statement exports list some transfers twice and miss others
+
+## Cause
+
+`statement_page` sorted the account's rows newest first and served `rows[offset:offset + 50]`; the page
+token was that offset. Between two page requests a second or two apart, the payouts service inserted newer
+transfers at the top, which pushed rows already listed onto the next page (listed twice). The expire-holds job
+deleted pending holds that had already been listed, which pulled unlisted rows back above the boundary (never
+listed). At night nothing writes, so offsets stay true and exports are clean.
+
+`statements.py` did not change this quarter; the traffic did. It also never used `rowkit.pages`, so fixing
+`paginate` in Part 2 did not fix the export.
+
+## Timeline of one export
+
+Page size 3 for brevity. The account starts with seven transfers, newest first: A B C D E F G.
+
+| Step | What happens | What the export has so far |
+| --- | --- | --- |
+| 1 | Page 1, offset 0: A B C. Token: offset 3 | A B C |
+| 2 | Payouts inserts N, newer than A. Order is now N A B C D E F G | A B C |
+| 3 | Page 2, offset 3: C D E. Token: offset 6 | A B C C D E (**C twice**) |
+| 4 | Expire-holds deletes B, a pending hold already listed. Order is now N A C D E F G | A B C C D E |
+| 5 | Page 3, offset 6: G. No more pages | A B C C D E G (**F never listed**) |
+
+## Fix
+
+- `statement_page` is now `paginate` over `Query(table).where("account", "==", account)
+  .order_by("created_at", descending=True)`. Ties go to `id`, also descending, so the order is total.
+- A page token names the last row listed, by its sort key `(created_at, id)`. The next page is every row
+  strictly after that key. Inserts above it and deletes anywhere cannot move it; a deleted last row still has
+  a place in the order, so the next page starts in the right place.
+- Version 1 tokens that clients hold during the deploy work for one page, at their offset, and the page they
+  return carries a new token.
+- Proof: `tests/test_statements.py` (`TestInc2291`) inserts at the top, deletes a listed hold, and deletes the
+  last listed row between page requests; each export lists every original transfer once, in order.
+
+## What the fix does not guarantee
+
+- **New transfers during an export.** One newer than the last row listed is not in this export; one older
+  (a late, back-dated settlement) is. Both are in the next export.
+- **A transfer whose `created_at` changes during an export** moves across the page boundary, so it can be
+  listed twice or not at all.
+- **Values from different moments.** Page 1 and page 4 are read seconds apart: a hold listed as `pending` on
+  page 1 may be `settled` by page 4. The export is not a statement as of one point in time.
+- **What it would take:** a read as of one point in time for the whole export. Either keep a snapshot per
+  export on the server (copies held until the export ends or a time limit passes: memory per running export),
+  or version rows (each write creates a new version stamped with a sequence number; the token carries the
+  export's sequence; a reader picks, for each row, the newest version at or below it; old versions are
+  dropped once no open export can need them).
+```
+
+  </Tab>
+  <Tab label="rowkit/cursor.py">
+
+Lines 21 to 110; the module docstring is omitted.
+
+```python
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+
+from rowkit.errors import CursorClosedError, QueryError
+
+_EMPTY = object()   # the lookahead slot holds nothing
+
+
+class Cursor:
+    def __init__(self, rows: Iterable[dict], key_of: Callable[[dict], tuple] | None = None,
+                 token_for: Callable[[tuple | None], str] | None = None, start_token: str | None = None):
+        self._source = iter(rows)
+        self._ahead = _EMPTY        # a row peek() has pulled but nobody has consumed
+        self._closed = False
+        self._key_of = key_of        # row -> its place in the query's order
+        self._token_for = token_for  # that place -> a resume token
+        self._start_token = start_token
+        self._last_key = _EMPTY     # place of the last row returned
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def _check_open(self) -> None:
+        if self._closed:
+            raise CursorClosedError("cursor is closed")
+
+    def peek(self) -> dict | None:
+        """The next row without consuming it, or None at the end."""
+        self._check_open()
+        if self._ahead is _EMPTY:
+            self._ahead = next(self._source, None)
+        return None if self._ahead is None else dict(self._ahead)
+
+    def fetch_one(self) -> dict | None:
+        """Consume and return the next row, or None at the end."""
+        self._check_open()
+        if self._ahead is _EMPTY:
+            row = next(self._source, None)
+        else:
+            row, self._ahead = self._ahead, _EMPTY
+        if row is None:
+            return None
+        if self._key_of is not None:
+            self._last_key = self._key_of(row)
+        return dict(row)
+
+    def fetch_many(self, n: int) -> list[dict]:
+        """Consume and return up to n rows, or [] at the end."""
+        self._check_open()
+        if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+            raise QueryError(f"fetch_many needs an int of 0 or more, got {n!r}")
+        rows = []
+        while len(rows) < n:
+            row = self.fetch_one()
+            if row is None:
+                break
+            rows.append(row)
+        return rows
+
+    def __iter__(self) -> "Cursor":
+        return self
+
+    def __next__(self) -> dict:
+        row = self.fetch_one()
+        if row is None:
+            raise StopIteration
+        return row
+
+    def resume_token(self) -> str:
+        """A token that starts a new cursor right after the last row this one returned."""
+        self._check_open()
+        if self._token_for is None:
+            raise QueryError("this cursor cannot be resumed")
+        if self._last_key is _EMPTY:
+            return self._start_token if self._start_token is not None else self._token_for(None)
+        return self._token_for(self._last_key)
+
+    def close(self) -> None:
+        """Release the rows. Reads after close raise CursorClosedError."""
+        self._closed = True
+        self._source = iter(())
+        self._ahead = _EMPTY
+
+    def __enter__(self) -> "Cursor":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+```
+
+  </Tab>
+  <Tab label="rowkit/tokens.py">
+
+Lines 77 to 136. Omitted: the codec and typed values, lines 1 to 76.
+
+```python
+def token_after(query, key) -> str:
+    """A version 2 token for the place right after key (None: before the first row)."""
+    after = None if key is None else [_typed(v) for v in key]
+    return encode_token({"v": 2, "q": fingerprint(query), "after": after})
+
+
+class Start:
+    """No token: start at the first row."""
+
+    def apply(self, rows, query):
+        return rows
+
+
+class Offset:
+    """A version 1 token: skip n rows of the query's order."""
+
+    def __init__(self, n: int):
+        self.n = n
+
+    def apply(self, rows, query):
+        return rows[self.n:]
+
+
+class After:
+    """A version 2 token: every row whose sort key comes after this one."""
+
+    def __init__(self, key: tuple):
+        self.key = key
+
+    def apply(self, rows, query):
+        try:
+            if query.descending:
+                return [row for row in rows if query.sort_key(row) < self.key]
+            return [row for row in rows if query.sort_key(row) > self.key]
+        except (TypeError, ArithmeticError) as exc:
+            raise InvalidTokenError("token does not fit this query's order") from exc
+
+
+START = Start()
+
+
+def read_token(token, query):
+    """Where a cursor for query should start, from a token. Raises InvalidTokenError."""
+    state = decode_token(token)
+    version = state.get("v")
+    if version == 1:
+        offset = state.get("offset")
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            raise InvalidTokenError("version 1 token with a bad offset")
+        return Offset(offset)
+    if version == 2:
+        if state.get("q") != fingerprint(query):
+            raise InvalidTokenError("token was issued for a different query")
+        after = state.get("after")
+        if after is None:
+            return START
+        if not isinstance(after, list) or len(after) != len(query.key_fields):
+            raise InvalidTokenError("token does not fit this query's order")
+        return After(tuple(_untyped(item) for item in after))
+    raise InvalidTokenError(f"unknown token version {version!r}")
+```
+
+  </Tab>
+  <Tab label="rowkit/query.py">
+
+Lines 43 to 91: the order, the sort key and `cursor()`.
+
+```python
+    @property
+    def key_fields(self) -> tuple:
+        field = self._order[0]
+        return ("id",) if field == "id" else (field, "id")
+
+    @property
+    def descending(self) -> bool:
+        return self._order[1]
+
+    def sort_key(self, row: dict) -> tuple:
+        """The row's place in this query's order. Unique, because it ends with the id."""
+        return tuple(row[f] for f in self.key_fields)
+
+    def matches(self, row: dict) -> bool:
+        return all(f.matches(row) for f in self._filters)
+
+    def describe(self) -> list:
+        """The conditions as plain lists, for logs and token fingerprints."""
+        return [f.describe() for f in self._filters]
+
+    def rows(self) -> list[dict]:
+        """Copies of every matching row, in the query's order, read in one step."""
+        return sorted(self._table.select(self.matches), key=self.sort_key, reverse=self.descending)
+
+    def count(self) -> int:
+        return sum(1 for row in self._table.scan() if self.matches(row))
+
+    def cursor(self, *, snapshot: bool = False, resume: str | None = None) -> Cursor:
+        """A forward-only cursor over the matching rows, in the query's order.
+
+        snapshot=False: the cursor reads the live table and makes no promise about
+        writes made while it is open. snapshot=True: the rows are copied now, under
+        the table lock, so the cursor sees the table as it is when this returns.
+
+        resume: a token from paginate or Cursor.resume_token() for this same query.
+        The cursor starts right after the row it names. The token only says where
+        to start; this query decides what matches.
+        """
+        start = tokens.read_token(resume, self) if resume is not None else tokens.START
+        if snapshot:
+            rows = take_snapshot(self._table, self.matches)
+        else:
+            rows = [row for row in self._table.scan() if self.matches(row)]
+        rows.sort(key=self.sort_key, reverse=self.descending)
+        rows = start.apply(rows, self)
+        if self._limit is not None:
+            rows = rows[:self._limit]
+        return Cursor(rows, key_of=self.sort_key, token_for=lambda key: tokens.token_after(self, key),
+                      start_token=resume)
+```
+
+  </Tab>
+  <Tab label="rowkit/snapshot.py">
+
+```python
+"""Snapshot cursors: the matching rows as they were when the cursor opened.
+
+take() copies the matching rows, and only those, under the table lock, in one
+step, before Query.cursor() returns. Writers change the table's own row dicts;
+they never touch these copies, so updates, inserts and deletes made later do
+not show. The copies belong to the cursor and go when it is closed or dropped:
+nothing else keeps a reference to them.
+
+Cost: one small dict per matching row at open. A statement export of a few
+thousand transfers copies a few thousand dicts, not the whole table.
+
+The other correct design is to version rows (writers replace a row dict instead
+of changing it) and let the snapshot keep references; see INCIDENT.md.
+"""
+from __future__ import annotations
+
+
+def take(table, predicate) -> list[dict]:
+    """Copies of the rows that match, as of now."""
+    return table.select(predicate)
+```
+
+  </Tab>
+</Tabs>
+
+**Why this shape**
+
+- Every consuming read takes the lookahead slot first.
+- One codec: a token names a place, `(field, id)`, and its query; the caller's query decides what matches.
+- A snapshot copies only the matching rows, under the lock, at open. Version rows pass too.
+- `statement_page` is `paginate` over a total order: one paging path.
+
+**What you would say about production**
+
+- Any endpoint that pages live data by offset has this incident: audit them.
+- Accept version 1 tokens for one page, watch their rate fall to 0, then remove the offset path.
+- Tell the three merchants and re-run their exports; the fix does not repair files already downloaded.
+
 ## The 60-minute plan
+
+| Minutes | Work | Done when |
+| --- | --- | --- |
+| 0 to 6 | README, tests, claims, questions | Claims listed |
+| 6 to 18 | Part 1 | Trace said; 13 tests pass |
+| 18 to 30 | Part 2 | Version 2 tokens; 20 tests pass |
+| 30 to 48 | Part 3 | Verdict; three blockers proved and fixed |
+| 48 to 60 | Part 4, then `checks/` | Timeline; 54 checks pass |
+
+<AnimatedDiagram
+  spec="animated/ai-coding/cursor-sixty-minute-plan"
+  stepper
+  minWidth={720}
+  caption="The round's budget: 6 minutes to read, then four parts of 12, 12, 18 and 12."
+/>
+
+What to notice: Part 3 is the widest block, because proving a claim takes a test, not a sentence. Each part uses a
+different skill, so a slow Part 1 trace steals from the review, where ranking decides the result. The 6-minute read
+lists the PR's claims.
+
+When late, leave F4 to F6 as comments. Never cut a blocker's failing test, the timeline or the verdict.
 
 ## How you are graded
 
+| Area | Weak | Pass | Strong |
+| --- | --- | --- | --- |
+| Scoping and planning | Pastes the README; asks nothing | Asks about ties and old tokens | Lists the PR's claims before the diff; asks when a snapshot is taken |
+| Owning the code | Fixes the loop; cannot say why rows vanished | Four-call trace; keyset with an `id` tie-break | Explains why the loop-only fix fails; names both isolation designs |
+| Verifying the AI's output | Trusts "all tests pass" | A write between open and read | A test per blocker that fails on the PR first; spots balanced writes as blind |
+| Communication | "A token issue, minor" | Request changes, with reasons | Ranks a data leak above a memory leak; says what it did not reproduce |
+
 ## Follow-ups interviewers ask
+
+### Why must a peek not advance?
+
+- `__next__` returns the next item or raises `StopIteration`, and keeps raising.
+- Any number of peeks, then one read, return the same row.
+- A forward-only peek reads ahead into a slot that every read takes first.
+
+### How do you make resume tokens tamper-proof?
+
+- Filters come from the caller's request and permissions, never the token.
+- Bind it to its query with a fingerprint; sign it with an HMAC and a key id.
+- Version and expire it; refuse anything you did not issue.
+
+### What is MVCC, in one minute?
+
+- Each write makes a new row version with a sequence number.
+- A reader sees, per row, the newest version at or below its sequence; nobody waits.
+- Cleanup drops versions no reader needs, so long readers cost memory.
+
+### How would you add "sort by amount" without breaking old clients?
+
+- Old opaque tokens resume in their old order for one page.
+- New tokens are bound to the new order; others are refused.
+- Deploy readers of the new version before writers.
+
+### What would you monitor after the fix?
+
+- Duplicate ids per export: 0.
+- `InvalidTokenError` by version; version 1 near 0 within a day.
+- Rows exported against the account's count at the start.
+
+### What changes on a real database?
+
+- `WHERE (created_at, id) < (:c, :i) ORDER BY created_at DESC, id DESC LIMIT 51`.
+- An index on `(account, created_at, id)` makes each page O(log n).
+- One repeatable-read transaction per export gives the snapshot, if exports are short.
 
 ## Variations
 
+- **Coinbase, Backend Senior+, June 2026** (one report, summary): shared timestamps break two-way cursor pages; then
+  sort by amount without breaking old clients. Part 2 becomes the round.
+- **Google pilot, L3 and L4** (press via a newsletter): fix bugs, add a feature, speed it up; Gemini only.
+- **Airbnb** (several reports): a repo plus 3 pull requests; depth per issue beats count. Review only.
+
+**By level** (our view): junior, Parts 1 and 2; senior, all four; staff, all four plus signed tokens and the rollout.
+
+**Without AI.** Parts 1 and 4 are reading. If you cannot trace the loop on paper, you cannot check an assistant that
+calls it fixed.
+
 ## Sources
+
+- [PracHub, Coinbase write-up](https://prachub.com/interview-experiences/coinbase-software-engineer-interview-experience-three-oas-a-block-mining-coding-round-and-two-ai-assisted-rounds):
+  the four parts in order. One detailed report, April 2026.
+- [PracHub, Debug and Extend Cursor Queries](https://prachub.com/interview-questions/debug-and-extend-cursor-queries):
+  codebase, bug, PR, incident, what graders want, follow-ups. Question page, collected November 2026.
+- [PracHub, cursor pagination](https://prachub.com/interview-questions/evolve-cursor-pagination-without-breaking-clients):
+  shared timestamps, versioned cursors. One report (summary), June 2026.
+- [Perry et al.](https://arxiv.org/abs/2211.03622): security and confidence. User study, summary only, 2023.
+- [CodeRabbit](https://www.coderabbit.ai/blog/state-of-ai-vs-human-code-generation-report): issue rates in AI PRs.
+  Vendor study, December 2025.
+- [Tambon et al.](https://arxiv.org/abs/2403.08937): bug categories behind t3. Study (abstract read), March 2024.
+- [aced.io](https://www.aced.io/blog/how-to-ace-a-code-review) and
+  [Roo newsletter](https://roo.beehiiv.com/p/google-code-comprehension-round): the Airbnb and Google variations. Prep
+  site and newsletter, 2026.
+- Our one-shot runs: two models, 54 checks. Our data, 30 November 2026.

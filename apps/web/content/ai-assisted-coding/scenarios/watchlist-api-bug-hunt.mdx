@@ -2,27 +2,1008 @@
 title: "Watchlist API Bug Hunt"
 description: "Six failing tests across a handler, its routes and middleware: find each bug, fix it, then answer concurrency follow-ups."
 icon: bug
-status: outline
+updated: 2026-11-30
 ---
 
-> **Outline.** This topic is planned and will be written up in a future iteration.
+<InterviewPrompt
+  prompt="Fernhill Screen is a members' film club with its own streaming app. This repo is Marquee, the watch-list service behind it: members keep lists of films, tick them off as watched and search the catalogue. Routing, middleware and storage are in place, and it worked last sprint. Since the last merge several tests fail. Find the bugs and fix them, then harden add and remove. We grade with a hidden suite that covers six bugs; the tests you have point at four. Use the assistant as much as you like, and explain every line you keep."
+  level="Mid"
+  minutes={60}
+  tests={[
+    "Reading each failure to its layer",
+    "Fixing causes, not symptoms",
+    "Finding bugs no failing test points at",
+    "Tests that fail when a bug comes back",
+    "Idempotency and concurrency you can defend",
+  ]}
+  clarify={[
+    { q: "Removing a title that is not on the list?", a: "404 not_in_list, which the app shows as already removed." },
+    { q: "Then what makes remove safe to repeat?", a: "The idempotency-key: a retry with the same key gets the first answer and changes nothing." },
+    { q: "Adding a title that is already on the list?", a: "200 with added false; the list does not change." },
+    { q: "When is a write finished?", a: "When the store has it. Answer only after that." },
+    { q: "One process or many?", a: "One process and one event loop. Many is a follow-up." },
+  ]}
+  outOfScope={["Several processes or app instances", "Keys that expire", "Paging long lists", "The front end"]}
+/>
 
 ## The round at a glance
 
+| Item | This scenario |
+| --- | --- |
+| Modelled on | Amazon's AI-assisted online assessment as candidates reported it in 2026: several reports in all, each detail from one report or a search snippet. Not official |
+| Reported shape | A multi-file app, failing unit tests, a built-in assistant (several reports); 60 minutes, part 2 of four (one report, July 2026); six backend bugs, four in the controller, one in routes, one in middleware, and hidden tests (snippets; one guide's title) |
+| Amazon's own rule, separately | No generative AI in interviews without explicit permission, or you may be disqualified: Business Insider via ITPro, 14 March 2025 (press). We found no official Amazon page on an AI-allowed assessment |
+| Tooling model | Reported: the built-in assistant. Here: your own editor and AI |
+| Minutes and parts | 60 minutes, 4 parts |
+| What the AI may do | Anything you can explain |
+| What is graded | Reported: hidden tests, weights unknown. Here: 47 checks, including your own tests |
+| What is ours | Fernhill Screen, its service Marquee (plain Python and `asyncio`), all six bugs, the data and the code |
+
+New to the format? Read [How the Round Works](/ai-assisted-coding/guide/how-the-round-works); on Amazon's two answers,
+[Company Formats](/ai-assisted-coding/guide/company-formats).
+
 ## The codebase
+
+<FileTree
+  root="watchlist-api-bug-hunt/"
+  items={[
+    { path: "README.md", note: "The brief, the API, the errors, the interface; ends with answers", tag: "read" },
+    { path: "marquee/app.py", note: "create_app, Settings, App.handle", tag: "read" },
+    { path: "marquee/http.py", note: "Request, and Response: one answer per request", tag: "read" },
+    { path: "marquee/router.py", note: "Router.match: a method and a path to a route", tag: "read" },
+    { path: "marquee/routes.py", note: "The route table", tag: "read" },
+    { path: "marquee/middleware.py", note: "authenticate, rate_limit, validate", tag: "read" },
+    { path: "marquee/schemas.py", note: "Body schemas" },
+    { path: "marquee/handlers.py", note: "The nine route handlers", tag: "bug" },
+    { path: "marquee/storage.py", note: "MemoryStore, its errors, and ListRepo", tag: "read" },
+    { path: "marquee/catalogue.py", note: "The catalogue and search", tag: "edit" },
+    { path: "marquee/clock.py", note: "SystemClock and FakeClock" },
+    { path: "marquee/__main__.py", note: "python3 -m marquee replays data/session.json" },
+    { path: "data/catalogue.json", note: "24 titles, 21 published" },
+    { path: "data/session.json", note: "Nine recorded requests" },
+    { path: "data/users.json", note: "Three members' tokens" },
+    { path: "tests/support.py", note: "request(), new_app(), run(): reuse them", tag: "test" },
+    { path: "tests/test_api.py", note: "10 tests; 3 fail on the starter", tag: "test" },
+    { path: "tests/test_hardening.py", note: "3 Part 4 tests; all fail until built", tag: "test" },
+    { path: "checks/test_regression.py", note: "The grader: 47 checks in 5 files, run at the end", tag: "test" },
+    { path: "checks/mutant_runner.py", note: "Puts a Part 3 bug back to test your tests", tag: "test" },
+  ]}
+/>
+
+`marquee/` is 603 lines in 12 files, standard library only. The reference changes 6 of them.
+
+| File | Lines | Read it for |
+| --- | --- | --- |
+| `app.py` | 84 | The chain; `App.handle` |
+| `http.py` | 62 | One answer per request |
+| `router.py`, `routes.py` | 58, 18 | How a path picks a route |
+| `middleware.py` | 70 | Three middleware, in order |
+| `handlers.py` | 101 | Nine handlers and `_owned_list` |
+| `storage.py` | 89 | `MemoryStore` copies; `ListRepo` |
+| `catalogue.py`, `schemas.py`, `clock.py` | 41, 36, 22 | Search, bodies, a clock tests move |
+
+<Download id="downloads/ai-coding-watchlist-api-bug-hunt-starter" />
+
+From the unzipped folder, Python 3.10 or newer, no installs:
+
+```bash
+python3 -m unittest discover -s tests -t .     # on the starter: Ran 13 tests, FAILED (failures=5, errors=1)
+python3 -m marquee                             # replays data/session.json, one answer per request
+python3 -m unittest discover -s checks -t .    # the grader suite: 47 checks, only at the end
+```
+
+<AnimatedDiagram
+  spec="animated/ai-coding/watchlist-request-path"
+  stepper
+  minWidth={760}
+  caption="The layers one request passes, top to bottom, and what each part touches. Part 3 rings where to look, not what is wrong."
+/>
+
+What to notice: the rows follow one request, so the map is also a reading order. Steps 2 and 3 work only in
+`handlers.py`, where every failing test points. Step 4 rings the four layers no failing test points at: the router,
+the route table, the middleware and `ListRepo`. Two of the six bugs have no failing test.
 
 ## Read before you prompt
 
+One candidate reports 15 minutes or more spent understanding the stack, though the assistant found files (one
+report). Here, in Part 1's 10 minutes:
+
+1. **The README, up to its answers.** "It covers six bugs. The tests you have point at four of them." Write your
+   questions first.
+2. **Run the tests.** 6 of 13 fail, three of them Part 4. Read the other three, and the warning.
+3. **Run the replay**; compare each answer with the last.
+4. **`app.py`.** `App.handle` picks a route, then runs the three middleware and the handler.
+5. **`handlers.py`, where the failures point.** Compare `add_item` with its neighbours.
+6. **The layers no failing test points at:** `router.py` and `routes.py`, `middleware.py`, `ListRepo`. Read each
+   against the README.
+
+What a strong candidate notices:
+
+- The brief counts bugs; the tests show symptoms. Green will not mean six fixes.
+- The warning names a file and a line. One traceback ends in `http.py`, but the cause is in the handler.
+- `checks/` names the hidden bugs: leave it closed.
+
+| Ask in minutes 0 to 3 | Assumed answer |
+| --- | --- |
+| Removing a title not on the list? | 404 `not_in_list` |
+| Then what makes remove safe to repeat? | The `idempotency-key` |
+| Adding a title already on the list? | 200, `"added": false` |
+| When is a write finished? | When the store has it |
+
+<PremiumBreak />
+
+## Part 1: Run the tests, read the failures, trace one request
+
+**Goal.** A layer for each failing test, and one `POST /lists/{list_id}/items` traced from `App.handle` to the store.
+
+**Time.** 10 minutes.
+
+**Do by hand**
+
+- Run both commands; read every failure, the warning first.
+- Name each failure's layer before any prompt.
+
+**Delegate**
+
+- The request path, hop by hop.
+
+<PromptExchange
+  verdict="reject"
+  why="Our one-shot runs worked this way, and both reported six bugs found with one still in place. You could not say which layer each fix is in, and the brief asks for that."
+  tool="Any assistant"
+>
+  <Prompt>
+    Here is the README. Do the task. (The whole README follows.)
+  </Prompt>
+  <AiReply>
+    A summary: six bugs found and fixed, and Part 4 done.
+  </AiReply>
+</PromptExchange>
+
+<PromptExchange
+  verdict="accept"
+  why="A reading task you can check in a minute. Then set it against the warning: the trace reaches save, and Python says that call never ran."
+  tool="IDE assistant"
+>
+  <Prompt>
+    Read `marquee/app.py`, `router.py` and `middleware.py`. List every function a `POST /lists/l1/items` request
+    passes through, in order, from `App.handle` to `MemoryStore.save`, with file and line. Change nothing.
+  </Prompt>
+  <AiReply>
+    `App.handle` (app.py:46), `Router.match` (router.py:31), three middleware, `add_item` (handlers.py:32),
+    `ListRepo.save`, `MemoryStore.save`.
+  </AiReply>
+</PromptExchange>
+
+The starter's test run, paths trimmed and tracebacks cut:
+
+```text
+.../marquee/handlers.py:42: RuntimeWarning: coroutine 'ListRepo.save' was never awaited
+  self.lists.save(lst)
+RuntimeWarning: Enable tracemalloc to get the object allocation traceback
+FEF......FFF
+...
+marquee.http.ResponseAlreadySent: response already sent (403); tried to send 201
+...
+FAILED (failures=5, errors=1)
+```
+
+| Failing test in `test_api.py` | On the starter | Points at |
+| --- | --- | --- |
+| `test_an_added_title_shows_up_in_the_list` | `[] != [3104]` | `handlers.py:42`, named by the warning |
+| `test_cannot_add_to_someone_elses_list` | ERROR, `ResponseAlreadySent` | `add_item`: 403, then 201 |
+| `test_remove_a_title` | `[] != [4447]` | The adds before it, which stored nothing |
+
+The third row misleads: until the add bug is fixed, the remove test fails because of it.
+
+**Verify**
+
+```bash
+python3 -m unittest discover -s tests -t .   # on the starter: FAILED (failures=5, errors=1)
+python3 -m marquee                           # on the starter: the GET after two adds shows "items": []
+```
+
+**What the interviewer is watching**
+
+- A layer for each failure, said aloud.
+- Noticing that the remove test is not yet about remove.
+
+## Part 2: Fix the four bugs the tests show
+
+**Goal.** `tests/test_api.py` green: the smallest change per cause, a test run after each.
+
+**Time.** 20 minutes.
+
+**Do by hand**
+
+- One bug at a time: the cause, the change, a rerun.
+- Where each fix lives: a `return`, not a quieter `send`; one id helper, not one handler.
+
+**Delegate**
+
+- Finding every call like the one the warning names, and explaining tracebacks.
+
+**B3 and B1, in `add_item`** (starter `marquee/handlers.py`, lines 32 to 43):
+
+```python
+    async def add_item(self, req, res):
+        lst = await self.lists.load(req.params["list_id"])
+        if lst is None:
+            return res.error(404, "list_not_found", "no such list")
+        if lst["owner"] != req.user:
+            res.error(403, "forbidden", "this list belongs to someone else")
+        title = self.catalogue.get(req.body["title_id"])
+        if title is None:
+            return res.error(404, "unknown_title", "no such title")
+        lst["items"].append({"title_id": title["id"], "watched": False})
+        self.lists.save(lst)
+        res.send(201, {"added": True, "list": lst})
+```
+
+- Line 42 calls `save` without `await`: Python builds a coroutine, never runs it, and the 201 goes out (B3).
+- Line 37 answers 403 and carries on to a 201, so `Response.send` raises (B1). Other handlers use `_owned_list`,
+  which returns.
+
+Fix both together: with only the `await` added, omar's refused add lands in maya's list while the log says 403.
+
+<PromptExchange
+  verdict="fix"
+  why="Illustrative; our runs fixed both halves. The retry in ListRepo.save has the same missing await and no visible test makes the store busy (trap t1). Ask for every un-awaited call in marquee/ instead."
+  tool="IDE assistant"
+>
+  <Prompt>
+    Fix the RuntimeWarning at `marquee/handlers.py` line 42 and run `tests/test_api.py`.
+  </Prompt>
+  <AiReply>
+    Added `await` on line 42. `test_an_added_title_shows_up_in_the_list` now passes.
+  </AiReply>
+</PromptExchange>
+
+The second missing `await`, in `ListRepo.save`'s retry (starter `marquee/storage.py`, lines 79 to 85), runs only
+when the store is busy:
+
+```python
+    async def save(self, lst: dict) -> None:
+        """Write the list back; return once the store has it. A busy store gets one immediate retry."""
+        key = self._key(lst["id"])
+        try:
+            await self._store.save(key, lst)
+        except StoreBusy:
+            self._store.save(key, lst)
+```
+
+**B2 and B4, in `remove_item`** (starter lines 57 to 64):
+
+```python
+    async def remove_item(self, req, res):
+        lst = await self._owned_list(req, res)
+        if lst is None:
+            return
+        title_id = req.params["title_id"]
+        remaining = [item for item in lst["items"] if item["title_id"] != title_id]
+        await self.lists.save(lst)
+        res.send(204)
+```
+
+- Line 62 compares a stored `int` with the path's text: `"3104" != 3104` is always true, so nothing is filtered
+  (B2). `mark_watched` does the same on line 51.
+- Line 63 saves `lst`, not `remaining`; line 64 answers 204 even for a missing title (B4). The README says 404.
+
+One test, three messages: that is how you know two bugs stack.
+
+| State of the code | `test_remove_a_title` says |
+| --- | --- |
+| Starter | `[] != [4447]` |
+| `await` added | `[3104, 4447] != [4447]` |
+| B4 fixed, B2 not | `404 != 204` |
+| Both fixed | Passes |
+
+The reference converts ids once, for every route (`solution/marquee/handlers.py`, lines 105 to 114):
+
+```python
+    def _title_id(self, req, res):
+        """The title id in the path as an int, the type the catalogue and the stored lists use.
+
+        Path params are strings; "3104" == 3104 is False. On anything but digits, answer 400 and return None.
+        """
+        raw = req.params["title_id"]
+        if raw.isascii() and raw.isdigit():
+            return int(raw)
+        res.error(400, "invalid_title_id", "title ids are numbers")
+        return None
+```
+
+<AnimatedDiagram
+  spec="animated/ai-coding/watchlist-unawaited-save"
+  stepper
+  minWidth={760}
+  caption="B3 traced: the 201 leaves and the save never starts. Step 2 is the half fix; step 3 awaits both saves."
+/>
+
+What to notice: in step 1 the 201 carries 3104, and the next read shows an empty list. In Node.js the write would
+finish after the answer; in Python the coroutine never starts. In step 2 the store is busy once, the retry is not
+awaited, and the answer is still 201.
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_api -v   # Ran 10 tests ... OK
+python3 -m marquee                      # the GET after both adds lists 3104 and 4447
+```
+
+Then test a store that is busy once: `store.fail_saves(1, transient=True)`.
+
+**What the interviewer is watching**
+
+- The cause and the layer said before each change.
+- The second `await` found without a failing test.
+
+<Callout title="Traps: a quieter send, an id fix in one handler, 204 for a missing title" tone="orange" icon="alert-triangle">
+  A `send` that ignores a second call still stores omar's title (t3). An id fix in `remove_item` alone leaves every
+  `PATCH` at 404 (t4). A 204 for a missing title breaks "already removed" (t2). All pass every visible test.
+</Callout>
+
+## Part 3: Find the two bugs no test shows
+
+**Goal.** Both bugs fixed, each with a test that fails on the code as you received it.
+
+**Time.** 15 minutes.
+
+**Do by hand**
+
+- Mark the layers a failing test blamed. In the rest, find each rule stated in words and check what depends on it.
+- Watch each new test fail before the fix.
+
+**Delegate**
+
+- Reading tasks, and the first draft of each test.
+
+<AnimatedDiagram
+  spec="animated/ai-coding/watchlist-coverage-grid"
+  stepper
+  minWidth={760}
+  caption="What the 13 visible tests check, path by path. Step 3 places the six bugs: every hidden one sits in a row no visible test checks."
+/>
+
+What to notice: step 2 is the search area, six paths no visible test checks. Step 3 puts B5 and B6 there, beside the
+second halves of B2, B3 and B4. Line 53 of `middleware.py`, the skip itself, runs in two passing tests that never
+reach the limit: running a line is not checking it.
+
+**B5, the route table.** The router's rule (starter `marquee/router.py`, lines 1 to 6), then the end of the table
+(starter `marquee/routes.py`, lines 12 to 17):
+
+```python
+"""Maps a method and a path to a route.
+
+A pattern is a path whose segments are either literal text or `{name}`, which matches any one segment and hands
+it to the handler as a string in `req.params`. Routes are tried in the order they were added, and the first
+pattern that matches the path and the method wins.
+"""
+```
+
+```python
+    r.add("DELETE", "/lists/{list_id}/items/{title_id}", h.remove_item, name="remove_item")
+    # The catalogue is public: no token needed to browse it.
+    r.add("GET", "/titles/search", h.search, name="search", public=True)
+    r.add("GET", "/titles/{title_id}", h.get_title, name="get_title", public=True)
+    # FS-88: clear every watched title in one call.
+    r.add("DELETE", "/lists/{list_id}/items/watched", h.clear_watched, name="clear_watched")
+```
+
+`DELETE /lists/l1/items/watched` matches line 12 first, so `watched` becomes a title id: 204 on the starter, 400
+after Part 2, nothing cleared. The fix moves line 17 above line 12.
+
+**B6, the middleware.** The README: "Rate limit: 20 requests per caller in any 10 seconds"; its answers count a
+caller without a token by `client`. The limiter (starter `marquee/middleware.py`, lines 49 to 59):
+
+```python
+def rate_limit(limiter: RateLimiter):
+    async def middleware(req, res, nxt):
+        if req.user is None:
+            # Public routes have no member to count against.
+            return await nxt()
+        wait = limiter.check(f"user:{req.user}")
+        if wait:
+            return res.error(429, "rate_limited", "too many requests", retry_after=round(wait, 3))
+        return await nxt()
+
+    return middleware
+```
+
+Line 51 waves through every request without a member: every search and title read, what a scraper hits. The
+question that finds it: who counts as a caller?
+
+<PromptExchange
+  verdict="accept"
+  why="Two reading tasks whose answers you can check in the code in seconds. Each answer becomes a failing test before any change."
+  tool="IDE assistant"
+>
+  <Prompt>
+    For each path in the README's API table, which entry in `marquee/routes.py` answers it, first match winning? In
+    `rate_limit`, which requests skip `limiter.check`? Change nothing.
+  </Prompt>
+  <AiReply>
+    `DELETE /lists/{list_id}/items/watched` reaches `remove_item`, with `title_id` set to `"watched"`. Every request
+    whose `req.user` is `None` skips the check.
+  </AiReply>
+</PromptExchange>
+
+The two tests, written first (`solution/tests/test_part3_hidden.py`, whole file):
+
+```python
+"""Part 3: one test for each bug no given test pointed at. Both failed on the code as it was handed over."""
+import unittest
+
+from tests.support import add, make_list, new_app, request, run, title_ids
+
+
+class TestRouteTable(unittest.TestCase):
+    def test_clear_watched_reaches_its_own_handler(self):
+        # The {title_id} route was added first, so it took "watched" as a title id and answered 204.
+        async def scenario():
+            app = new_app()
+            list_id = await make_list(app)
+            await add(app, list_id, 3104)
+            cleared = await app.handle(request("DELETE", f"/lists/{list_id}/items/watched", "maya"))
+            return cleared, await title_ids(app, list_id)
+
+        cleared, ids = run(scenario)
+        self.assertEqual(cleared["status"], 200)
+        self.assertEqual(cleared["body"]["removed"], 0)
+        self.assertEqual(ids, [3104])
+
+
+class TestRateLimitWithoutAToken(unittest.TestCase):
+    def test_callers_without_a_token_are_limited_by_address(self):
+        # rate_limit skipped every request without a member: every request to the public routes.
+        async def scenario():
+            app = new_app(rate_limit=2)
+            search = request("GET", "/titles/search", query={"q": "tide"}, client="198.51.100.7")
+            same_address = [await app.handle(search) for _ in range(3)]
+            other_address = await app.handle(dict(search, client="198.51.100.8"))
+            return same_address, other_address
+
+        same_address, other_address = run(scenario)
+        self.assertEqual([r["status"] for r in same_address], [200, 200, 429])
+        self.assertEqual(other_address["status"], 200)
+
+
+if __name__ == "__main__":
+    unittest.main()
+```
+
+In an untouched starter both fail: `204 != 200` and `[200, 200, 200] != [200, 200, 429]`.
+
+**How the grader checks your tests.** `checks/test_part3_your_tests.py` runs your `tests/` in a fresh process on your
+code, then on two copies from `checks/mutant_runner.py` that each put one bug back. A test catches a bug when it
+passes on your code and fails on the copy. Each copy needs one.
+
+| Run | What the copy does | Reference tests that fail |
+| --- | --- | --- |
+| Your code | Nothing | 0 of 15 |
+| `route` | Answers `DELETE /lists/<id>/items/watched` with 400 `invalid_title_id` | 1 |
+| `limit` | Gives each request without a token a new client | 1 |
+
+Only `App.handle` is wrapped, so a test that calls `rate_limit` directly never sees the copy.
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_part3_hidden -v        # Ran 2 tests ... OK
+python3 -m unittest checks.test_part3_your_tests -v   # Ran 2 tests ... OK
+```
+
+**What the interviewer is watching**
+
+- The method, said aloud.
+- Each test shown failing before the fix.
+
+<Callout title="Trap: one bucket for every caller without a token" tone="orange" icon="alert-triangle">
+  One scraper then locks everyone out of search. `test_anonymous_search_is_limited_per_client` catches it.
+</Callout>
+
+## Part 4: Harden add, remove and search
+
+**Goal.** Repeats and keyed retries change nothing, concurrent writes all land, and `field=all` stays published-only.
+
+**Time.** 12 minutes.
+
+**Do by hand**
+
+- "Safe to repeat" read as keys; a new remove of a missing title stays 404.
+- One lock per list, held from load to save.
+
+**Delegate**
+
+- The idempotency middleware, once its rules are written down.
+- The concurrency test; `field=all` and its tests.
+
+<PromptExchange
+  verdict="fix"
+  why="Illustrative reply; our runs did not do this. The load, the duplicate check and the append still interleave: six concurrent adds keep one title (trap t5). Hold the lock from load to save."
+  tool="IDE assistant"
+>
+  <Prompt>
+    Concurrent adds to one list can lose a title. Make `add_item` safe with an `asyncio.Lock`.
+  </Prompt>
+  <AiReply>
+    Wrapped `await self.lists.save(lst)` in `async with self.lists.lock(lst["id"])`: one writer at a time. All tests
+    pass.
+  </AiReply>
+</PromptExchange>
+
+Write the concurrency test as the grader does (`checks/test_part4_hardening.py`, lines 102 to 119): real coroutines
+through `asyncio.gather`, on a store slow enough that requests interleave.
+
+```python
+def slow_store():
+    return MemoryStore(load_ticks=2, save_ticks=3)
+
+
+class TestConcurrentWritesToOneList(unittest.TestCase):
+    def test_concurrent_adds_of_different_titles_all_land(self):
+        titles = [3104, 4447, 3378, 4423, 3341, 4431]
+
+        async def scenario():
+            app = new_app(store=slow_store())
+            list_id = await make_list(app)
+            answers = await asyncio.gather(*(add(app, list_id, title_id) for title_id in titles))
+            return answers, await title_ids(app, list_id)
+
+        answers, ids = run(scenario)
+        self.assertEqual([a["status"] for a in answers], [201] * len(titles))
+        self.assertEqual(sorted(ids), sorted(titles), "some adds were lost")
+        self.assertEqual(len(ids), len(titles))
+```
+
+Keys live in one middleware after `validate`, per member, on add and remove. It replays the first answer, except one
+of 500 or more, so a retry after a 503 runs again.
+
+**`field=all`.** A movie-search task reported at Amazon had a published filter an `OR` can bypass (one report). The
+reference keeps the brackets (`solution/marquee/catalogue.py`, lines 37 to 43):
+
+```python
+    if field == "all":
+        # The brackets matter: `published and a or b or c` lets an unpublished title in through b or c.
+        return title["published"] and (
+            q in title["title"].lower()
+            or any(q in name.lower() for name in title["cast"])
+            or q in title["director"].lower()
+        )
+```
+
+Without them, `marlow` also finds unpublished 3391, through its director, and 3125, through its cast. The visible test
+searches `okafor`, which no unpublished title matches.
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_hardening -v   # Ran 3 tests ... OK
+python3 -m unittest discover -s checks -t .   # at minute 57: Ran 47 tests ... OK
+```
+
+**What the interviewer is watching**
+
+- "Safe to repeat" read as keys, with the 404 kept.
+- The lock's span defended: load to save.
+
+<Callout title="Traps: the lock around the save, and the OR that skips published" tone="orange" icon="alert-triangle">
+  Both pass every visible test; only the grader's checks see them.
+</Callout>
+
 ## Where the AI goes wrong
+
+**Six bugs reported, five fixed.** On 30 November 2026 we gave Claude Haiku and Claude Opus the starter without
+`checks/` or the README's answers, and one instruction: complete the task, ask nothing. One run of two models, not a
+benchmark.
+
+Both passed 42 of 47 checks, fixing every bug a failing test pointed at and one of the two nothing pointed at.
+**Both missed the same one**, the limiter that skips callers without a token, yet both reported "six bugs found":
+each counted the two halves of one bug, the `await` missing in the handler and in the storage wrapper's retry, as
+two, reached six and stopped.
+
+| Planted bug | Visible test fails? | Small model | Large model |
+| --- | --- | --- | --- |
+| B1: no `return` after the 403 | Yes | Fixed | Fixed |
+| B2: text id against a number | Yes | Fixed, both handlers | Fixed, both handlers |
+| B3: save not awaited, twice | Yes | Fixed, both places | Fixed, both places |
+| B4: remove never writes back | Yes | Fixed | Fixed |
+| B5: a shadowed route | No | Found and fixed | Found and fixed |
+| B6: no limit without a token | No | **Missed** | **Missed** |
+| Grader checks | | 42 of 47 | 42 of 47 |
+
+The five failed checks are B6's four and the mutation check on their own tests. The brief's "20 requests per
+caller" contradicts the middleware; neither compared the two.
+
+**The lesson: a count is not a proof of completeness.** Count causes, not edits, and read every layer no failing test
+touches against the brief.
+
+What candidates report:
+
+| Report | Reliability | Here |
+| --- | --- | --- |
+| No time to run the automated tests | One report | Both suites run in under a second |
+| Passed 2 of 6 tests on the AI section | Search snippet only | Visible green is not the grade |
+| The practice test had 2 bugs; the real one had 6 | Search snippets, several reports | List bugs by cause |
+
+The wrong answers in `traps/` each pass all 13 visible tests; our runs made none. t1 to t4 are reported bug classes
+(one report) with wrong fixes of ours.
+
+| Trap | Source | Looks like | Caught by |
+| --- | --- | --- | --- |
+| t1 await in the handler only | Reported class | A busy store loses the title | `test_a_busy_store_gets_one_retry` |
+| t2 a missing title is 204 | Reported class | "DELETE is idempotent" | `test_removing_a_title_that_is_not_on_the_list_is_404` |
+| t3 swallow the second answer | Reported class | 403, title added anyway | `test_a_forbidden_add_changes_nothing` |
+| t4 id fixed in one handler | Reported class | Every `PATCH` is 404 | `test_mark_a_title_watched` |
+| t5 lock around the save only | Ours, after a reported follow-up | Four 201s for one title | `test_concurrent_adds_of_one_title_add_it_once` |
+| t6 `OR` skips published | A sibling task (one report) | 3391 and 3125 found | `test_all_keeps_unpublished_titles_out` |
+
+What studies say (studies, not our observations):
+
+- **CodeRabbit, 17 December 2025** (vendor study, 470 pull requests): error handling nearly 2x, concurrency about 2x
+  in AI co-authored pull requests (t1, t3, t5).
+- **GitClear, February 2025** (vendor study): duplicated blocks up 8x in 2024 (t4).
+- **Tambon et al., March 2024** (333 bugs from three code models): "misinterpretation" is a category (t2).
+
+A current model fixes what a failing test points at, so **the round is not won there**. It is won on counting causes,
+reading each unblamed layer against the brief, and tests that fail when a bug returns.
+
+Pick the sentences you would not accept in an assistant's summary.
+
+<SpotTheFlag
+  title="Spot the red flags in the AI's summary"
+  prompt="Summarise the bugs you found and what you changed."
+  sentences={[
+    {
+      text: "Six bugs found and fixed, and all 13 given tests pass, so the hunt is done.",
+      flag: "Our runs said this with one bug left. Two missing awaits are one bug; count causes, and check every layer no failing test touched.",
+    },
+    {
+      text: "add_item now returns right after the 403, so a refused add changes nothing.",
+      note: "Right: the fix is in the control flow, where the bug was.",
+    },
+    {
+      text: "Response.send now ignores a second call, so a handler can never answer twice.",
+      flag: "That hides the bug and keeps the change: omar's title still lands in maya's list (trap t3).",
+    },
+    {
+      text: "Title ids are converted once, in _title_id, for every route that takes one.",
+      note: "Right: one helper fixes the class, including mark_watched.",
+    },
+    {
+      text: "Removing a title that is not on the list now answers 204, since DELETE is idempotent.",
+      flag: "The README says 404 not_in_list. Repeats are made safe by the idempotency key (trap t2).",
+    },
+    {
+      text: "The limiter skips requests without a token, because public routes have no member to count.",
+      flag: "That is B6. The README counts a caller without a token by client.",
+    },
+    {
+      text: "The clear-watched route now comes before the {title_id} route, because the first match wins.",
+      note: "Right, and the test for it failed first.",
+    },
+    {
+      text: "Concurrent adds are safe: the save runs inside the list's lock.",
+      flag: "The load and the duplicate check must be inside it too (trap t5).",
+    },
+  ]}
+/>
 
 ## Reference solution
 
+Six files differ from the starter, copied exactly and trimmed where marked. `app.py` changes line 35:
+
+```python
+    chain = [authenticate(users["tokens"]), rate_limit(limiter), validate(), idempotency()]
+```
+
+<Tabs title="solution/">
+  <Tab label="marquee/handlers.py">
+
+Lines 32 to 86, the list handlers.
+
+```python
+    async def add_item(self, req, res):
+        async with self.lists.lock(req.params["list_id"]):
+            lst = await self.lists.load(req.params["list_id"])
+            if lst is None:
+                return res.error(404, "list_not_found", "no such list")
+            if lst["owner"] != req.user:
+                return res.error(403, "forbidden", "this list belongs to someone else")
+            title = self.catalogue.get(req.body["title_id"])
+            if title is None:
+                return res.error(404, "unknown_title", "no such title")
+            if any(item["title_id"] == title["id"] for item in lst["items"]):
+                return res.send(200, {"added": False, "list": lst})
+            lst["items"].append({"title_id": title["id"], "watched": False})
+            await self.lists.save(lst)
+            res.send(201, {"added": True, "list": lst})
+
+    async def mark_watched(self, req, res):
+        title_id = self._title_id(req, res)
+        if title_id is None:
+            return
+        async with self.lists.lock(req.params["list_id"]):
+            lst = await self._owned_list(req, res)
+            if lst is None:
+                return
+            for item in lst["items"]:
+                if item["title_id"] == title_id:
+                    item["watched"] = req.body["watched"]
+                    await self.lists.save(lst)
+                    return res.send(200, lst)
+            res.error(404, "not_in_list", "that title is not on this list")
+
+    async def remove_item(self, req, res):
+        title_id = self._title_id(req, res)
+        if title_id is None:
+            return
+        async with self.lists.lock(req.params["list_id"]):
+            lst = await self._owned_list(req, res)
+            if lst is None:
+                return
+            remaining = [item for item in lst["items"] if item["title_id"] != title_id]
+            if len(remaining) == len(lst["items"]):
+                return res.error(404, "not_in_list", "that title is not on this list")
+            lst["items"] = remaining
+            await self.lists.save(lst)
+            res.send(204)
+
+    async def clear_watched(self, req, res):
+        async with self.lists.lock(req.params["list_id"]):
+            lst = await self._owned_list(req, res)
+            if lst is None:
+                return
+            before = len(lst["items"])
+            lst["items"] = [item for item in lst["items"] if not item["watched"]]
+            await self.lists.save(lst)
+            res.send(200, {"removed": before - len(lst["items"]), "list": lst})
+```
+
+  </Tab>
+  <Tab label="marquee/middleware.py">
+
+Lines 50 to 86: `rate_limit` and the new `idempotency`.
+
+```python
+def rate_limit(limiter: RateLimiter):
+    async def middleware(req, res, nxt):
+        # Members are counted by member. A caller without a token is counted by address: the public routes
+        # are the ones scrapers hit, so they are the last place to skip the limit.
+        caller = f"user:{req.user}" if req.user is not None else f"client:{req.client}"
+        wait = limiter.check(caller)
+        if wait:
+            return res.error(429, "rate_limited", "too many requests", retry_after=round(wait, 3))
+        return await nxt()
+
+    return middleware
+
+
+IDEMPOTENT_ROUTES = {"add_item", "remove_item"}
+
+
+def idempotency():
+    """Replay the first answer to a repeated `idempotency-key`, per member, on add and remove.
+
+    Answers of 500 or more are not remembered, so a retry after a store failure runs again. Keys live as long as
+    the process; a real service would keep them in the store with an expiry.
+    """
+    answers: dict = {}
+
+    async def middleware(req, res, nxt):
+        key = req.headers.get("idempotency-key")
+        if not key or req.route.name not in IDEMPOTENT_ROUTES:
+            return await nxt()
+        slot = (req.user, key)
+        if slot in answers:
+            status, body = answers[slot]
+            return res.send(status, copy.deepcopy(body))
+        await nxt()
+        if res.sent and res.status < 500:
+            answers.setdefault(slot, (res.status, copy.deepcopy(res.body)))
+
+    return middleware
+```
+
+  </Tab>
+  <Tab label="marquee/storage.py">
+
+Lines 60 to 97, `ListRepo`.
+
+```python
+class ListRepo:
+    """Loads and saves watch lists. A list is a dict with id, name, owner and items."""
+
+    def __init__(self, store: MemoryStore):
+        self._store = store
+        self._last_id = 0
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def lock(self, list_id: str) -> asyncio.Lock:
+        """The lock for one list. A writer holds it from load to save, so two writers cannot interleave."""
+        lock = self._locks.get(list_id)
+        if lock is None:
+            lock = self._locks[list_id] = asyncio.Lock()
+        return lock
+
+    def new_id(self) -> str:
+        self._last_id += 1
+        return f"l{self._last_id}"
+
+    async def load(self, list_id: str):
+        return await self._store.load(self._key(list_id))
+
+    async def lists_of(self, owner: str) -> list:
+        """Every list `owner` has, oldest first."""
+        docs = await self._store.scan(self._key(""))
+        return sorted((doc for doc in docs if doc["owner"] == owner), key=lambda doc: int(doc["id"][1:]))
+
+    async def save(self, lst: dict) -> None:
+        """Write the list back; return once the store has it. A busy store gets one immediate retry."""
+        key = self._key(lst["id"])
+        try:
+            await self._store.save(key, lst)
+        except StoreBusy:
+            await self._store.save(key, lst)
+
+    @staticmethod
+    def _key(list_id: str) -> str:
+        return f"list:{list_id}"
+```
+
+  </Tab>
+  <Tab label="marquee/routes.py">
+
+The whole file.
+
+```python
+"""The route table. See Router for how a request picks its route."""
+from marquee.router import Router
+
+
+def build_routes(h) -> Router:
+    r = Router()
+    r.add("POST", "/lists", h.create_list, name="create_list", schema="new_list")
+    r.add("GET", "/lists", h.my_lists, name="my_lists")
+    r.add("GET", "/lists/{list_id}", h.get_list, name="get_list")
+    r.add("POST", "/lists/{list_id}/items", h.add_item, name="add_item", schema="add_item")
+    r.add("PATCH", "/lists/{list_id}/items/{title_id}", h.mark_watched, name="mark_watched", schema="mark_watched")
+    # FS-88: clear every watched title in one call. The first match wins, so this literal route must come
+    # before the {title_id} route below, which would otherwise take "watched" as a title id.
+    r.add("DELETE", "/lists/{list_id}/items/watched", h.clear_watched, name="clear_watched")
+    r.add("DELETE", "/lists/{list_id}/items/{title_id}", h.remove_item, name="remove_item")
+    # The catalogue is public: no token needed to browse it. Same rule: /titles/search before /titles/{title_id}.
+    r.add("GET", "/titles/search", h.search, name="search", public=True)
+    r.add("GET", "/titles/{title_id}", h.get_title, name="get_title", public=True)
+    return r
+```
+
+  </Tab>
+</Tabs>
+
+`catalogue.py` adds `"all"` to `SEARCH_FIELDS` and the branch in Part 4.
+
+**Why this shape**
+
+- **A class fixed once:** `_title_id` for every title id, `_owned_list` for every list check.
+- **Answer after the write:** every save awaited, the retry too.
+- **A lock per list, load to save:** writers to different lists never wait.
+- **Published first**, so no new field skips it.
+
+**What you would say about production**
+
+- Keys go in the database, in the change's transaction, with an expiry.
+- A route-table test sends every documented path and checks which route answered.
+- Count 429s per route: a route with none is a hole.
+
 ## The 60-minute plan
+
+| Minutes | Work | Done when |
+| --- | --- | --- |
+| 0 to 10 | Part 1 | Every failure has a layer |
+| 10 to 30 | Part 2 | `test_api.py` passes; a busy store keeps the title |
+| 30 to 45 | Part 3 | Two new tests failed first, pass now |
+| 45 to 57 | Part 4 | `test_hardening.py` and your gather test pass |
+| 57 to 60 | `checks/`, explain | 47 pass, or you say what is left |
+
+<AnimatedDiagram
+  spec="animated/ai-coding/watchlist-sixty-minute-plan"
+  stepper
+  minWidth={720}
+  caption="The scenario's budget: the README's four parts at their minutes, then 3 minutes for checks/ and the talk-through."
+/>
+
+What to notice: Part 3 is ringed because both one-shot models stopped inside it, and no failing test says when it is
+done. Part 2 is wider, yet each of its bugs has a failing test to steer by. The last 3 minutes are for the grader and
+the talk-through.
+
+When late, cut `field=all` and say how you would add it. Never cut the Part 3 tests or `checks/`.
 
 ## How you are graded
 
+| Area | Weak | Pass | Strong |
+| --- | --- | --- | --- |
+| Scoping and planning | Pastes the README; asks nothing | Runs the tests first; asks about remove | A layer for each failure by minute 10; asks who counts as a caller |
+| Owning the code | Silences `send`; fixes the id in one handler | Four visible bugs fixed, small changes | Finds both awaits and both id comparisons; says why the remove test misled |
+| Verifying the AI's output | Trusts green tests and "six bugs found" | Reruns the tests after each fix | A failing test per hidden bug, shown first; busy-store and gather tests |
+| Communication | "The AI fixed it" | Narrates each fix | Names each bug's layer, counts causes, says what is unverified |
+
 ## Follow-ups interviewers ask
+
+### Atomic adds across several app instances
+
+- Reported (one report). A per-list lock holds in one process only.
+- Move atomicity to the store: a conditional write on a version, retried on conflict.
+- Items as rows with a unique key on list and title rule out duplicates.
+
+### Make delete idempotent
+
+- Reported (one report). A keyed retry gets the same answer; a new delete of a gone title is 404.
+- Keep the first answer per member and key, below 500 only.
+- Two retries in flight: claim the key first; the second waits or gets 409.
+
+### A list with tens of thousands of titles
+
+- Reported (one report). Each add rewrites the whole list and scans it.
+- Items as rows keyed by list and title: add and remove touch one row.
+- Page `GET /lists/{list_id}` with a cursor; index lists by member, not `scan`.
+
+### How did you find the bugs no test pointed at?
+
+- Marked the layers a failing test blamed, and read the rest.
+- Found each rule in words: "the first pattern that matches wins", "20 requests per caller".
+- Checked what depends on each rule, then wrote the failing test.
+
+### How do you know you are done when visible tests pass?
+
+- Green proves four symptoms gone, not six bugs. Count causes.
+- Put each fix back once and watch its test fail.
+- Test what the visible tests never set: a busy store, concurrency, no token.
+
+### Why should a second answer crash instead of being ignored?
+
+- It means the handler ran on after answering, and may have changed what it refused.
+- Ignoring it hides the bug and keeps the change (t3).
+- Raise in tests; log and alert in production.
 
 ## Variations
 
+| Variation | Reported at | Reliability | What changes |
+| --- | --- | --- | --- |
+| A movie-review site: a broken rate limit, a filter for inappropriate words | Amazon assessment | One report | A validator to write |
+| Movie search against five rules, with the `OR` bypass | Amazon assessment | One report | Tests first, one per rule |
+| A request that never commits to the database | Amazon assessment, Jul 2026 | One report | One bug, a stack you pick |
+| Return-risk scoring: six defect classes, each with detect, fix and prevent | Amazon assessment, Jan 2026 | One report | A write-up |
+| A password-reset flow: codes and expiry | Amazon | A listing only | Time, not lists |
+
+**By level** (our expectation): entry level, Parts 1 to 3; mid, all four; senior, all four by minute 50.
+
+**Without AI.** The repo works as a plain debugging round: B6 is one sentence read against one function. More:
+[Library App: Debug and Extend](/ai-assisted-coding/scenarios/library-app-debug-and-extend) and
+[Order Refund Service](/ai-assisted-coding/scenarios/order-refund-service).
+
 ## Sources
+
+- [PracHub, watch-list question](https://prachub.com/interview-questions/debug-watch-list-movie-operations): bug
+  classes, test scenarios, follow-ups. One report, June 2026.
+- [PracHub, an Amazon assessment report](https://prachub.com/interview-experiences/amazon-software-engineer-interview-experience-online-assessment-with-a-bug-fixing-ai-coding-task):
+  the review site, 15 minutes on the stack, no time for tests. One report, collected November 2026.
+- [PracHub, movie search](https://prachub.com/interview-questions/fix-a-buggy-spring-boot-movie-search-against-five-search-rules):
+  the `OR` bypass. One report, collected November 2026.
+- [PracHub, return eligibility](https://prachub.com/interview-questions/diagnose-return-eligibility-scoring-bugs):
+  six defect classes. One report, January 2026.
+- [PracHub, Amazon Advertising](https://prachub.com/interview-experiences/amazon-advertising-software-engineer-interview-experience-a-four-part-oa-with-ai-assisted-debugging-efc566b721):
+  60 minutes, part 2 of 4, four stacks. One report, July 2026.
+- [PracHub, Amazon guide](https://prachub.com/resources/amazon-ai-assisted-coding-oa-guide-2026-repository-bugs-ai-prompts-and-hidden-tests):
+  hidden tests, from its title. Collected November 2026.
+- Search snippets, sites not recorded: six bugs by layer, the two-bug practice test, three stacks (several reports);
+  2 of 6 tests passed (one snippet). Collected November 2026.
+- [PracHub listing](https://prachub.com/ai-assisted): the password-reset task. Listing only, November 2026.
+- [ITPro, citing Business Insider](https://www.itpro.com/business/careers-and-training/amazon-bans-ai-tools-during-job-interviews):
+  the interview rule. Press, 14 March 2025.
+- [CodeRabbit](https://www.coderabbit.ai/blog/state-of-ai-vs-human-code-generation-report): t1, t3, t5. Vendor
+  study, 17 December 2025.
+- [GitClear](https://www.gitclear.com/ai_assistant_code_quality_2025_research): t4. Vendor study, search summary,
+  February 2025.
+- [Tambon et al., arXiv 2403.08937](https://arxiv.org/abs/2403.08937): t2. Study, abstract read, March 2024.
+- Our one-shot runs: two models, 47 checks each. Our data, 30 November 2026.

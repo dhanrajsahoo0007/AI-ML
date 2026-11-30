@@ -1,0 +1,9 @@
+title: "Retry what can succeed, stop on what cannot"
+alt: "A sequence with three lanes: a worker, the fake clock and the stub model, in three steps taken from grader checks. Step 1: ticket FB-21001 is sent with an 8 second timeout and gets a 429 rate limit with a Retry-After of 4 seconds; the worker sleeps 4 seconds instead of its 0.5 second backoff, calls again and gets the answer billing: ok after two calls. Step 2: ticket FB-21002 gets a 503 provider unavailable error, the worker sleeps 0.5 seconds, calls again, gets a 503, sleeps 1 second, makes its third and last attempt and gets a 503: the ticket is failed with reason provider_unavailable and no category. Step 3: ticket FB-21011 carries a 9,020 character router log, the prompt is 2,486 tokens against a 2,000 token limit, and the model answers 400 invalid request: the ticket fails with invalid_request after one call and no sleep, because the same request would fail the same way again."
+caption: "Three tickets from the grader's checks: a rate limit waits its Retry-After, an outage stops after three attempts, and an invalid request is never retried."
+tags:
+  - ai-assisted-coding
+  - retries
+access: free # free | premium (premium is never written to public/)
+source: original
+created: 2026-11-30

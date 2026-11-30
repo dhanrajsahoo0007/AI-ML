@@ -1,0 +1,9 @@
+title: "Marquee: the layers one request passes, and what each part touches"
+alt: "A grid with eleven rows and five columns. The rows follow one request through the watch-list service from top to bottom: the visible tests and the replay that send it; app.py's App.handle, which builds the middleware chain; http.py's Request and Response, one answer per request; router.py's Router.match; routes.py, the table of nine routes; middleware.py, three middleware run in order; handlers.py, nine handlers; catalogue.py, 24 titles; storage.py's ListRepo, which wraps the store; storage.py's MemoryStore, which hands out JSON copies; and checks/, the grader, which is not run yet. An arrow down the left side follows the request from App.handle to the store. Column one is the reading pass: 6 of the 13 visible tests fail. Part 1 runs and reads every failure, traces one POST through App.handle and finds that the failures point into handlers.py. Part 2 makes the smallest fix for each failure in handlers.py and reruns the tests after each one. Part 3 rings the router, the route table, the middleware and ListRepo, the layers no failing test points at, and adds a test per bug; a note says the brief puts two of the six bugs outside any failing test. Part 4 adds idempotency keys in the middleware, a duplicate check and a lock in the handlers, a lock per list in ListRepo, a field=all search and a test that runs requests together, and runs the 47 grader checks once, at minute 57."
+caption: "The layers one request passes, top to bottom, and what each part touches. Part 3 rings where to look, not what is wrong."
+tags:
+  - ai-assisted-coding
+  - codebase-map
+access: free # free | premium (premium is never written to public/)
+source: original
+created: 2026-11-30

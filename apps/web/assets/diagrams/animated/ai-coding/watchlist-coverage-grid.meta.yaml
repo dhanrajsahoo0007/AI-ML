@@ -1,0 +1,10 @@
+title: "What the visible tests check, and where the six bugs sit"
+alt: "A grid with twelve rows, the paths a request can take in request order, and three columns for the 13 visible tests: the 3 failing tests in test_api.py, its 7 passing tests, and the 3 Part 4 tests in test_hardening.py. Step 1 fills a cell when a test in that group sends a request down that path and checks the answer: every group checks that the router picks a route and that authenticate takes a token or answers 401; only the passing tests check a member's rate limit; the failing tests fail on add_item and on remove_item writing the list back; the passing and Part 4 tests check search. Step 2 adds a column marking six paths that no visible test checks: the DELETE route for items/watched, rate limiting a caller without a token, validate answering 400 for a bad body, remove_item answering 404 for a missing title, the PATCH route to mark_watched, and ListRepo.save's retry when the store is busy. Step 3 adds the planted bugs: B5 on the watched route and B6 on the limit for callers without a token, both ringed; B1 and B3 on add_item; B2 and B4 on remove_item; the second half of B4 on the missing-title 404; B2 again on mark_watched; and the second half of B3 on the retry. Only the validate row has no test and no bug."
+caption: "What the 13 visible tests check, path by path. Step 3 places the six bugs: every hidden one sits in a row no visible test checks."
+tags:
+  - ai-assisted-coding
+  - testing
+  - debugging
+access: free # free | premium (premium is never written to public/)
+source: original
+created: 2026-11-30

@@ -1,0 +1,9 @@
+title: "RK-41: a loop over three rows"
+alt: "A sequence with four lanes: the for loop, the cursor, the lookahead slot and the source rows tr-000 to tr-002. In the first iteration the loop calls next, which calls peek, and tr-000 is pulled into the slot; fetch_one then pulls tr-001 from the source and empties the slot, so tr-000 is lost and the loop gets tr-001. In the second iteration peek pulls tr-002 into the slot, fetch_one finds the source empty, and the loop gets None: three rows in, tr-001 and None out. The last step shows the fix: peek pulls tr-000 into the slot, fetch_one takes tr-000 from the slot, and the loop gets tr-000 and then tr-001, because every read takes the slot first."
+caption: "RK-41 on three rows: peek() fills the slot, fetch_one() ignores it. Step 3 is the fix."
+tags:
+  - ai-assisted-coding
+  - debugging
+access: free # free | premium (premium is never written to public/)
+source: original
+created: 2026-11-30

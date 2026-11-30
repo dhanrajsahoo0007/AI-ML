@@ -1,0 +1,9 @@
+title: "LLM categoriser: the pipeline, part by part"
+alt: "A grid whose six columns are the stages one request runs through, joined by arrows: the request in handler.py, the CSV read in csv_reader.py, the prompt in prompts.py, the model call in pipeline.py and llm.py, the reply checks in a new validate.py, and the output and cost in handler.py and usage.py. Rows are the reading pass and parts 1 to 4. Reading first covers the README's status table, where the message sits in the prompt, which errors in llm.py can succeed again, and a reply that is parsed and then used as it is. Two cells are red: planted bug B1 in the CSV reader, found by comparing its docstring with the sample file, and planted bug B2 in the cost, found by pricing one call by hand. Part 1 adds 400, 404 and 405 before any call, fixes B1 with a test first, and writes the whole file or none. Part 2 turns an unexpected error into a 500 that keeps the old file, gives every call a timeout and three tries with 0.5 then 1 second of backoff, and marks a failed ticket with the error's kind and no category. Part 3 screens the message first, puts its text only in the user turn, checks parse, schema, allowed list and ticket, and marks a rejected ticket with its reason. Part 4 runs four calls in flight using every slot and writes the output in input order with a locked meter and B2 fixed."
+caption: "One request's path through the service. The two planted bugs sit in stages the brief calls done, not in the parts you are asked to build."
+tags:
+  - ai-assisted-coding
+  - codebase-map
+access: free # free | premium (premium is never written to public/)
+source: original
+created: 2026-11-30

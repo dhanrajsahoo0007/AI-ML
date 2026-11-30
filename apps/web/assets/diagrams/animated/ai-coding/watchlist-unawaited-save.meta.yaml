@@ -1,0 +1,10 @@
+title: "B3: the answer leaves, the write never runs"
+alt: "A sequence with four lanes: the test, the handlers, ListRepo and MemoryStore. Step 1, the starter: the test posts title 3104 to list l1; the handler awaits the load and gets an empty list; it calls save on ListRepo without await, which only builds a coroutine object that never runs; it answers 201 with 3104 in the body. The test then reads list l1 and gets 200 with an empty items list, and Python prints a RuntimeWarning that the coroutine was never awaited. Step 2, with the await added in the handler only and the store busy once: ListRepo calls save, the store raises StoreBusy, ListRepo calls the retry without await, and the handler answers 201 although nothing was written and the title is lost. Step 3, the fix: ListRepo awaits the retry, the store reports the list stored, and the handler answers 201 only after that one write."
+caption: "B3 traced: the 201 leaves and the save never starts. Step 2 is the half fix; step 3 awaits both saves."
+tags:
+  - ai-assisted-coding
+  - async
+  - debugging
+access: free # free | premium (premium is never written to public/)
+source: original
+created: 2026-11-30
