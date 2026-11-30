@@ -95,7 +95,17 @@ const spec: LayoutSpec = {
       tone: "violet",
       step: 4,
     },
-    { id: "a-start", type: "arrow", x: 0, y: 0, from: "start", to: "pending", label: "row first", tone: "blue", step: 1 },
+    {
+      id: "a-start",
+      type: "arrow",
+      x: 0,
+      y: 0,
+      from: "start",
+      to: "pending",
+      label: "row first",
+      tone: "blue",
+      step: 1,
+    },
     {
       id: "a-declined",
       type: "arrow",
@@ -205,7 +215,8 @@ const spec: LayoutSpec = {
       y: 410,
       w: 920,
       h: 22,
-      label: "Payments forgets a key after 24 hours. Its ledger keeps each refund's reference, the ticket id, for ever.",
+      label:
+        "Payments forgets a key after 24 hours. Its ledger keeps each refund's reference, the ticket id, for ever.",
       tone: "neutral",
       step: 5,
     },

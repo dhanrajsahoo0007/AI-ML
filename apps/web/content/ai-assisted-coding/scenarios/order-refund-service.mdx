@@ -29,8 +29,8 @@ updated: 2026-11-30
 
 | Item | This scenario |
 | --- | --- |
-| Modelled on | DoorDash's AI-assisted engineering working session: official, read second-hand (the post, about 19 March 2026, returned 403; we read a daily.dev summary). Refund tasks: several candidate reports, PracHub, 2026 |
-| Reported shape | 60 minutes, your own machine, Cursor, Claude Code or Codex; replaces the algorithmic rounds; an unfamiliar codebase |
+| Modelled on | DoorDash's AI-assisted engineering working session: official, read second-hand (the post, about 19 March 2026, returned 403; we read a summary). Refund tasks: several candidate reports, 2026 |
+| Reported shape | 60 minutes, your own machine, Cursor, Claude Code or Codex, an unfamiliar codebase; replaces the algorithmic rounds (official, second-hand) |
 | What is graded | Orientation, AI use and verification, debugging, scope management, explaining tradeoffs (official, via aceround) |
 | Tooling model | Your own IDE and AI |
 | Minutes and parts | 60 minutes, 4 parts |
@@ -80,7 +80,7 @@ Two services in one process, 657 non-blank lines in `kettle/`, meeting only in a
 
 <Download id="downloads/ai-coding-order-refund-service-starter" />
 
-From the unzipped folder, Python 3.10 or newer, no installs:
+From the unzipped folder, Python 3.10 or newer:
 
 ```bash
 python3 -m unittest discover -s tests -t .     # on the starter: Ran 11 tests, FAILED (failures=6, errors=3)
@@ -102,8 +102,8 @@ never names; step 4's cap lives in payments.
 ## Read before you prompt
 
 DoorDash's own account, as aceround summarises it, says pilot candidates spent 15 to 20 minutes only exploring a
-three-service codebase, so DoorDash moved to smaller projects (official, read second-hand). This repo has two small
-services, so orienting takes about 4 minutes, in this order:
+three-service codebase, so DoorDash moved to smaller projects (official, read second-hand). Here, two small services
+take about 4 minutes, in this order:
 
 1. **The README.** Write your questions before its answers table.
 2. **The incident.** Compare its log's two `refund.requested` lines field by field.
@@ -115,10 +115,10 @@ services, so orienting takes about 4 minutes, in this order:
 | 1 | `SupportService.handle_ticket()` | `ticket.received` |
 | 2 | `facts()`, then `decide()` | |
 | 3 | `RefundWorkflow.run()` writes the row as `sent` | |
-| 4 | `PaymentsClient.create_refund()` builds the key; up to 3 attempts | `refund.requested ... key=` |
-| 5 | `FakeNetwork.request()` applies the next fault | `request ... fault=` |
+| 4 | `PaymentsClient.create_refund()`: the key, 3 attempts | `refund.requested ... key=` |
+| 5 | `FakeNetwork.request()` applies any injected fault | `request ... fault=` |
 | 6 | `PaymentsService._create_refund()` | `refund.created`, `.replayed` or `.rejected` |
-| 7 | The client gets an answer, a `Timeout` or a 503 | `timeout` |
+| 7 | An answer, a `Timeout` or a 503 | `timeout` |
 | 8 | The workflow records it; `_finish()` | `refund.done` or `.failed`; `ticket.resolved` |
 
 5. **`decisions.py`, then `docs/`**, where its TODO points.
@@ -126,18 +126,17 @@ services, so orienting takes about 4 minutes, in this order:
 
 How to trace a ticket:
 
-- **The event log.** Both services write one `EventLog`; every failing test prints it.
-- **The replay.** `python3 -m kettle.system` prints the incident's log, plus two `net request` lines.
-- **Faults.** `system.network.inject("payments", "timeout_after", method="POST", path="/refunds")` is the incident.
+- **The event log**: one for both services; every failing test prints it.
+- **The replay**: `python3 -m kettle.system` prints the incident's log, plus two `net request` lines.
+- **Faults**: `system.network.inject("payments", "timeout_after", method="POST", path="/refunds")` is the incident.
 
-A strong candidate treats payments' "which is what the API is for", and every comment, as a claim to check against
-the README and `docs/`, and finds every writer of the key's fields before forming a theory.
+A strong candidate treats payments' "which is what the API is for", and every comment, as a claim to check.
 
 | Ask in minutes 0 to 4 | Assumed answer | What it changes |
 | --- | --- | --- |
 | Can one ticket get two refunds? | No | What a key stands for |
 | A timeout or a 500: failed? | Unknown: retry, then escalate | A fourth state |
-| How long are keys kept? | 24 hours; `resume()` may run days later | Whether a key keeps `resume()` safe |
+| How long are keys kept? | 24 hours; `resume()` may run later | Whether a key keeps `resume()` safe |
 | Several rules apply? | The first in the policy's order | A list, not a score |
 
 <PremiumBreak />
@@ -169,8 +168,8 @@ Three beats:
 2. **The answer is lost.** The client gives up after 2 seconds.
 3. **The retry carries a new key**, ending `1794945132500`, so payments makes `rf_0002`.
 
-The keys are 2,500 ms apart, the timeout plus the 0.5-second backoff: something time-like is in the key. Where it is
-built (starter `kettle/payments_client.py`, lines 28 to 34), then every writer of `requested_at` (lines 53 to 71):
+The keys are 2,500 ms apart, the timeout plus the backoff: something time-like is in the key. Where it is built
+(starter `kettle/payments_client.py`, lines 28 to 34), and every writer of `requested_at` (lines 53 to 71):
 
 ```python
     reference: str              # the support ticket id; finance sees it next to the refund
@@ -209,7 +208,7 @@ one ticket gets one refund.
 
 **Do by hand**
 
-- The hypothesis, said before you prompt.
+- The hypothesis, said first.
 - The key's fields, and why not the clock or the attempt.
 
 **Delegate**
@@ -219,7 +218,7 @@ one ticket gets one refund.
 
 <PromptExchange
   verdict="reject"
-  why="Our two runs of a prompt like this passed every check, so the code may be right. It still shows no orientation and no verification, two of the five graded signals, and you cannot defend a diff you never traced."
+  why="Illustrative reply. Our two runs of a prompt like this passed every check, so the code may be right; it still shows no orientation or verification, two graded signals, and you cannot defend a diff you never traced."
   tool="Any assistant"
 >
   <Prompt>
@@ -277,9 +276,9 @@ instant build the same key, time and all.
   caption="SUP-2291 traced: the refund commits, the answer is lost, the retry carries a new key. Steps 2 and 3 are the bug behind it and the fix."
 />
 
-What to notice: in step 1 the two keys differ only in the send time. In step 2 the key is right and payments replays
-`rf_0001`, yet support closes the ticket as `refund_failed`: two bugs share one path, and the first hides the second.
-Step 3 changes the key and the status check; payments is untouched.
+What to notice: in step 1 the keys differ only in the send time. In step 2 the key is right and payments replays
+`rf_0001`, yet support closes the ticket as `refund_failed`: the first bug hid the second. Step 3 changes the key and
+the status check, and nothing in payments.
 
 **Verify**
 
@@ -288,17 +287,17 @@ python3 -m unittest tests.test_part1 -v    # Ran 4 tests ... OK
 python3 -m kettle.system                   # one refund.created, then refund.replayed
 ```
 
-Then put the bug back: your new test must fail. Our large model said plainly that it skipped this step.
+Then put the bug back: your test must fail.
 
 **What the interviewer is watching**
 
-- The hypothesis before the prompt.
-- The second bug found from a failing test.
+- A hypothesis before the prompt.
+- The second bug, found from a failing test.
 
 <Callout title="Trap: a key per attempt" tone="orange" icon="alert-triangle">
   Asked for a deterministic key, an assistant can swap the time for the attempt number, `rf:K-10482:SUP-2291:2`:
-  still new on every retry. After part 3's cap, the second full refund is refused and the ticket escalated; a partial
-  refund is paid twice. `test_ticket_reports_the_refund_payments_made` catches it. Our runs did not make it.
+  still new on every retry. Part 3's cap then refuses a second full refund, but a partial one is paid twice.
+  `test_ticket_reports_the_refund_payments_made` catches it; our runs did not make it.
 </Callout>
 
 ## Part 2: Decision rules from the support policy
@@ -335,7 +334,7 @@ tests expect ids found nowhere in `kettle/`: `grep -rl "SP-1" .` finds `docs/sup
 | SP-9 | None of the above | Close with no refund |
 ```
 
-Check the AI's version against it: escalations first (version 1 refunds a flagged account), `>= 3` refunds, 44
+Check the AI's version: escalations first (version 1 refunds a flagged account), `>= 3` refunds, 44
 minutes in SP-8 and 45 in SP-7, items before lateness.
 
 **The bug no team test sees.** "How to use it" also rules on `facts()`. Compare `orders.py`, lines 1 to 8, with
@@ -359,19 +358,19 @@ The four times on an order, all UTC:
             late = minutes_between(order.eta, order.delivered_at)
 ```
 
-The comment is confident and wrong. The team's late order, K-10489, is 36 minutes late by its promise and 31 by its
-ETA, SP-8 either way, so every team test passes. K-10483 shows the cost: 48 minutes late and owed 15.30 by the policy,
-5 minutes by its ETA, and closed with nothing.
+The comment is wrong. The team's late order, K-10489, is SP-8 either way (36 minutes by its promise, 31 by its ETA),
+so every team test passes. K-10483 shows the cost: 48 minutes late by its promise and owed 15.30, but 5 by its ETA,
+so closed with nothing.
 
 **Do by hand**
 
-- The rule list, checked against the policy row by row.
+- The rule list, checked row by row.
 - Lateness fixed in `facts()`.
 
 **Delegate**
 
 - Transcribing the table.
-- Boundary tests: 2 and 3 refunds; 19, 20, 44 and 45 minutes.
+- Boundary tests: 2 and 3 refunds; 19, 20, 44, 45 minutes.
 
 <PromptExchange
   verdict="accept"
@@ -380,8 +379,7 @@ ETA, SP-8 either way, so every team test passes. K-10483 shows the cost: 48 minu
 >
   <Prompt>
     In `kettle/decisions.py`, replace the version 1 rules with the table in `docs/support-policy.md`: one `Rule` per
-    row, in order, with its id and the policy's words; the first that applies decides. Touch no other file. Run
-    `tests/test_part2.py`.
+    row, in order, with its id; first match decides. Touch no other file. Run `tests/test_part2.py`.
   </Prompt>
   <AiReply>
     `RULES` holds `SP-1` to `SP-9`; `decide()` returns the first that applies, and `explain()` prints them. 4 tests
@@ -408,7 +406,7 @@ SP-8  20 to 44 minutes after the promised time       refund   late
 SP-9  none of the above                              close    no_refund_due
 ```
 
-Then a facts test with a slipped ETA: promised 19:30, ETA 19:55, delivered 19:58 is 28 minutes, SP-8.
+Then test a slipped ETA: promised 19:30, ETA 19:55, delivered 19:58 is 28 minutes, SP-8.
 
 **What the interviewer is watching**
 
@@ -421,10 +419,9 @@ Then a facts test with a slipped ETA: promised 19:30, ETA 19:55, delivered 19:58
 
 **Time.** 13 minutes.
 
-The policy's "Amounts" decide the money: food is item lines only, "in full" means what is left, and promos do not
-lower item refunds. Round once, half up: 25% of three 2.30 items is 1.725, so 1.73; per item it would be 1.74. What
-is left comes from payments, since agents also refund from the console (`solution/kettle/workflow.py`, lines 25 to
-39):
+The policy's "Amounts" decide the money: food is item lines only, and "in full" means what is left. Round once, half
+up: 25% of three 2.30 items is 1.725, so 1.73; per item, 1.74. What is left comes from payments, because agents also
+refund from the console (`solution/kettle/workflow.py`, lines 25 to 39):
 
 ```python
 def refund_amount(order: Order, plan: RefundPlan, refundable: Decimal) -> Decimal:
@@ -445,8 +442,8 @@ def refund_amount(order: Order, plan: RefundPlan, refundable: Decimal) -> Decima
 ```
 
 **The cap must hold inside payments.** The starter checks each refund against the whole charge (`payments.py`, lines
-66 and 67), so 30.00 and 15.00 on a 41.00 charge are both paid. The solution (lines 70 and 71) subtracts every
-earlier refund:
+66 and 67), so 30.00 and 15.00 on a 41.00 charge are both paid. The solution (lines 70 and 71) counts earlier
+refunds:
 
 ```python
         if amount > money(charge["amount"]):
@@ -461,7 +458,7 @@ earlier refund:
 **Do by hand**
 
 - The rounding rule, said first.
-- The cap in payments; support's clamp only saves a 422.
+- The cap in payments.
 
 **Delegate**
 
@@ -488,7 +485,7 @@ earlier refund:
 python3 -m unittest tests.test_part3 -v    # Ran 2 tests ... OK
 ```
 
-Then prove the cap around support (`checks/test_part3.py`, lines 106 to 114):
+The grader goes around support (`checks/test_part3.py`, lines 106 to 114):
 
 ```python
     def post(self, amount: str, key: str):
@@ -504,7 +501,7 @@ Then prove the cap around support (`checks/test_part3.py`, lines 106 to 114):
 
 **What the interviewer is watching**
 
-- "Money, so `Decimal`, rounded once", said first.
+- "`Decimal`, rounded once", said first.
 - A test that calls payments directly.
 
 <Callout title="Trap: the cap per request" tone="orange" icon="alert-triangle">
@@ -514,17 +511,15 @@ Then prove the cap around support (`checks/test_part3.py`, lines 106 to 114):
 
 ## Part 4: Retry-safe end to end: states, resume, the unknown
 
-**Goal.** Explicit states, a `resume()` that finishes open refunds without paying twice, and unknowns sent to an
-agent.
+**Goal.** Explicit states; a `resume()` that finishes open refunds without paying twice; unknowns sent to an agent.
 
 **Time.** 12 minutes.
 
-- **Write before you call.** Store the row as `pending`, with key and amount, so a crash leaves something
-  `resume()` can finish. Never catch `ProcessCrash`.
+- **Write before you call.** A `pending` row, with key and amount, survives a crash. Never catch `ProcessCrash`.
 - **Unknown is not failed.** A timeout or a 500 can follow the commit: retry with the same key, look it up, and if
   it is still missing, escalate as `refund_unknown`.
-- **Keys expire** after 24 hours, and a resume can run days later. The ledger keeps each `reference`, so `finish()`
-  asks first (`solution/kettle/workflow.py`, lines 57 to 70):
+- **Keys expire** after 24 hours; a resume can run days later. The ledger keeps each `reference`, so `finish()` asks
+  first (`solution/kettle/workflow.py`, lines 57 to 70):
 
 ```python
     def finish(self, row: dict) -> dict:
@@ -566,8 +561,8 @@ agent.
   </AiReply>
 </PromptExchange>
 
-The two that fit: a ticket key plus a pending row whose `resume()` asks first, 12 minutes on this code; and a
-durable workflow engine, the production answer.
+The two that fit: a ticket key plus a pending row that `resume()` checks first, 12 minutes here; and a durable
+workflow engine, the production answer.
 
 <PromptExchange
   verdict="accept"
@@ -616,12 +611,12 @@ python3 -m unittest discover -s checks -t .    # Ran 43 tests ... OK
 
 **What the interviewer is watching**
 
-- "Unknown is not failed", shown as a state.
-- The 24-hour expiry turned into a test.
+- "Unknown is not failed", as a state.
+- The 24-hour expiry, as a test.
 
 <Callout title="Traps: re-send without asking, and silence read as a no" tone="orange" icon="alert-triangle">
-  Re-sending the same key without asking holds for a day: `test_resume_a_day_later` catches the second 6.00 refund.
-  Three timeouts marked declined fail four checks; a 500 read as declined fails two. No team test sees any of them.
+  Re-sending the same key unasked holds for a day (`test_resume_a_day_later`). Three timeouts marked declined fail
+  four checks; a 500 read as declined, two. No team test sees them.
 </Callout>
 
 ## Where the AI goes wrong
@@ -630,41 +625,42 @@ python3 -m unittest discover -s checks -t .    # Ran 43 tests ... OK
 README's answers, and one instruction: complete the task, ask nothing. **Both passed 43 of 43 checks**, found all
 three planted bugs and made none of the six trap mistakes. One run of two models, not a benchmark.
 
-**What our runs got wrong:** the questions and the proof, not the code.
+**What our runs got wrong**, apart from the code:
 
 | What happened | Run | Why it costs points |
 | --- | --- | --- |
-| Policy questions decided silently, such as whether a declined refund escalates | Valid, both | Ask them out loud |
-| No proof the new test fails without the fix | Valid, large model, by its own account | A test never seen failing proves nothing |
-| `refund_pending` guessed for `refund_unknown` | First run, large, 40 of 43 | All three failures |
-| The two "a day later" and two per-order cap checks failed | First run, small, 36 of 43 | Not traced to their lines |
+| Policy questions decided silently, such as whether a declined refund escalates | Valid run, both models | Ask them out loud |
+| No proof the new test fails without the fix | Valid run, large model, by its own account | It proves nothing yet |
+| `refund_pending` guessed for `refund_unknown` | First run, large model, 40 of 43 | All three of its failures |
+| The two "a day later" and two per-order cap checks failed | First run, small model, 36 of 43 | Not traced to their lines |
 
 That first run was invalid: our setup script had wrongly removed the README section naming `refund_unknown` and
-`fully_refunded`; restored, both models passed everything. It still shows that an AI given half the contract guesses
-the other half, and the grader, like production, does not accept a guess.
+`fully_refunded`; restored, both passed everything. An AI given half the contract guesses the other half, and the
+grader, like production, does not accept a guess.
 
-**What candidates report, and the wrong answers in `traps/`.** Mistakes to check for, not ones today's assistants
-reliably make.
+**What candidates report, and the wrong answers in `traps/`.** Check for these; our runs made none of them.
 
-| Trap | Source | Caught by | Team tests |
+| Trap | Source | Looks like | Caught by |
 | --- | --- | --- | --- |
-| t1 key per attempt | DoorDash reports: commit before a timeout (several); key from order and refund type (one) | `test_lost_answer_on_a_partial_refund_pays_once` | Catch it |
-| t2 re-send without asking | DoorDash report: check emitted refunds first (one); the expiry is ours | `test_resume_a_day_later` | Miss it |
-| t3 round each line | Ours | `test_late_refund_is_a_quarter_of_the_food_rounded_once` | Miss it |
-| t4 timeout means failed | Ours; timeouts are a reported theme (several) | `test_unknown_after_the_retries_is_escalated_not_closed` | Miss it |
-| t5 cap per request | Ours; Tambon et al., 2024 | `test_payments_refuses_a_refund_beyond_what_is_left` | Miss it |
-| t6 500 means declined | Ours; CodeRabbit, 2025 | `test_server_error_after_the_refund_was_made_is_not_a_failure` | Miss it |
+| t1 key per attempt | DoorDash: commit before a timeout (several); key from order and refund type only (one) | `...:SUP-2291:2` | `test_lost_answer_on_a_partial_refund_pays_once` |
+| t2 re-send without asking | DoorDash: check emitted refunds first (one); expiry ours | same key, no lookup | `test_resume_a_day_later` |
+| t3 round each line | Ours | `round_cents()` per line | `test_late_refund_is_a_quarter_of_the_food_rounded_once` |
+| t4 timeout means failed | Ours; a reported theme (several) | declined after 3 timeouts | `test_unknown_after_the_retries_is_escalated_not_closed` |
+| t5 cap per request | Ours; Tambon et al., 2024 | earlier refunds ignored | `test_payments_refuses_a_refund_beyond_what_is_left` |
+| t6 500 means declined | Ours; CodeRabbit, 2025 | a 500 read as a no | `test_server_error_after_the_refund_was_made_is_not_a_failure` |
+
+Only t1 fails a team test.
 
 **What studies say** (studies, not our observations):
 
 - **CodeRabbit, 17 December 2025** (vendor study, 470 pull requests): error-handling issues nearly 2x in AI
-  co-authored ones.
+  co-authored pull requests.
 - **Tambon et al., March 2024** (333 bugs from three code models): "missing corner case" is one of ten categories.
 
-The conclusion: a current model fixes this from one prompt, so **the round is not won on the fix**. It is won on
-orientation you can show, questions asked out loud, tests you watched fail, and two options chosen for this code.
+A current model fixes this from one prompt, so **the round is not won on the fix**, but on orientation you can show,
+questions asked aloud, tests you watched fail, and two options chosen for this code.
 
-Your assistant summarises its part 4 change. Pick the sentences you would push back on.
+Push back on the AI's part 4 summary:
 
 <SpotTheFlag
   title="Spot the red flags in the AI's summary"
@@ -703,7 +699,7 @@ Your assistant summarises its part 4 change. Pick the sentences you would push b
 
 ## Reference solution
 
-Five files differ from the starter. Copied exactly; each tab says what it leaves out.
+Five files differ from the starter, copied exactly; each tab says what it omits.
 
 <Tabs title="solution/">
   <Tab label="kettle/payments_client.py">
@@ -897,7 +893,8 @@ class RefundWorkflow:
   </Tab>
   <Tab label="kettle/support.py">
 
-Lines 67 to 123. Omitted: the imports, `Ticket`, `TicketResult`, `handle()`, `_finish()` and `_claim_fits()`.
+Lines 67 to 123. Omitted: the docstring, imports, `Ticket`, `TicketResult`, `__init__()`, `handle()`, `_finish()` and
+`_claim_fits()`.
 
 ```python
     def handle_ticket(self, ticket: Ticket) -> TicketResult:
@@ -962,7 +959,7 @@ Lines 67 to 123. Omitted: the imports, `Ticket`, `TicketResult`, `handle()`, `_f
   </Tab>
   <Tab label="kettle/decisions.py">
 
-Lines 63 to 93. Omitted: the docstring, `Facts`, `RefundPlan`, `Decision`, the plan helpers and `explain()`.
+Lines 63 to 93. Omitted: the docstring, imports, `Facts`, `RefundPlan`, `Decision`, the plan helpers and `explain()`.
 
 ```python
 @dataclass(frozen=True)
@@ -1001,7 +998,7 @@ def decide(facts: Facts) -> Decision:
   </Tab>
   <Tab label="kettle/payments.py">
 
-Lines 50 to 79. The rest is the starter's, plus a paragraph on the cap in the docstring.
+Lines 50 to 79. The rest is the starter's, plus a docstring paragraph on the cap.
 
 ```python
     def _create_refund(self, req: Request) -> Response:
@@ -1050,14 +1047,14 @@ Lines 50 to 79. The rest is the starter's, plus a paragraph on the cap in the do
 
 - The key is part of the contract with payments: write its rule down.
 - Unknown is a state with an owner, an alert and an age.
-- Reconcile against the ledger daily; finance found SUP-2291, a job should.
+- Reconcile against the ledger daily, so a job finds the next SUP-2291.
 - Policy v3 in shadow first, diffed against v1.
 
 ## The 60-minute plan
 
 | Minutes | Work | Done when |
 | --- | --- | --- |
-| 0 to 4 | Read, run, ask | A hypothesis said |
+| 0 to 4 | Read, run, ask | A hypothesis said out loud |
 | 4 to 19 | Part 1 | Your test fails without the fix |
 | 19 to 31 | Part 2 | The slipped ETA tested |
 | 31 to 44 | Part 3 | 15.00 refused after 30.00 on 41.00 |
@@ -1071,45 +1068,45 @@ Lines 50 to 79. The rest is the starter's, plus a paragraph on the cap in the do
   caption="The scenario's budget: 4 minutes orienting, 52 on the parts, 4 on checks and the talk-through."
 />
 
-What to notice: the orienting block is the smallest and the one highlighted, because the reported pilot lost 15 to 20
-minutes there. Part 1 is the widest: the second bug only shows after the first fix, and finding it inside the same 15
-minutes is the point.
+What to notice: the orienting block is the smallest and the one highlighted: DoorDash's pilot lost 15 to 20 minutes
+there (official, second-hand). Part 1 is the widest, because the second bug only shows after the first fix, inside
+the same 15 minutes.
 
-When late, cut `explain()` and the rules-as-data shape first; the checks only call `decide()`. Never cut the SUP-2291
-test, the lookup or the `checks/` run. One DoorDash candidate who skipped the questions and over-staged ran out of
-time (one report, vague).
+When late, cut `explain()` and the rules-as-data shape; the checks only call `decide()`. Never cut the SUP-2291 test,
+the lookup or `checks/`. One DoorDash candidate who skipped the questions and over-staged ran out of time (one report,
+vague).
 
 ## How you are graded
 
 | Area | Weak | Pass | Strong |
 | --- | --- | --- | --- |
 | Scoping and planning | Pastes the README; asks nothing | Reads the incident first; asks two questions | A hypothesis from the two keys by minute 4; asks about unknowns and key expiry |
-| Owning the code | Cannot say why attempt 2 had a new key | Fixes the key and the 200 | Finds the replay and ETA bugs alone; defends the key's fields and the cap's place |
-| Verifying the AI's output | Trusts the 11 team tests | Tests on the ledger after each prompt | Watches each test fail first; tests a day later and payments directly |
+| Owning the code | Cannot say why attempt 2 had a new key | Fixes the key and the 200 | Finds the replay and ETA bugs alone; defends the key and the cap's place |
+| Verifying the AI's output | Trusts the 11 team tests | Tests on the ledger after each prompt | Sees each test fail first; tests a day later and payments directly |
 | Communication | Walks through all ten options an AI listed | Narrates each prompt | Two options, a sentence each; names what is unfinished |
 
 ## Follow-ups interviewers ask
 
-### Which integration test catches a refund committed just before a timeout?
+### Which integration test catches a refund committed right before a timeout?
 
-- Reported (several DoorDash reports). Run the real payments handler and lose only the answer: `timeout_after`.
+- Several DoorDash reports. Run the real handler; lose only the answer (`timeout_after`).
 - Assert on the ledger and the ticket: the starter logged `refund.done` beside two refunds.
 - A mocked client cannot catch it: the mock returns or raises, and this case lives between.
 
 ### What would you watch when you ship this?
 
-- Reported (one DoorDash report). Refunds per ticket, never above 1, and refunded total per order.
+- One DoorDash report. Refunds per ticket, never above 1, and the refunded total per order.
 - The count and age of `unknown` rows; an old one pages someone.
 - Payments' p99 against the 2-second timeout, and any 409 `key_reused`.
 
 ### The workflow is slow. How do you cut the customer's wait?
 
-- Reported (one DoorDash report). Measure: two payments calls in a row, and a bad minute adds 7.5 seconds of
-  timeouts and backoff, plus up to 2 for the lookup.
+- One DoorDash report. Measure: two payments calls in a row; a bad minute adds 7.5 seconds of timeouts and
+  backoff, and 2 for the lookup.
 - Answer once the decision and pending row are durable; let `resume()` pay.
 - Never make a close or an escalation wait on payments.
 
-### Why order plus ticket for the key, when one report says order plus refund type?
+### Why order plus ticket, when a report says order plus refund type?
 
 - Order plus type (one DoorDash report) works while an order gets one refund of each type.
 - Policy v3 allows two item refunds on one order; order plus type turns the second into a replay or a 409.
@@ -1123,14 +1120,14 @@ time (one report, vague).
 
 ### How do you recover the refunds SUP-2291 already paid twice?
 
-- Query the ledger for two refunds with one reference, between 19:50 and 20:00 UTC on 17 November.
+- Query the ledger for two refunds with one reference, 19:50 to 20:00 UTC on 17 November.
 - Reverse nothing automatically: give finance both refund ids and the ticket.
-- Add the daily reconciliation, so the next one is found the same day.
+- Add the daily reconciliation.
 
 ## Variations
 
-DoorDash's official examples, read second-hand: an order-dispatch system, a "smart menu composer", support-request
-resolution. Reported rounds, as of November 2026:
+Official examples, read second-hand: order dispatch, a "smart menu composer", support-request resolution. Reported
+rounds, as of November 2026:
 
 | Variation | Reported at | Reliability | What changes |
 | --- | --- | --- | --- |
@@ -1140,10 +1137,9 @@ resolution. Reported rounds, as of November 2026:
 | A mock `issue_refund(order_id, percent)` | DoorDash | Search snippet only | Percent refunds |
 | An aggregator over three services | DoorDash | Two sources | Timeouts, retries |
 
-**By level** (our expectation): junior, parts 1 and 2; senior, all four; staff, all four by minute 50.
+**By level** (our view): junior, parts 1 and 2; senior, all four; staff, all four by minute 50.
 
-**Without AI.** The repo works as a debugging round, part 4 drawn as states. If you cannot trace the two keys alone,
-you cannot check an AI that says it did.
+**Without AI.** It works as a debugging round: if you cannot trace the two keys alone, you cannot check an AI.
 
 ## Sources
 
@@ -1152,8 +1148,9 @@ you cannot check an AI that says it did.
 - [DoorDash careers blog](https://careersatdoordash.com/blog/doordash-is-rebuilding-its-engineering-interviews-around-ai/):
   returned 403 to us.
 - [aceround](https://www.aceround.app/blog/doordash-ai-assisted-engineering-interview/): signals, pilot. Summary of
-  the post, November 2026.
-- [aced.io](https://www.aced.io/guides/doordash-software-engineer-interview): matching examples. Prep site, 2026.
+  the post, collected November 2026.
+- [aced.io](https://www.aced.io/guides/doordash-software-engineer-interview): matching examples. Prep site, collected
+  November 2026.
 - [PracHub, AI-assisted onsite](https://prachub.com/interview-experiences/doordash-software-engineer-interview-experience-four-round-onsite-with-an-ai-assisted-coding-round):
   partial refunds, latency, ten options. One report, 2026.
 - [PracHub, two services](https://prachub.com/interview-questions/build-two-interacting-services-that-carry-out-a-realistic-refund-flow)
