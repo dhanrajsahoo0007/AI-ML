@@ -1,0 +1,109 @@
+"""Part 2: score a pair of records.
+
+score_pair compares two records field by field, on normalised values, and turns what agrees and what disagrees
+into one number. Two thresholds split that number into three decisions:
+
+    score >= MATCH_THRESHOLD                       "match"      the records are merged
+    REVIEW_THRESHOLD <= score < MATCH_THRESHOLD    "review"     a person decides
+    score < REVIEW_THRESHOLD                       "no_match"
+
+Why these thresholds (chosen on data/sample/truth.csv, every candidate pair from blocking):
+- MATCH 6.0 is the lowest value at which the sample's direct matches stay above 0.99 precision. Moving it to 5.0
+  merges households (name compatible plus shared phone and address); moving it to 7.0 gives up support records
+  that carry only a name and an email.
+- REVIEW 3.5 keeps the queue short: the band holds pairs with one strong agreement and nothing against them.
+  Below 3.5 almost every sample pair is two different people sharing an office phone or a street.
+A wrong merge costs more than a missed one, so the match threshold sits where precision is safe, not where the
+two errors balance.
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import NamedTuple
+
+from recon.models import PairScore, PersonRecord
+from recon.normalise import normalise_address, normalise_email, normalise_name, normalise_phone
+
+MATCH_THRESHOLD = 6.0
+REVIEW_THRESHOLD = 3.5
+
+# (agree, disagree) for each contact field. A value missing on either side adds nothing.
+WEIGHTS = {
+    "email": (5.0, -1.0),     # nearly unique to one person, but people own several addresses
+    "phone": (2.5, -0.5),     # households share landlines, offices share switchboards
+    "address": (2.0, -0.5),   # households share it, and people move
+}
+NAME_WEIGHTS = {"exact": 3.0, "compatible": 1.5, "conflict": -5.0, "missing": 0.0}
+
+
+class Normalised(NamedTuple):
+    name: tuple[str, ...] | None
+    email: str | None
+    phone: str | None
+    address: str | None
+
+
+@lru_cache(maxsize=None)
+def normalised(record: PersonRecord) -> Normalised:
+    """Each record is normalised once, however many pairs it is in."""
+    name = normalise_name(record.name)
+    return Normalised(tuple(name.split()) if name else None, normalise_email(record.email),
+                      normalise_phone(record.phone), normalise_address(record.address))
+
+
+def _loosely_equal(p: str, q: str) -> bool:
+    """An initial matches a name with that first letter; a long name matches itself with one letter mistyped."""
+    if len(p) == 1 or len(q) == 1:
+        return p[0] == q[0]
+    return len(p) == len(q) >= 6 and p[0] == q[0] and sum(c != d for c, d in zip(p, q)) == 1
+
+
+def name_relation(x: tuple[str, ...] | None, y: tuple[str, ...] | None) -> str:
+    """'exact', 'compatible', 'conflict' or 'missing' for two names as token tuples.
+
+    Compatible: every token of the shorter name pairs with a different token of the longer one, at least one pair
+    is a full word, and the rest are initials or one-letter typos. ("hale", "r") is compatible with
+    ("hale", "robert") and with ("hale", "ruth"); those two conflict with each other.
+    """
+    if not x or not y:
+        return "missing"
+    if x == y:
+        return "exact"
+    short, long_ = sorted((x, y), key=lambda t: (len(t), t))
+    short, rest = list(short), list(long_)
+    anchored = False
+    for token in list(short):
+        if len(token) > 1 and token in rest:
+            rest.remove(token)
+            short.remove(token)
+            anchored = True
+    for token in short:
+        partner = next((t for t in rest if _loosely_equal(token, t)), None)
+        if partner is None:
+            return "conflict"
+        rest.remove(partner)
+    return "compatible" if anchored else "conflict"
+
+
+def score_pair(a: PersonRecord, b: PersonRecord) -> PairScore:
+    x, y = normalised(a), normalised(b)
+    score, why = 0.0, []
+    for field, (agree, disagree) in WEIGHTS.items():
+        u, v = getattr(x, field), getattr(y, field)
+        if u is None or v is None:
+            continue
+        if u == v:
+            score += agree
+            why.append(f"same {field}")
+        else:
+            score += disagree
+    relation = name_relation(x.name, y.name)
+    score += NAME_WEIGHTS[relation]
+    why.append(f"names {relation}")
+    if score >= MATCH_THRESHOLD:
+        decision = "match"
+    elif score >= REVIEW_THRESHOLD:
+        decision = "review"
+    else:
+        decision = "no_match"
+    return PairScore(a.record_id, b.record_id, score, decision, ", ".join(why))

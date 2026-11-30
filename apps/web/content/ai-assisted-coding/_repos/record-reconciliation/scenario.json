@@ -1,0 +1,43 @@
+{
+  "slug": "record-reconciliation",
+  "title": "Record reconciliation",
+  "kind": "build",
+  "minutes": 60,
+  "language": "python",
+  "package": "recon",
+  "modelled_on": "Ramp AI round, person-record reconciliation across sources: several candidate reports via PracHub, screen and onsite, January 2026 (not official)",
+  "parts": [
+    {
+      "id": 1,
+      "title": "Normalise email, phone, name and address, one testable function each",
+      "minutes": 10,
+      "tests": ["tests.test_loaders", "tests.test_part1"],
+      "checks": ["checks.test_loaders", "checks.test_part1"]
+    },
+    {
+      "id": 2,
+      "title": "Score pairs with two thresholds and a review band; precision and recall",
+      "minutes": 14,
+      "tests": ["tests.test_part2"],
+      "checks": ["checks.test_part2"]
+    },
+    {
+      "id": 3,
+      "title": "Blocking, union-find groups, no weak transitive links",
+      "minutes": 14,
+      "tests": ["tests.test_unionfind", "tests.test_part3"],
+      "checks": ["checks.test_unionfind", "checks.test_part3"]
+    },
+    {
+      "id": 4,
+      "title": "Canonical record per person with provenance, and the review queue",
+      "minutes": 12,
+      "tests": ["tests.test_part4"],
+      "checks": ["checks.test_part4"]
+    }
+  ],
+  "starter_expected_failing": [],
+  "planted_bugs": [],
+  "traps": [],
+  "max_seconds": 30
+}
