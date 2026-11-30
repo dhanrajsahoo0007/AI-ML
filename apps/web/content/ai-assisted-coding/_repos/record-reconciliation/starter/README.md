@@ -79,7 +79,7 @@ python3 -m unittest discover -s checks -t .
 | `recon/merge.py` | Part 4: `merge_group`. |
 | `recon/pipeline.py` | `run(records)` calls the stages in order; `main` is the command line. Done. |
 | `recon/report.py` | Writes the summary and the two CSV files; the review file shows both records side by side. Done. |
-| `data/sample/` | This month's exports: 371 records. `truth.csv` labels 235 of them, checked by hand. |
+| `data/sample/` | This month's exports: 371 records. `truth.csv` labels 267 of them, checked by hand. |
 | `data/medium/` | A bigger snapshot: 3,080 records, no labels. For speed and group sizes. |
 | `tests/` | The tests we wrote for you |
 | `checks/` | The grader suite. Run it only at the end |
