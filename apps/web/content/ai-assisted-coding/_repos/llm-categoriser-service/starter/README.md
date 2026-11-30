@@ -2,7 +2,7 @@
 
 ## The brief
 
-Fernbrook Fibre sells home broadband. About 40,000 support messages arrive each week by email, chat and the app.
+Fernbrook Fibre sells home broadband. About 40,000 support messages arrive each day by email, chat and the app.
 Every night the help-desk tool exports the day's tickets as a CSV file. Support-ops wants a category on every ticket
 before the morning shift starts, so each ticket lands in the right queue.
 
