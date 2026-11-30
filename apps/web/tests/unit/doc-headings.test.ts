@@ -520,7 +520,13 @@ describe("GenAI System Design case studies: interview-grade format", () => {
 describe("AI-Assisted Coding scenarios: scenario format", () => {
   const sectionDir = path.join(process.cwd(), "content", "ai-assisted-coding");
   const dir = path.join(sectionDir, "scenarios");
-  const DONE: string[] = ["payment-rule-engine", "review-the-ai-pull-request", "courier-pay-tracker", "library-app-debug-and-extend", "order-refund-service"];
+  const DONE: string[] = [
+    "payment-rule-engine",
+    "review-the-ai-pull-request",
+    "courier-pay-tracker",
+    "library-app-debug-and-extend",
+    "order-refund-service",
+  ];
   const pages = DONE.map((slug) => ({
     slug,
     f: `${slug}.mdx`,
