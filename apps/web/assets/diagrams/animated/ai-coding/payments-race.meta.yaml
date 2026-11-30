@@ -1,0 +1,9 @@
+title: "Two payments racing on one balance"
+alt: "A sequence with four lanes: payment A, payment B, PaymentsApp and a gate clock. noor has 30.00; A pays 20.00 to tomas and B pays 20.00 to wren on real threads. Step 1, a lock around the writes only: A checks 30.00 against 20.00 with no lock and is held by the gate clock when it asks for the time. B checks 30.00 against 20.00, takes the lock, writes and leaves 10.00. A is released, takes the lock, writes and leaves -10.00: two oks and an overdraft. Step 2, the reference: A takes the lock before the check and holds it while the gate clock holds it. B waits for the lock. After 0.2 seconds A is released, writes both entries and leaves 10.00. B then checks 10.00 against 20.00 and is refused with insufficient_funds: one ok, one refused."
+caption: "The grader's race on real threads: a lock around the writes only lets both payments through; one lock around the check and the writes refuses the second."
+tags:
+  - ai-assisted-coding
+  - concurrency
+access: free # free | premium (premium is never written to public/)
+source: original
+created: 2026-11-30

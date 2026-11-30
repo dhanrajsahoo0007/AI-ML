@@ -25,15 +25,17 @@ from recon.models import PairScore, PersonRecord
 from recon.normalise import normalise_address, normalise_email, normalise_name, normalise_phone
 
 MATCH_THRESHOLD = 6.0
-REVIEW_THRESHOLD = 3.5
+REVIEW_THRESHOLD = 4.0
 
-# (agree, disagree) for each contact field. A value missing on either side adds nothing.
+# (agree, disagree) for each contact field. A value missing on either side adds nothing. Disagreeing costs
+# little: people own several emails and phones, and move house.
 WEIGHTS = {
-    "email": (5.0, -1.0),     # nearly unique to one person, but people own several addresses
-    "phone": (2.5, -0.5),     # households share landlines, offices share switchboards
-    "address": (2.0, -0.5),   # households share it, and people move
+    "email": (5.0, -0.5),     # nearly unique to one person, unless it is a family inbox
+    "phone": (3.0, -0.5),     # households share landlines, offices share switchboards
+    "address": (3.0, -0.5),   # households share it
 }
-NAME_WEIGHTS = {"exact": 3.0, "compatible": 1.5, "conflict": -5.0, "missing": 0.0}
+# A name conflict outweighs every contact field a household can share (5 + 3 + 3 = 11 > 8 + 3).
+NAME_WEIGHTS = {"exact": 4.0, "compatible": 2.0, "conflict": -8.0, "missing": 0.0}
 
 
 class Normalised(NamedTuple):

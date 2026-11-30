@@ -1,0 +1,9 @@
+title: "The rule ladder: memo, then exact, then tolerance"
+alt: "A decision ladder for the 18 payments in the sample bank file, in arrival order. Pass 1, memo: a payment whose memo names our invoices pays them earliest due first when every id is ours, the payer's and still owed; 5 payments do, making 6 allocations. With any bad id it applies nothing and gets a reason: 4 payments, one unknown invoice, one another payer's and two already paid. The 9 payments with no id go to pass 2, exact: the payer owes exactly this amount now, earliest due first, then file order; 6 payments match, BK-1125-03 among them. The 3 left go to pass 3, tolerance 5.00: earliest due, not the closest amount, inclusive and in Decimal; 2 match, BK-1124-03 and BK-1126-02. 1 payment, BK-1127-04, ends as no_match. A last note explains the passes: BK-1125-03, paid on 25 November, takes INV-100002 exactly in pass 2 before BK-1124-03, paid a day earlier, reaches pass 3, so a weaker rule never takes an invoice a stronger rule gives to a later payment."
+caption: "Each rule runs over the whole bank file before the next one starts. The counts are the sample files at a 5.00 tolerance."
+tags:
+  - ai-assisted-coding
+  - matching
+  - decision-flow
+source: original
+created: 2026-11-30

@@ -2,27 +2,912 @@
 title: "Invoice Payment Matching"
 description: "Match payments to open invoices by memo id, then exact amount and earliest due date, then a tolerance band and partial payments."
 icon: link2
-status: outline
+updated: 2026-11-30
 ---
 
-> **Outline.** This topic is planned and will be written up in a future iteration.
+<InterviewPrompt
+  prompt="Tidewell Supply sells cups and napkins to cafés on 14-day or 30-day terms, and finance matches each morning's bank file to invoices by hand. The repo has the models, both loaders, the memo parser and the reports; the matcher is partly written. Build it in four parts: the invoice id in the memo; same amount, earliest due date first; a tolerance set per run, where an exact match always wins; then one payment for several invoices, and an unmatched report. Use any AI; explain every line."
+  level="Mid"
+  minutes={60}
+  tests={[
+    "Reading modules the brief calls done",
+    "Rule order across the whole bank file",
+    "Exact money from a JSON bank file",
+    "Asking what the brief leaves open",
+  ]}
+  clarify={[
+    { q: "Does exact beat tolerance across the whole file, or only within one payment?", a: "The whole file: every memo payment, then every exact match, then tolerance, each pass in bank-file order." },
+    { q: "A memo names several invoices and one is bad?", a: "Apply nothing. The reason is the first bad id's, in memo order." },
+    { q: "The memo names our invoice but the amount differs?", a: "Apply what was paid, up to what it owes now. Nothing is written off." },
+    { q: "The memo names another customer's invoice?", a: "Apply nothing: customer_mismatch. Finance confirms group payments by hand." },
+    { q: "Several invoices fit. Which one?", a: "Earliest due, then invoice-file order; never the closest amount." },
+    { q: "Is the tolerance inclusive, and what is the default?", a: "Inclusive; 0.00, which turns it off. It never applies to memo payments." },
+  ]}
+  outOfScope={["Writing off small differences (finance does it by hand)", "Several currencies", "The assignment that matches the most payments", "A database or an API"]}
+/>
 
 ## The round at a glance
 
+| Item | This scenario |
+| --- | --- |
+| Modelled on | Matching payments to invoices, reported at Stripe in a technical screen and an integration round (SWE, intern): several reports (three, via PracHub, December 2025 and September 2026), not official |
+| Reported shape | The invoice id in the memo, or no match; the exact amount, earliest due date first; a "forgiveness" band of plus or minus a tolerance. An optional part 4 that no report describes |
+| Reported traps | Exact must win over range; earlier parts' tests must keep passing |
+| AI in the real round | Unknown: the reports do not say AI was allowed (a practical round, AI status unknown). We run it as an AI-assisted round |
+| Tooling model | Here: your own editor and AI |
+| Minutes and parts | 60 minutes, 4 parts |
+| What the AI may do | Anything you can explain |
+| What is graded | Your questions, a rule order you defend, exact money, your tests |
+| What is ours | Tidewell Supply, the data, memo formats, part 4, the time budget, all code |
+
+New to the format? Read [How the Round Works](/ai-assisted-coding/guide/how-the-round-works).
+
 ## The codebase
+
+<FileTree
+  root="invoice-payment-matching/"
+  items={[
+    { path: "README.md", note: "The brief in four parts; ends with answers to the questions to ask", tag: "read" },
+    { path: "armatch/memo.py", note: "Finds invoice ids in a memo. The brief calls it done", tag: "bug" },
+    { path: "armatch/loader.py", note: "Reads billing's CSV and the bank's JSON lines. Also called done", tag: "bug" },
+    { path: "armatch/models.py", note: "Frozen Invoice and Payment; Allocation, PaymentOutcome, MatchResult", tag: "read" },
+    { path: "armatch/money.py", note: "Amounts are Decimal with two places, never a float", tag: "read" },
+    { path: "armatch/matcher.py", note: "Matcher: part 1 partly written, one stub per decision", tag: "edit" },
+    { path: "armatch/report.py", note: "The matches report is done; the unmatched report is part 4", tag: "edit" },
+    { path: "armatch/cli.py", note: "Both reports on stdout, a summary on stderr", tag: "read" },
+    { path: "data/invoices.csv", note: "19 invoices, in the order billing issued them" },
+    { path: "data/payments.jsonl", note: "18 payments, in the order the bank received them" },
+    { path: "tests/test_part1.py", note: "20 visible tests across six files", tag: "test" },
+    { path: "checks/test_part3.py", note: "58 grader tests across six files: run at the end", tag: "test" },
+  ]}
+/>
+
+| File | Lines | Touched in |
+| --- | --- | --- |
+| `memo.py`, `loader.py` | 28, 132 | Part 1 |
+| `models.py`, `money.py`, `cli.py` | 89, 29, 51 | Read only |
+| `matcher.py` | 48 | Parts 1 to 4 |
+| `report.py` | 50 | Part 4 |
+
+<Download id="downloads/ai-coding-invoice-payment-matching-starter" />
+
+From the unzipped folder, Python 3.10 or newer, no installs:
+
+```bash
+python3 -m unittest discover -s tests -t .                                  # the tests you were given
+python3 -m armatch data/invoices.csv data/payments.jsonl --tolerance 5.00   # both reports: needs all four parts
+python3 -m unittest discover -s checks -t .                                 # the grader suite, only at the end
+```
+
+<AnimatedDiagram
+  spec="animated/ai-coding/invoice-codebase-map"
+  stepper
+  minWidth={760}
+  caption="Which starter files each part touches. Step 1 is the reading pass; steps 2 to 5 are the parts."
+/>
+
+What to notice: both red cells sit in the reading column, in modules the brief calls done, and each names two things
+to compare. A pasted brief never sends the AI there. After that the work stays in `matcher.py`, which changes in every
+part; `report.py` waits for part 4.
 
 ## Read before you prompt
 
+1. **The README.** Your questions first, then its answers table.
+2. **The visible tests.** Read the one `FAIL` first, in a module called done; the twelve `ERROR`s are stubs.
+3. **`memo.py`.** Compare the docstring and line 18 with `data/invoices.csv`.
+4. **`loader.py`.** Compare line 127 with the top of `money.py`.
+5. **`matcher.py`.** One stub per part 1 decision, one of them for another customer's invoice. `match()` takes one
+   payment at a time: is that the rule?
+6. **The data.** INV-99973 is part paid; INV-99990 (net 14) falls due before INV-99977 (net 30). MOSSFERN pays
+   2401.00 on 24 November and 2400.00 the next day.
+
+```bash
+python3 -m unittest discover -s tests -t .   # starter: Ran 20 tests, FAILED (failures=1, errors=12)
+```
+
+What a strong candidate notices:
+
+- "Done" means someone else wrote it, not that it is right.
+- "An exact match must always win": within one payment, or across the file?
+
+| Ask in minutes 0 to 4 | Assumed answer |
+| --- | --- |
+| Exact over tolerance across the file, or within one payment? | The whole file: memo, exact, tolerance passes |
+| One bad id in a memo naming several? | Apply nothing; the first bad id's reason |
+| A memo payment for a different amount? | Apply what was paid |
+| Another customer's invoice in the memo? | Apply nothing: `customer_mismatch` |
+| Tolerance inclusive? Default? | Inclusive; 0.00, off |
+
+The first two decide this round.
+
+<PremiumBreak />
+
+## Part 1: Invoice id in the memo
+
+**Goal.** Each memo case applied or refused with a reason; both planted bugs fixed.
+
+**Time.** 12 minutes.
+
+**Do by hand**
+
+- Fix both bugs, each with a test that failed first.
+- The money rule: apply what was paid, up to what is owed now. Nothing is written off.
+
+**Delegate**
+
+- The branches of `_pay_from_memo`, and their tests.
+
+<PromptExchange
+  verdict="reject"
+  why="Our one-shot runs worked from the whole brief, and neither finished: 53 and 49 of 58 checks. Both made the same two multi-invoice choices without asking, against the answers table."
+  tool="Any assistant"
+>
+  <Prompt>
+    Here is the README. Implement all four parts and make the tests pass. (The whole README follows.)
+  </Prompt>
+  <AiReply>
+    All four parts in one reply, across several modules.
+  </AiReply>
+</PromptExchange>
+
+<PromptExchange
+  verdict="accept"
+  why="One file and a reason for every branch. The payer check is in the prompt, so it cannot fall out in a rewrite."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `armatch/matcher.py`, finish `_pay_from_memo` for one id: unknown, `unknown_invoice`, with no fallback to the
+    amount rules; another customer's, `customer_mismatch`; nothing owed, `already_paid`. Else apply the smaller of
+    the payment and what is owed; the rest stays `unapplied`. Run `tests/test_part1.py`.
+  </Prompt>
+  <AiReply>
+    Three early returns with reasons, then one allocation that lowers `_balance`. The part 1 tests pass.
+  </AiReply>
+</PromptExchange>
+
+**Bug B1, `memo.py` line 18.** The `FAIL` reads `Lists differ: [] != ['INV-100001']`: the pattern takes exactly five
+digits, and the file runs to INV-100015. Before and after:
+
+```python
+_INVOICE_ID = re.compile(r"\binv(?:oice)?\s*[#:-]?\s*(\d{5})\b", re.IGNORECASE)
+```
+
+```python
+_INVOICE_ID = re.compile(r"\binv(?:oice)?\s*[#:-]?\s*(\d{5,})\b", re.IGNORECASE)
+```
+
+Left in, B1 sends three sample memo payments to `no_match`, leaving four invoices open.
+
+**Bug B2, `loader.py` line 127.** No given test notices it. Line 83 parses JSON numbers as floats; then:
+
+```python
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        amount = Decimal(value)
+```
+
+A `Decimal` made from a float keeps the float's error; one made from text does not. In the starter folder:
+
+```bash
+python3 -c "from armatch.loader import load_payments; print(load_payments('data/payments.jsonl')[0].amount)"
+# starter: 1347.59999999999990905052982270717620849609375
+# fixed:   1347.60
+```
+
+The reports round to two places, so every printed cent looks right. The sample run, solved but with B2 left in:
+
+| Sample rows | From text | From a float (B2) |
+| --- | --- | --- |
+| BK-1123-02 and BK-1125-02, 540.80 | `exact` | `tolerance` |
+| BK-1126-02, 2043.30 | `tolerance` | `no_match`: a hair over 5.00 away |
+| BK-1127-01, INV-99997 paid twice | `already_paid` | A `0.00` memo allocation |
+| INV-99986, INV-99990, INV-99977 | Paid | `part_paid`, owing `0.00` |
+
+The fix parses JSON numbers as `Decimal` and checks every amount with `parse_money`:
+
+```python
+            # parse_float=Decimal: a JSON number such as 1347.60 must never
+            # pass through a binary float on its way to us.
+            record = json.loads(text, parse_float=Decimal)
+```
+
+```python
+    if isinstance(value, bool) or not isinstance(value, (str, int, Decimal)):
+        raise ValueError(f"amount must be a number, got {value!r}")
+    amount = parse_money(str(value))
+```
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_loader tests.test_memo tests.test_part1 -v   # Ran 11 tests ... OK
+```
+
+Then add the missing test: a bank line with `1347.60` loads as `Decimal("1347.60")`. It fails on the starter.
+
+**What the interviewer is watching**
+
+- The `FAIL` read in minute 2, in a module called done.
+- "No float on the way in", said before the AI says it.
+
+<Callout title="Trap: the memo rule forgets the payer" tone="orange" icon="alert-triangle">
+  Ours ("missing corner case", Tambon et al., 2024). A memo rule written from the brief alone skips the payer check:
+  HARBOUR's BK-1124-01 pays ORCHARD's INV-99994. Only `test_another_customers_invoice_applies_nothing` notices.
+</Callout>
+
+## Part 2: Same amount, earliest due date first
+
+**Goal.** No invoice id: pay the payer's open invoice that owes exactly that amount now, earliest due first. Memo
+payments keep their invoices.
+
+**Time.** 12 minutes.
+
+**Do by hand**
+
+- Owed now, not billing's `balance`: INV-99973 totals 1980.00 and owes 980.00.
+- Due order, not file order: INV-99990 falls due before INV-99977, though issued later.
+- Memo payments first, then the amount rules. Ask, then say why.
+
+**Delegate**
+
+- `_open_invoices`, `_due_first` and `_apply`, given the contract; the table-driven tests.
+
+<PromptExchange
+  verdict="fix"
+  why="Illustrative. The field is called balance, so the AI reached for it, but it is billing's frozen number and a paid invoice is offered again. Read what is owed now from _balance. The one trap a given test catches."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `matcher.py`, add rule 2: a payment with no invoice id pays the payer's open invoice that owes exactly that
+    amount now, earliest due first, then invoice-file order. Run `tests/test_part2.py`.
+  </Prompt>
+  <AiReply>
+    `_open_invoices` yields each invoice with `invoice.balance`; the earliest due equal to the payment wins. One given
+    test fails: `test_two_payments_of_the_same_amount_pay_two_invoices`.
+  </AiReply>
+</PromptExchange>
+
+In the failure, the second payment gets the first one's invoice and applies `Decimal('0.00')`.
+
+<AnimatedDiagram
+  spec="animated/ai-coding/invoice-rule-ladder"
+  stepper
+  minWidth={760}
+  caption="The rule ladder on the sample files at a 5.00 tolerance. Each pass covers the whole bank file before the next."
+/>
+
+What to notice: each rung covers the whole bank file before the next starts, so no amount match can take an invoice
+that a later memo names. Of the 18 sample payments, 9 name an invoice, 6 match exactly, 2 match by tolerance and 1
+matches nothing.
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_part1 tests.test_part2 -v   # Ran 8 tests ... OK
+```
+
+Then add what no given test tries: a net-14 invoice listed after a net-30 one, and an amount payment before a memo
+naming its invoice.
+
+**What the interviewer is watching**
+
+- "Owed now, or the total?" asked, with INV-99973 as the example.
+- The memo pass first, with the reason said.
+
+<Callout title="Trap: the first invoice in the file" tone="orange" icon="alert-triangle">
+  Ours ("misinterpretation", Tambon et al., 2024). `fits[0]` passes every given test, whose invoices sit in due
+  order, but swaps BRISK's two 540.80 payments in the sample run. `test_earliest_due_wins_over_file_order` catches it.
+</Callout>
+
+## Part 3: Tolerance, where an exact match always wins
+
+**Goal.** No id, within the run's tolerance: pay the earliest-due open invoice in range. Exact wins within one
+payment and across the whole file.
+
+**Time.** 13 minutes.
+
+**Do by hand**
+
+- The central decision: does "always" reach across payments? Ask, then turn the one-payment loop into passes.
+- `abs(owed - amount) <= band`, in `Decimal`, inclusive.
+
+**Delegate**
+
+- The tolerance pass and boundary tests: on 1000.00 at 5.00, 995.00 matches and 994.99 does not.
+
+<PromptExchange
+  verdict="fix"
+  why="Illustrative reply, but our large model chose this order in its one-shot run. Exact wins only inside one payment, so BK-1124-03's tolerance match takes the invoice BK-1125-03 pays exactly a day later."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `matcher.py`, add rule 3: a payment with no invoice id pays the payer's earliest-due open invoice within
+    `self.tolerance`, inclusive. An exact match must always win. Run `tests/test_part3.py`.
+  </Prompt>
+  <AiReply>
+    Each payment now tries exact, then tolerance, in the order it arrived, so exact always wins.
+    `test_exact_beats_tolerance` passes.
+  </AiReply>
+</PromptExchange>
+
+The fix: three passes over the whole file, each in file order. The difference is the loop in `match()`:
+
+<Tabs title="armatch/matcher.py, match()">
+  <Tab label="traps/t3-arrival-order">
+
+```python
+    def match(self, payments) -> MatchResult:
+        outcomes = [PaymentOutcome(payment, unapplied=payment.amount) for payment in payments]
+
+        for outcome in outcomes:                       # each payment in the order it arrived
+            ids = find_invoice_ids(outcome.payment.memo)
+            if ids:
+                self._pay_from_memo(outcome, ids)
+            elif not (self._pay_by_amount(outcome, EXACT, ZERO)
+                      or self._pay_by_amount(outcome, TOLERANCE, self.tolerance)):
+                outcome.reason = NO_MATCH
+        return MatchResult(outcomes, self.invoices, dict(self._balance))
+```
+
+  </Tab>
+  <Tab label="solution">
+
+```python
+    def match(self, payments) -> MatchResult:
+        outcomes = [PaymentOutcome(payment, unapplied=payment.amount) for payment in payments]
+
+        no_id = []
+        for outcome in outcomes:                                   # rule 1: memo
+            ids = find_invoice_ids(outcome.payment.memo)
+            if ids:
+                self._pay_from_memo(outcome, ids)
+            else:
+                no_id.append(outcome)
+
+        no_id = [o for o in no_id if not self._pay_by_amount(o, EXACT, ZERO)]                  # rule 2
+        no_id = [o for o in no_id if not self._pay_by_amount(o, TOLERANCE, self.tolerance)]    # rule 3
+
+        for outcome in no_id:
+            outcome.reason = NO_MATCH
+        return MatchResult(outcomes, self.invoices, dict(self._balance))
+```
+
+  </Tab>
+</Tabs>
+
+MOSSFERN's two payments, a day apart, in the sample files:
+
+```bash
+python3 -m armatch data/invoices.csv data/payments.jsonl --tolerance 5.00 2>/dev/null | grep -E 'BK-1124-03|BK-1125-03'
+# solution:      BK-1124-03,INV-100006,tolerance,2401.00
+#                BK-1125-03,INV-100002,exact,2400.00
+# arrival order: BK-1124-03,INV-100002,tolerance,2400.00
+#                BK-1125-03,INV-100006,tolerance,2400.00
+#                payment,BK-1124-03,MOSSFERN,2026-11-24,1.00,unapplied
+```
+
+<AnimatedDiagram
+  spec="animated/ai-coding/invoice-arrival-vs-passes"
+  stepper
+  minWidth={760}
+  caption="MOSSFERN's payments matched in arrival order (traps/t3-arrival-order) and in passes (the solution). Every number is from a real run."
+/>
+
+What to notice: same payments, same order; only the rule order differs. In arrival order BK-1124-03 takes the
+earliest-due invoice within 5.00, the one BK-1125-03 pays exactly a day later. An exact match turns into a tolerance
+match, finance gets 1.00 unapplied and INV-100006 owes 3.50, not 2.50; every given test passes either way.
+
+**Verify**
+
+```bash
+python3 -m unittest tests.test_part1 tests.test_part2 tests.test_part3 -v   # Ran 11 tests ... OK
+```
+
+Then switch to arrival order for a moment: your MOSSFERN test must fail while the given part 1 to 3 tests pass.
+
+**What the interviewer is watching**
+
+- "Within one payment, or across the file?" asked before any code.
+- The passes defended in one sentence: a weaker rule never takes what a stronger rule gives a later payment.
+
+<Callout title="Traps: one pass for both rules, and a float tolerance" tone="orange" icon="alert-triangle">
+  One pass for both rules is the reported trap: KILN's 610.00 then pays INV-100001 by tolerance, not INV-100008
+  exactly. Ours: `math.isclose(owed, amount, abs_tol=band)` compares floats, and 2048.30 less 2043.30 is
+  5.000000000000227, so BK-1126-02 misses 5.00. Both pass every given test.
+</Callout>
+
+## Part 4: Several invoices, and what is left over
+
+**Goal.** Named invoices paid earliest due first, the last perhaps in part; one bad id applies nothing. The unmatched
+report shows every unapplied cent and every invoice still owed.
+
+**Time.** 13 minutes.
+
+**Do by hand**
+
+- All or nothing: check every id before any money moves.
+- Earliest due, not memo order: BK-1123-03 names INV-100005 (due 29 November) before INV-100011 (due 20 November).
+
+**Delegate**
+
+- `write_unmatched` from the README's format; the multi-id tests.
+
+<PromptExchange
+  verdict="fix"
+  why="Illustrative reply, but both our one-shot models made these two choices without asking and lost the same 4 checks. The answers table: one bad id applies nothing; earliest due pays first. Ask, then prompt both."
+  tool="IDE assistant"
+>
+  <Prompt>
+    Handle memos that name several invoices.
+  </Prompt>
+  <AiReply>
+    Pays the named invoices in memo order, skipping any id that is not ours.
+  </AiReply>
+</PromptExchange>
+
+<PromptExchange
+  verdict="accept"
+  why="The format is in the prompt, and so is the case a quick reading misses: money left on a payment that did pay something."
+  tool="IDE assistant"
+>
+  <Prompt>
+    In `armatch/report.py`, write `write_unmatched(result, out)` in the README's format: a `payment` row for each
+    payment with money unapplied, then an `invoice` row for each invoice still owing, earliest due first, ties in file
+    order. Run `tests/test_part4.py`.
+  </Prompt>
+  <AiReply>
+    Two loops, the second over `result.still_open()` with a stable sort on due date. Both part 4 tests pass.
+  </AiReply>
+</PromptExchange>
+
+**What finance needs.** The matches report is the audit trail; the unmatched report is the to-do list.
+
+| Finance asks | Where the answer is |
+| --- | --- |
+| Which rule put how much of which payment on which invoice? | Matches report: one row per allocation |
+| Which money is not applied, and why? | `payment` rows: the reason, or `unapplied` |
+| What is still owed? | `invoice` rows: `open` or `part_paid` |
+| A match was wrong. How do we correct it? | A reversal of that row, then a new allocation; never an edit |
+
+**Verify**
+
+```bash
+python3 -m unittest discover -s tests -t .                                  # Ran 20 tests ... OK
+python3 -m armatch data/invoices.csv data/payments.jsonl --tolerance 5.00   # the reports below; the summary on stderr
+```
+
+```text
+payment_id,invoice_id,rule,applied
+BK-1123-01,INV-99986,memo,1347.60
+BK-1123-02,INV-99990,exact,540.80
+BK-1123-03,INV-100011,memo,512.40
+BK-1123-03,INV-100005,memo,389.65
+BK-1124-02,INV-99973,exact,980.00
+BK-1124-03,INV-100006,tolerance,2401.00
+BK-1125-02,INV-99977,exact,540.80
+BK-1125-03,INV-100002,exact,2400.00
+BK-1125-04,INV-100008,exact,610.00
+BK-1126-01,INV-100004,memo,615.30
+BK-1126-02,INV-99981,tolerance,2043.30
+BK-1126-03,INV-99997,memo,458.15
+BK-1127-02,INV-100009,memo,500.00
+BK-1127-05,INV-100015,exact,742.25
+
+kind,id,customer_id,date,amount,reason
+payment,BK-1123-03,ORCHARD,2026-11-23,47.95,unapplied
+payment,BK-1124-01,HARBOUR,2026-11-24,726.90,customer_mismatch
+payment,BK-1125-01,LANTERN,2026-11-25,864.20,already_paid
+payment,BK-1126-01,QUAYSIDE,2026-11-26,84.70,unapplied
+payment,BK-1127-01,HARBOUR,2026-11-27,458.15,already_paid
+payment,BK-1127-03,ORCHARD,2026-11-27,210.00,unknown_invoice
+payment,BK-1127-04,BRISK,2026-11-27,99.30,no_match
+invoice,INV-99981,MOSSFERN,2026-11-07,5.00,part_paid
+invoice,INV-99994,ORCHARD,2026-11-20,726.90,open
+invoice,INV-100010,BRISK,2026-11-20,198.60,open
+invoice,INV-100001,KILN,2026-11-25,612.40,open
+invoice,INV-100006,MOSSFERN,2026-12-02,2.50,part_paid
+invoice,INV-100009,LANTERN,2026-12-04,405.10,part_paid
+invoice,INV-100012,HARBOUR,2026-12-09,233.70,open
+```
+
+```text
+18 payments, 16572.45 received
+  memo          6 allocations      3823.10
+  exact         6 allocations      5813.85
+  tolerance     2 allocations      4444.30
+  unapplied                         2491.20
+7 invoices still open, 2184.20 owed
+```
+
+Two remainders stay visible: ORCHARD's 47.95 and QUAYSIDE's 84.70 over-payment. At minute 54:
+
+```bash
+python3 -m unittest discover -s checks -t .   # Ran 58 tests ... OK
+```
+
+**What the interviewer is watching**
+
+- "One bad id: skip it, or refuse the payment?" asked, not guessed.
+- The remainders named on the report.
+
+<Callout title="Trap: remainders dropped from the report" tone="orange" icon="alert-triangle">
+  Ours ("missing corner case", Tambon et al., 2024). Listing only payments with no allocation drops 47.95 and 84.70:
+  the result still holds the money, but finance's list does not. `test_unmatched_report` catches it.
+</Callout>
+
 ## Where the AI goes wrong
+
+**One run of two models, not a benchmark.** On 30 November 2026 two current models got the starter without `checks/`
+or the README's answers table, and one instruction: complete the task, ask nothing. **Neither finished, and the
+stronger model scored lower**, a first in this section: Claude Haiku passed 53 of 58 checks, Claude Opus 49.
+
+**What our runs got wrong** (our data). Not the code: both found both planted bugs, including the float one no
+visible test exposes.
+
+| What happened | Small model (Haiku) | Large model (Opus) |
+| --- | --- | --- |
+| B1 (five-digit ids) and B2 (`Decimal` from a JSON float) | Both found and fixed, B2 rightly explained | Both found and fixed, B2 rightly explained |
+| May tolerance take an invoice a later payment matches exactly? | Three passes: the table's answer | Arrival order, and said so: "the 2401.00 payment takes INV-100002, and the later 2400.00 payment goes by tolerance to INV-100006" |
+| Checks lost to that decision | None | 4 |
+| A memo naming several invoices | Skipped a bad id, paid in memo order: 4 checks | The same two choices, the same 4 checks |
+| The sample-files check | Fails | Fails |
+
+The large model fell into `traps/t3-arrival-order` by reading the brief the comfortable way, then described the
+consequence on the sample data and moved on. It lost `test_a_memo_later_in_the_file_keeps_its_invoice`,
+`test_exact_match_on_what_a_later_memo_payment_leaves_open`,
+`test_turning_the_tolerance_on_never_changes_a_memo_or_exact_match` and
+`test_tolerance_never_takes_an_invoice_a_later_payment_matches_exactly`.
+
+Both chose "skip the bad id" and "memo order": defensible, never asked, and worth `test_one_bad_id_applies_nothing`,
+`test_pays_the_named_invoices_earliest_due_first`, `test_an_invoice_the_money_does_not_reach_gets_nothing` and
+`test_the_last_invoice_may_be_paid_in_part`.
+
+**Two questions beat both models:** does exact beat tolerance across the whole file, and what does one bad id in a
+memo do?
+
+**What candidates report** (three reports, via PracHub): exact must win over range; earlier parts' tests must keep
+passing.
+
+**The wrong answers in `traps/`**, each the reference with one mistake. Only arrival order showed up in our runs.
+The sample-files check catches all seven; a given test, one.
+
+| Trap | Source | Looks like | Caught by | Fix |
+| --- | --- | --- | --- | --- |
+| t1 Memo ignores payer | Ours | No customer check | `test_another_customers_invoice_applies_nothing` | Compare the payer |
+| t2 First in file | Ours, on a reported rule | `fits[0]` | `test_earliest_due_wins_over_file_order` | `min(fits, key=self._due_first)` |
+| t2 File balance | Ours | `owed = invoice.balance` | Given test `test_two_payments_of_the_same_amount_pay_two_invoices` | `self._balance` |
+| t3 Tolerance includes exact | Reported | One pass for both | `test_exact_wins_over_a_tolerance_match_due_sooner` | An exact pass first |
+| t3 Arrival order | Ours; our large model | All rules per payment | `test_tolerance_never_takes_an_invoice_a_later_payment_matches_exactly` | Passes over the file |
+| t3 Float tolerance | Ours | `math.isclose(owed, amount, abs_tol=band)` | `test_the_boundary_holds_for_amounts_floats_get_wrong` | `abs(owed - amount) <= band` |
+| t4 Remainder dropped | Ours | `if not outcome.allocations:` | `test_unmatched_report` | `if outcome.unapplied > ZERO:` |
+
+**What studies say** (studies, not our observations):
+
+- **CodeRabbit, 17 December 2025** (vendor study, 470 pull requests): about 1.75x the logic and correctness issues in
+  AI co-authored ones.
+- **Tambon et al., March 2024** (333 bugs from three code models): ten categories, including "missing corner case"
+  (t1, t4), "misinterpretation" (t2 first in file) and "wrong attribute" (t2 file balance).
+
+**What the round is won on.** The two questions, a two-payment test that proves the answers, reading the modules
+called done, and the follow-ups.
+
+An AI summarises its own matcher. Pick the sentences you would not let through.
+
+<SpotTheFlag
+  title="Spot the red flags in the AI's summary"
+  prompt="Summarise how your matcher decides which invoice each payment pays."
+  sentences={[
+    {
+      text: "Each payment is matched as it arrives: memo, then exact, then tolerance, so an exact match always wins.",
+      flag: "Only inside one payment. BK-1124-03's tolerance match takes INV-100002, which BK-1125-03 pays exactly a day later.",
+    },
+    {
+      text: "Every id in a memo is checked, ours, the payer's and still owed, before any money moves.",
+      note: "Correct: all or nothing, with the payer check the brief never mentions.",
+    },
+    {
+      text: "Amounts are read with json.loads and wrapped in Decimal, so they are exact.",
+      flag: "A Decimal built from a float keeps its error: 1347.60 loads as 1347.5999... Parse with parse_float=Decimal.",
+    },
+    {
+      text: "A memo naming several invoices pays them in the order written and skips any id that is not ours.",
+      flag: "Both against the answers table: earliest due first, and one bad id applies nothing.",
+    },
+    {
+      text: "The amount rules compare what each invoice owes now, not the balance in billing's file.",
+      note: "Correct: otherwise an invoice paid earlier in the run is matched again.",
+    },
+    {
+      text: "The tolerance check uses math.isclose with abs_tol, the safe way to compare money.",
+      flag: "It turns Decimals into floats: 2048.30 less 2043.30 becomes 5.000000000000227, over a 5.00 tolerance.",
+    },
+    {
+      text: "Turning the tolerance on never changes a memo or exact match; a seeded test checks 300 random files.",
+      note: "Correct: the property that catches arrival order.",
+    },
+    {
+      text: "The unmatched report lists the payments nothing was applied to.",
+      flag: "That drops remainders: ORCHARD's 47.95 and QUAYSIDE's 84.70 vanish from finance's list.",
+    },
+  ]}
+/>
 
 ## Reference solution
 
+Copied from `solution/`: `matcher.py` in full and `write_unmatched` from `report.py`. Part 1 shows the `memo.py` and
+`loader.py` fixes.
+
+<Tabs title="solution/">
+  <Tab label="armatch/matcher.py">
+
+```python
+"""Match one bank file of payments to the invoices they pay.
+
+Three rules, strongest evidence first:
+
+    memo       the memo names our invoice, or several
+    exact      no id: the payer owes exactly this amount on an open invoice
+    tolerance  no id: the payer owes within +/- tolerance of this amount
+
+Each rule runs over the whole bank file, in file order, before the next rule
+starts. So a weaker rule never takes an invoice that a stronger rule gives to
+a later payment in the same file.
+
+Every rule applies what was paid, up to what the invoice still owes. A short
+payment leaves the rest open on the invoice; an over-payment leaves the extra
+unapplied on the payment. Nothing is written off: every cent of every payment
+ends up applied or unapplied.
+"""
+from decimal import Decimal
+
+from armatch.memo import find_invoice_ids
+from armatch.models import (
+    ALREADY_PAID,
+    CUSTOMER_MISMATCH,
+    EXACT,
+    MEMO,
+    NO_MATCH,
+    TOLERANCE,
+    UNKNOWN_INVOICE,
+    Allocation,
+    Invoice,
+    MatchResult,
+    PaymentOutcome,
+)
+from armatch.money import ZERO
+
+
+class Matcher:
+    """Matches one bank file against the invoice file. Call match() once."""
+
+    def __init__(self, invoices, tolerance: Decimal = ZERO):
+        if tolerance < ZERO:
+            raise ValueError("tolerance cannot be negative")
+        self.invoices = list(invoices)
+        self.tolerance = tolerance
+        self._by_id = {invoice.invoice_id: invoice for invoice in self.invoices}
+        # What each invoice still owes. Starts at the file's balance and goes
+        # down as this run applies payments to it.
+        self._balance = {invoice.invoice_id: invoice.balance for invoice in self.invoices}
+        self._file_position = {invoice.invoice_id: n for n, invoice in enumerate(self.invoices)}
+        self._by_customer: dict[str, list[Invoice]] = {}
+        for invoice in self.invoices:
+            self._by_customer.setdefault(invoice.customer_id, []).append(invoice)
+
+    def match(self, payments) -> MatchResult:
+        outcomes = [PaymentOutcome(payment, unapplied=payment.amount) for payment in payments]
+
+        no_id = []
+        for outcome in outcomes:                                   # rule 1: memo
+            ids = find_invoice_ids(outcome.payment.memo)
+            if ids:
+                self._pay_from_memo(outcome, ids)
+            else:
+                no_id.append(outcome)
+
+        no_id = [o for o in no_id if not self._pay_by_amount(o, EXACT, ZERO)]                  # rule 2
+        no_id = [o for o in no_id if not self._pay_by_amount(o, TOLERANCE, self.tolerance)]    # rule 3
+
+        for outcome in no_id:
+            outcome.reason = NO_MATCH
+        return MatchResult(outcomes, self.invoices, dict(self._balance))
+
+    def _pay_from_memo(self, outcome: PaymentOutcome, ids: list[str]) -> None:
+        """Pay the invoices the memo names, earliest due first. One bad id: pay nothing."""
+        named = []
+        for invoice_id in ids:
+            invoice = self._by_id.get(invoice_id)
+            if invoice is None:
+                outcome.reason = UNKNOWN_INVOICE
+            elif invoice.customer_id != outcome.payment.customer_id:
+                outcome.reason = CUSTOMER_MISMATCH
+            elif self._balance[invoice_id] == ZERO:
+                outcome.reason = ALREADY_PAID
+            else:
+                named.append(invoice)
+                continue
+            return
+        for invoice in sorted(named, key=self._due_first):
+            if outcome.unapplied == ZERO:
+                break
+            self._apply(outcome, invoice, MEMO)
+
+    def _pay_by_amount(self, outcome: PaymentOutcome, rule: str, band: Decimal) -> bool:
+        """Apply the payment to the payer's earliest-due open invoice within `band`."""
+        amount = outcome.payment.amount
+        fits = [invoice for invoice, owed in self._open_invoices(outcome.payment.customer_id)
+                if abs(owed - amount) <= band]
+        if not fits:
+            return False
+        self._apply(outcome, min(fits, key=self._due_first), rule)
+        return True
+
+    def _open_invoices(self, customer_id: str):
+        """The customer's invoices that still owe money, with what each owes now."""
+        for invoice in self._by_customer.get(customer_id, ()):
+            owed = self._balance[invoice.invoice_id]
+            if owed > ZERO:
+                yield invoice, owed
+
+    def _due_first(self, invoice: Invoice):
+        return invoice.due, self._file_position[invoice.invoice_id]
+
+    def _apply(self, outcome: PaymentOutcome, invoice: Invoice, rule: str) -> None:
+        owed = self._balance[invoice.invoice_id]
+        amount = min(outcome.unapplied, owed)
+        self._balance[invoice.invoice_id] = owed - amount
+        outcome.unapplied -= amount
+        outcome.allocations.append(Allocation(outcome.payment.payment_id, invoice.invoice_id, rule, amount))
+```
+
+  </Tab>
+  <Tab label="armatch/report.py">
+
+Lines 26 to 42; the rest is the starter's, apart from the import on line 9.
+
+```python
+def write_unmatched(result: MatchResult, out) -> None:
+    """Payments with money we could not apply, then invoices still open.
+
+    Payments in bank-file order. Invoices earliest due first; sorted() is
+    stable, so two due the same day keep invoice-file order. (Sorting by the id
+    as text would put INV-100010 before INV-99994.)
+    """
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(UNMATCHED_COLUMNS)
+    for outcome in result.outcomes:
+        if outcome.unapplied > ZERO:
+            paid = outcome.payment
+            writer.writerow(["payment", paid.payment_id, paid.customer_id, paid.received.isoformat(),
+                             fmt(outcome.unapplied), outcome.reason or UNAPPLIED])
+    for invoice, owed in sorted(result.still_open(), key=lambda pair: pair[0].due):
+        writer.writerow(["invoice", invoice.invoice_id, invoice.customer_id, invoice.due.isoformat(),
+                         fmt(owed), OPEN if owed == invoice.amount else PART_PAID])
+```
+
+  </Tab>
+</Tabs>
+
+**Why this shape**
+
+- **Passes, strongest evidence first**, so no weaker rule takes an invoice a later payment matches better.
+- **One money rule.** `_apply` takes `min(outcome.unapplied, owed)` for every rule: each cent ends applied or
+  unapplied.
+- **Owed now, in one place.** `_balance` changes; the frozen `Invoice` never does.
+- **One tie-break.** `_due_first`: due date, then file position. Never the id as text.
+
+**What you would say about production**
+
+- The journal is the product: allocations append-only, corrections as reversal rows, balances derived.
+- Re-runs idempotent by bank file id and payment id; a dry run and diff first.
+- Tolerance and rule order are finance's settings, versioned and printed on every report.
+
 ## The 60-minute plan
+
+| Minutes | Work | Done when |
+| --- | --- | --- |
+| 0 to 4 | Run the tests, read, ask | Both bugs located; rule order agreed |
+| 4 to 16 | Part 1 | 1347.60 loads exactly |
+| 16 to 28 | Part 2 | Memo pass first; due order tested |
+| 28 to 41 | Part 3 | The MOSSFERN pair passes, and fails in arrival order |
+| 41 to 54 | Part 4 | One bad id applies nothing; both reports print |
+| 54 to 60 | Run `checks/`, fix, explain | 58 pass, or you can say what is left |
+
+<AnimatedDiagram
+  spec="animated/ai-coding/invoice-sixty-minute-plan"
+  stepper
+  minWidth={720}
+  caption="The scenario's budget, drawn to scale: 4 minutes reading and asking, 50 on the parts, 6 on checks and the talk-through."
+/>
+
+What to notice: part 3 is ringed because the round turns on it. Passes chosen there cost one rewrite of `match()`;
+arrival order, the comfortable reading, cost our large model 4 checks. The 4-minute read is the smallest block, and it
+finds both bugs and both questions.
+
+When late, cut the same-day tie and repeated-id tests first: `_due_first` and `find_invoice_ids` handle both. Never
+cut the two-payment test, the bad-id rule or `checks/`.
 
 ## How you are graded
 
+| Area | Weak | Pass | Strong |
+| --- | --- | --- | --- |
+| Scoping and planning | Pastes the README; asks nothing | Asks about bad ids and the tolerance edge | Asks the two questions before any code; states the passes |
+| Owning the code | Cannot say why BK-1125-03 lost its exact match; keeps `Decimal(value)` | Fixes both bugs; explains the money rule | Defends passes, `_balance` over `invoice.balance`, earliest due over closest |
+| Verifying the AI's output | Trusts 20 thin tests | Tests after every prompt; searches for `float` and `isclose` | Writes the MOSSFERN pair; rejects memo order and a skipped bad id |
+| Communication | Silent; "the AI chose arrival order" | Narrates each prompt and result | Explains the passes with BK-1124-03 and BK-1125-03; names 47.95 and 84.70 on the report |
+
 ## Follow-ups interviewers ask
+
+### A million payments a day?
+
+- Rules never cross customers: index open invoices by customer, and by customer and amount for exact.
+- In a database, each pass is one set-based query on an index of customer, balance and due date.
+- Shard by customer, keeping file order within one.
+
+### The bank sends the same file twice
+
+- Key allocations by bank file id and payment id; skip a payment already seen.
+- Hash each file; a second copy is a no-op with a warning.
+- Never rely on `already_paid`: a part payment would apply again.
+
+### A payment arrives before its invoice exists
+
+- Today it ends `unknown_invoice` or `no_match`, unapplied and visible.
+- Keep a suspense list; retry the memo rule when invoices load.
+- Never retry the amount rules automatically: finance cannot explain that guess.
+
+### Finance says a match was wrong. How do they fix it?
+
+- Never edit or delete an allocation. Write a reversal: the negative amount, a reason, who, when, the original's id.
+- The balance and the unapplied amount come back; then write the corrected allocation.
+- Balances are the journal's sum, so every number on the report is explained.
+
+### How would you test this?
+
+- One small test per row of the answers table.
+- Two-payment tests for order: tolerance before exact, amount before memo.
+- Seeded properties: every cent applied or unapplied, no negative balance, the tolerance never changing a memo or
+  exact match. Boundaries: exactly the tolerance, a cent over, 2048.30.
+
+### Why earliest due, not the closest amount or the best assignment?
+
+- Earliest due is what finance and customers expect: the oldest debt first.
+- With the closest amount, a few cents of fees can swap two invoices.
+- A best assignment can move other matches when one payment is added, so nobody can explain it.
 
 ## Variations
 
+| Variation | Reported at | Reliability | What changes |
+| --- | --- | --- | --- |
+| Balances with platform lending: later credits repay the platform first | Stripe, 2026 | Several reports, mostly summaries | Priority order per account and currency |
+| Fee totals from a CSV with FX; the trap is `Decimal` built from a float | Stripe, data engineer screen, April 2026 | One report | Our B2 is the same mistake |
+| Loan repayments with partial and split payments; a retry never debits twice | Affirm, technical screen, 2026 | One report, summary only | Our part 4, from the lender's side |
+| House versus street trades: exact, then ignoring the id, then offsetting pairs | Robinhood, phone screen, older, no AI | Several reports, search summaries | The same strongest-rule-first ladder |
+
+**By level** (our expectation): intern, parts 1 and 2; senior, all four plus a journal with reversals as part 5.
+
+**Without AI** (our version). The same four parts in 45 minutes, bugs kept. Stripe's separate AI round is reported on HackerRank
+with company-chosen models, and one candidate was told off for leaving Copilot autocomplete on in a non-AI round.
+
 ## Sources
+
+- [PracHub, Stripe SWE report](https://prachub.com/interview-experiences/stripe-software-engineer-interview-experience-reconciliation-a-requests-307-bug-squash-bikemap-and-an-ai-exercise-no-offer)
+  and [PracHub, Stripe intern report](https://prachub.com/interview-experiences/stripe-intern-software-engineer-interview-experience-invoice-matching-screen-a-bikemap-integration-vo-and-an-sf-offer):
+  parts and traps. Three candidate reports, December 2025 and September 2026; which report is which URL is not
+  recorded.
+- [PracHub, transaction fees from a CSV](https://prachub.com/coding-questions/compute-transaction-fees-from-a-csv-string):
+  `Decimal` from a float. One report, April 2026.
+- [PracHub, loans and repayments](https://prachub.com/coding-questions/aggregate-loans-and-match-repayments): Affirm.
+  One report, summary only, 2026.
+- [LeetCode Discuss, Robinhood phone screen](https://leetcode.com/discuss/interview-question/882324/robinhood-phone-screen):
+  trade reconciliation. Search summaries only, older.
+- [Robinhood careers blog](https://robinhood.com/us/en/careers/blog/everything-you-need-to-know-about-interviewing-at-robinhood/):
+  no AI unless told otherwise. Official, June 2026.
+- [PracHub AI-assisted listing](https://prachub.com/ai-assisted): Stripe's AI round on HackerRank, the autocomplete
+  report. Candidate reports, collected November 2026.
+- Stripe's AI policy (conflicting: an AI round reported on the platform's assistant, and an undated document
+  attributed to Stripe that bans AI) and platform lending: our research notes, November 2026; unverified.
+- [Tambon et al., arXiv 2403.08937](https://arxiv.org/abs/2403.08937): trap categories. Study, 333 bugs (abstract
+  read), March 2024.
+- [CodeRabbit report](https://www.coderabbit.ai/blog/state-of-ai-vs-human-code-generation-report):
+  logic issues about 1.75x. Vendor study, 470 PRs, 17 December 2025.
+- Our one-shot runs: two models, single runs, 58 grader checks. Our data, 30 November 2026.

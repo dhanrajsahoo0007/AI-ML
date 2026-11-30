@@ -526,6 +526,7 @@ describe("AI-Assisted Coding scenarios: scenario format", () => {
     "courier-pay-tracker",
     "library-app-debug-and-extend",
     "order-refund-service",
+    "invoice-payment-matching",
   ];
   const pages = DONE.map((slug) => ({
     slug,

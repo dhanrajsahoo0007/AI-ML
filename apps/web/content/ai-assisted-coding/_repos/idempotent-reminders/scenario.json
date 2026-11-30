@@ -1,0 +1,43 @@
+{
+  "slug": "idempotent-reminders",
+  "title": "Idempotent reminders and hold notices",
+  "kind": "build",
+  "minutes": 60,
+  "language": "python",
+  "package": "larklib",
+  "modelled_on": "Instacart online assessment on CodeSignal with Claude Code: a library-management app in five parts over 90 minutes, whose parts 4 and 5 were idempotent due-date reminders and hold notifications (candidate reports via PracHub, 2026: several reports in one research pass, one report in the other; not official). Most candidates reportedly ran out of time there. We build a 60-minute, Python-only, standard-library version of those two parts as four parts.",
+  "parts": [
+    {
+      "id": 1,
+      "title": "Due reminders: 24 hours before and at the due moment, in the patron's zone",
+      "minutes": 12,
+      "tests": ["tests.test_part1_reminders"],
+      "checks": ["checks.test_part1_reminders"]
+    },
+    {
+      "id": 2,
+      "title": "Exactly once: crashes, timeouts and duplicate callbacks",
+      "minutes": 14,
+      "tests": ["tests.test_part2_exactly_once"],
+      "checks": ["checks.test_part2_exactly_once", "checks.test_overdue"]
+    },
+    {
+      "id": 3,
+      "title": "Hold offers: FIFO, two returns at once, offers that run out",
+      "minutes": 14,
+      "tests": ["tests.test_part3_holds"],
+      "checks": ["checks.test_part3_holds"]
+    },
+    {
+      "id": 4,
+      "title": "Back from an outage: send what is still true",
+      "minutes": 10,
+      "tests": ["tests.test_part4_outage"],
+      "checks": ["checks.test_part4_outage"]
+    }
+  ],
+  "starter_expected_failing": [],
+  "planted_bugs": [],
+  "traps": [],
+  "max_seconds": 30
+}
