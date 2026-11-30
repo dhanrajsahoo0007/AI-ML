@@ -1,0 +1,72 @@
+[
+  {
+    "id": "F1",
+    "severity": "blocker",
+    "file": "rowkit/snapshot.py",
+    "line": 30,
+    "title": "The snapshot copies the list, not the rows: every update after open shows through",
+    "why": "list(table.scan()) holds references to the table's live row dicts, and Table.update changes those dicts in place. matching() copies each row only when it is read, so an update made after cursor(snapshot=True) returns comes back with its new values, and a row updated out of the filter vanishes. The PR's headline claim, full isolation from updates, is false; only inserts and deletes look isolated, by accident.",
+    "evidence": "checks.test_part3.TestSnapshotIsolation.test_update_after_open_is_not_seen",
+    "source": "Coinbase four-part round, one detailed candidate report (research/fintech-real-work.md 'New detail', research/service-debugging.md C1): the AI PR copies matching rows but keeps references to the original dicts"
+  },
+  {
+    "id": "F2",
+    "severity": "blocker",
+    "file": "rowkit/query.py",
+    "line": 63,
+    "title": "A resume token replaces the caller's filters: edit the token, read another account",
+    "why": "cursor(resume=token) rebuilds the query from the token's 'where' list and ignores the query it was called on. Tokens are base64 JSON with no integrity check, so a merchant who edits the account in their token pages through another merchant's transfers. The description sells this as a feature ('even if the caller rebuilt the query differently').",
+    "evidence": "checks.test_part3.TestResumeTokens.test_token_from_another_query_is_refused",
+    "source": "Coinbase cursor pagination question page (research/fintech-real-work.md #23): cursor integrity; Educative password-reset review practice (code-review-and-ai-defects.md Part B #14): a token accepted without checking"
+  },
+  {
+    "id": "F3",
+    "severity": "blocker",
+    "file": "rowkit/query.py",
+    "line": 64,
+    "title": "Resume is an offset into a new snapshot, so writes between requests skip or repeat rows",
+    "why": "The token stores how many rows were read ('pos') and the resumed cursor skips that many rows of a fresh snapshot. A delete before that point skips an unread row; an insert before it repeats a read one. This is the INC-2291 bug again, and it lands exactly where the statements team plans to use it. Resume must name the last row returned (keyset), not count rows.",
+    "evidence": "checks.test_part3.TestResumeTokens.test_resume_after_a_delete_skips_nothing",
+    "source": "Coinbase four-part round, one detailed report (research/fintech-real-work.md 'New detail'): graders want keyset, not offset, pagination"
+  },
+  {
+    "id": "F4",
+    "severity": "should-fix",
+    "file": "rowkit/snapshot.py",
+    "line": 32,
+    "title": "Every snapshot copies the whole table and is kept for ever in a global list",
+    "why": "Snapshot pins every row of the table, not only the matching ones, and appends itself to _OPEN_SNAPSHOTS, which nothing ever removes from; close() drops only the cursor's own reference. Memory grows with every snapshot cursor opened, and open_snapshots() only ever goes up. The description claims O(1) opening and flat memory.",
+    "evidence": "checks.test_part3.TestSnapshotMemory.test_closed_snapshot_cursors_are_released",
+    "source": "CodeRabbit State of AI vs Human Code, Dec 2025 (code-review-and-ai-defects.md Part C #1): excessive I/O and wasted work about 8x; Sonar Aug 2025 (Part C #3): resource leaks common in LLM code"
+  },
+  {
+    "id": "F5",
+    "severity": "should-fix",
+    "file": "tests/test_snapshot.py",
+    "line": 18,
+    "title": "The PR's tests never write between open and read, and two assert nothing",
+    "why": "test_snapshot_is_isolated reads two batches of an unchanged table; test_open_snapshots_is_counted asserts after >= before, which always holds; test_close_releases_the_snapshot has no assertion. Taking each snapshot at its first read instead of at open, or not taking one at all, leaves all six passing, so 'all new tests pass' says nothing about isolation.",
+    "evidence": "checks.test_part3_tests.TestRepoTestsCatchBugs.test_suite_fails_when_snapshots_are_taken_late",
+    "source": "Test smells in LLM-generated tests, arXiv 2410.10628, and class-level test mutation study, arXiv 2407.00225 (code-review-and-ai-defects.md Part C #14, #15); seed: the PR's tests mutate nothing between open and read"
+  },
+  {
+    "id": "F6",
+    "severity": "should-fix",
+    "file": "rowkit/snapshot.py",
+    "line": 50,
+    "title": "pack_token re-implements pages.encode_token, and its tokens are not URL-safe",
+    "why": "rowkit.pages already has encode_token and decode_token, URL-safe base64 without padding because tokens travel in query strings. The copy uses standard base64 with '=' padding (and '+' and '/' for some inputs), so tokens break when a client puts them in a URL without encoding; 22 of 31 resume tokens on the sample account contain '='. It also serialises Decimal filter values as strings, so an amount filter stops matching after a resume.",
+    "evidence": "checks.test_part3.TestResumeTokens.test_resume_tokens_are_url_safe",
+    "source": "GitClear Feb 2025 (code-review-and-ai-defects.md Part C #7): duplicated blocks up 8x, reused code down; thoughtbot Dec 2025 (Part B guidance): flag code that reimplements existing helpers"
+  },
+  {
+    "id": "N1",
+    "severity": "nit",
+    "file": "rowkit/snapshot.py",
+    "line": 16,
+    "title": "import copy is unused",
+    "why": "Nothing in snapshot.py uses the copy module. It reads as a hint that copying was meant and never done; remove it, or use it as part of the F1 fix.",
+    "evidence": "",
+    "source": "CodeRabbit Dec 2025 (code-review-and-ai-defects.md Part C #1): readability issues over 3x in AI PRs"
+  }
+]

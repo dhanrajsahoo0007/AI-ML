@@ -93,8 +93,11 @@ This is the contract in `rowkit/cursor.py`, written when cursors were added.
 | `rowkit/snapshot.py` | New in PR #57 |
 | `rowkit/pages.py` | `Page`, `paginate` and the page token helpers |
 | `rowkit/statements.py` | `statement_page`: one page of an account's statement, newest first |
+| `rowkit/export.py` | The CSV statement export: calls `statement_page` until `next_token` is `None` |
+| `rowkit/reconcile.py` | The nightly reconciliation job: totals by status, read with a `for` loop |
+| `rowkit/schema.py` | The transfers columns and their types |
 | `rowkit/loader.py` | Loads `data/transfers.json` into a `Table` |
-| `rowkit/__main__.py` | Prints one statement page from the shell |
+| `rowkit/__main__.py` | Prints one statement page, or totals, from the shell |
 | `rowkit/errors.py` | `QueryError`, `CursorClosedError`, `InvalidTokenError` |
 | `data/transfers.json` | 72 transfers on three merchant accounts |
 | `tests/` | The team's tests, including the ones PR #57 adds |
@@ -109,6 +112,7 @@ From this folder, with Python 3.10 or newer and the standard library only:
 ```
 python3 -m unittest discover -s tests -t .
 python3 -m rowkit data/transfers.json acct-fernhill --page-size 5
+python3 -m rowkit data/transfers.json acct-fernhill --totals
 ```
 
 The first command is the team's suite. On the code as given, the RK-41 repro and the Part 2 tests fail; the rest
@@ -146,8 +150,9 @@ cursors, snapshots and tokens.
 - `rowkit.errors`: `QueryError`, `CursorClosedError`, `InvalidTokenError`.
 - Tokens issued by today's `paginate` and `statement_page` (version 1) are the URL-safe base64, without `=`
   padding, of the JSON object `{"offset": <int>, "v": 1}`. The checks build some by hand.
-- One check runs your `tests/` with `snapshot=True` switched off, by wrapping `Query.cursor` so it always
-  passes `snapshot=False`. At least one of your tests must fail then.
+- One check runs your `tests/` twice: as they are, and with `Query.cursor` wrapped so that a snapshot cursor
+  takes its snapshot at its first read instead of when `cursor()` returns. At least one test must pass the
+  first time and fail the second.
 - Writes in the checks run on a second thread, and each must finish within 2 seconds.
 - `rowkit/` imports only the standard library and itself.
 

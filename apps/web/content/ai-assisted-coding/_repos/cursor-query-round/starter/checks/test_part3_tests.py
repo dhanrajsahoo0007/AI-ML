@@ -1,10 +1,13 @@
-"""Part 3: "all tests pass" only counts if tests/ notices when snapshots stop working.
+"""Part 3: "all tests pass" only counts if tests/ notices when a snapshot is taken too late.
 
-The check runs tests/ twice in this process: once as it is, once with Query.cursor wrapped so every
-cursor is live (snapshot=False), as the README says. A test that passes the first time and fails the
-second is a test that guards snapshot isolation. There must be at least one.
+The check runs tests/ twice in this process: once as it is, and once with Query.cursor wrapped so that a
+snapshot cursor takes its snapshot at its first read instead of when cursor() returns (README). A test
+that passes the first time and fails the second writes between opening a snapshot and reading it, which is
+what guards isolation. There must be at least one.
+
+The wrapper opens the real cursor at once too, and closes it, so a bad token still fails at cursor().
+It works the same whether snapshots copy rows or keep row versions.
 """
-import contextlib
 import sys
 import threading
 import unittest
@@ -17,12 +20,58 @@ from rowkit.query import Query
 SUITE_TIMEOUT_S = 20.0
 
 
-def _failing_tests(with_live_snapshots: bool) -> set:
+class _LateSnapshot:
+    """Mutant cursor: opens the real snapshot cursor on the first call to any method."""
+
+    def __init__(self, open_real):
+        self._open_real = open_real
+        self._real = None
+
+    def _cursor(self):
+        if self._real is None:
+            self._real = self._open_real()
+        return self._real
+
+    def peek(self):
+        return self._cursor().peek()
+
+    def fetch_one(self):
+        return self._cursor().fetch_one()
+
+    def fetch_many(self, n):
+        return self._cursor().fetch_many(n)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._cursor())
+
+    def resume_token(self):
+        return self._cursor().resume_token()
+
+    def close(self):
+        self._cursor().close()
+
+    @property
+    def closed(self):
+        return self._cursor().closed
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def _failing_tests(late_snapshots: bool) -> set:
     real_cursor = Query.cursor
 
-    def live_cursor(self, *args, **kwargs):
-        kwargs["snapshot"] = False
-        return real_cursor(self, *args, **kwargs)
+    def late_cursor(self, *args, **kwargs):
+        if not kwargs.get("snapshot"):
+            return real_cursor(self, *args, **kwargs)
+        real_cursor(self, *args, **kwargs).close()   # errors such as a bad token still surface at open
+        return _LateSnapshot(lambda: real_cursor(self, *args, **kwargs))
 
     saved = {k: v for k, v in sys.modules.items() if k == "tests" or k.startswith("tests.")}
     for k in saved:
@@ -30,8 +79,7 @@ def _failing_tests(with_live_snapshots: bool) -> set:
     top = Path(rowkit.__file__).resolve().parent.parent
     result = unittest.TestResult()
     try:
-        patch = mock.patch.object(Query, "cursor", live_cursor) if with_live_snapshots else contextlib.nullcontext()
-        with patch:
+        with mock.patch.object(Query, "cursor", late_cursor if late_snapshots else real_cursor):
             suite = unittest.defaultTestLoader.discover(str(top / "tests"), top_level_dir=str(top))
             runner = threading.Thread(target=suite.run, args=(result,), daemon=True)
             runner.start()
@@ -46,9 +94,9 @@ def _failing_tests(with_live_snapshots: bool) -> set:
 
 
 class TestRepoTestsCatchBugs(unittest.TestCase):
-    def test_suite_fails_when_snapshots_see_live_rows(self):
-        as_given = _failing_tests(with_live_snapshots=False)
-        live = _failing_tests(with_live_snapshots=True)
-        self.assertTrue(live - as_given,
-                        "with every snapshot cursor turned into a live cursor, no test in tests/ starts failing: "
-                        "nothing there writes to the table between opening a snapshot and reading it")
+    def test_suite_fails_when_snapshots_are_taken_late(self):
+        as_given = _failing_tests(late_snapshots=False)
+        late = _failing_tests(late_snapshots=True)
+        self.assertTrue(late - as_given,
+                        "with every snapshot taken at its first read instead of at open, no test in tests/ starts "
+                        "failing: nothing there writes to the table between opening a snapshot and reading it")

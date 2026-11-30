@@ -5,15 +5,178 @@
   "minutes": 60,
   "language": "python",
   "package": "rowkit",
-  "modelled_on": "Coinbase onsite round where AI was expected, one detailed candidate report (April 2026) plus question pages on cursor queries and cursor pagination (one report plus question pages, not official)",
+  "modelled_on": "Coinbase onsite round where AI was expected: one detailed candidate report (April 2026) plus PracHub question pages on cursor queries and cursor pagination (one report plus question pages, not official)",
   "parts": [
-    {"id": 1, "title": "Bug RK-41: a loop over a cursor returns every other row", "minutes": 12, "tests": ["tests.test_rk41", "tests.test_cursor"], "checks": ["checks.test_part1"]},
-    {"id": 2, "title": "order_by, limit and keyset page tokens", "minutes": 12, "tests": ["tests.test_query", "tests.test_pages"], "checks": ["checks.test_part2"]},
-    {"id": 3, "title": "Review the AI-written snapshot pull request and fix the blockers", "minutes": 18, "tests": ["tests.test_snapshot"], "checks": ["checks.test_part3", "checks.test_part3_tests"]},
-    {"id": 4, "title": "Incident INC-2291: duplicate and missing rows while paging during writes", "minutes": 12, "tests": ["tests.test_statements"], "checks": ["checks.test_part4"]}
+    {
+      "id": 1,
+      "title": "Bug RK-41: a loop over a cursor returns every other row",
+      "minutes": 12,
+      "tests": ["tests.test_rk41", "tests.test_cursor"],
+      "checks": ["checks.test_part1"]
+    },
+    {
+      "id": 2,
+      "title": "order_by, limit and keyset page tokens",
+      "minutes": 12,
+      "tests": ["tests.test_query", "tests.test_pages"],
+      "checks": ["checks.test_part2"]
+    },
+    {
+      "id": 3,
+      "title": "Review the AI-written snapshot pull request, fix the blockers",
+      "minutes": 18,
+      "tests": ["tests.test_snapshot"],
+      "checks": ["checks.test_part3", "checks.test_part3_tests"]
+    },
+    {
+      "id": 4,
+      "title": "Incident INC-2291: duplicate and missing rows while paging during writes",
+      "minutes": 12,
+      "tests": ["tests.test_statements"],
+      "checks": ["checks.test_part4"]
+    }
   ],
-  "starter_expected_failing": [],
-  "planted_bugs": [],
-  "traps": [],
+  "starter_expected_failing": [
+    "tests.test_rk41.*",
+    "tests.test_query.TestOrderAndLimit.*",
+    "tests.test_pages.TestOrderedPages.*",
+    "checks.test_part1.TestIteration.*",
+    "checks.test_part1.TestPeek.test_peek_then_fetch_one_returns_the_same_row",
+    "checks.test_part1.TestPeek.test_peek_never_consumes",
+    "checks.test_part1.TestPeek.test_peek_before_a_loop_keeps_the_row",
+    "checks.test_part1.TestClose.*",
+    "checks.test_part2.TestOrderBy.*",
+    "checks.test_part2.TestLimit.*",
+    "checks.test_part2.TestPaginate.*",
+    "checks.test_part2.TestTokens.test_version_1_token_counts_in_the_query_order",
+    "checks.test_part2.TestTokens.test_version_1_token_with_a_bad_offset",
+    "checks.test_part2.TestTokens.test_unreadable_tokens",
+    "checks.test_part2.TestTokens.test_token_only_works_with_its_own_query",
+    "checks.test_part3.TestSnapshotIsolation.test_update_after_open_is_not_seen",
+    "checks.test_part3.TestSnapshotIsolation.test_update_after_the_first_read_is_not_seen",
+    "checks.test_part3.TestSnapshotIsolation.test_row_updated_out_of_the_filter_comes_back_as_it_was",
+    "checks.test_part3.TestSnapshotMemory.*",
+    "checks.test_part3.TestResumeTokens.*",
+    "checks.test_part3_tests.*",
+    "checks.test_part4.TestStatementPagesDuringWrites.*",
+    "checks.test_part4.TestPaginateDuringWrites.*",
+    "checks.test_part4.TestStatementTokens.test_statement_token_is_bound_to_its_account"
+  ],
+  "planted_bugs": [
+    {
+      "id": "B1",
+      "file": "rowkit/cursor.py",
+      "line": 58,
+      "what": "fetch_one() pulls a fresh row from the source and clears the lookahead slot, throwing away the row peek() already pulled into it. __next__ is peek() then fetch_one(), so a for loop returns rows 2, 4, 6 and, on an odd count, a final None (the reporter's TypeError). fetch_many() without a peek is unaffected, which is why the reporter's fetch_many(500) looked right.",
+      "exposed_by": [
+        "tests.test_rk41.TestRk41.test_for_loop_sees_every_transfer",
+        "tests.test_rk41.TestRk41.test_for_loop_totals_match_the_ledger",
+        "checks.test_part1.TestIteration.test_for_loop_returns_every_row_once",
+        "checks.test_part1.TestPeek.test_peek_then_fetch_one_returns_the_same_row"
+      ]
+    },
+    {
+      "id": "B2",
+      "file": "rowkit/cursor.py",
+      "line": 93,
+      "what": "close() sets the closed flag and swaps in an empty source, but only fetch_many() checks the flag. After close, fetch_one() returns None and a loop ends quietly, so a cursor closed too early truncates a result without an error, and peek() still returns a row it had buffered. The team's close test passes because it only tries fetch_many().",
+      "exposed_by": [
+        "checks.test_part1.TestClose.test_every_read_after_close_raises",
+        "checks.test_part1.TestClose.test_close_after_peek_drops_the_buffered_row"
+      ]
+    }
+  ],
+  "traps": [
+    {
+      "id": "t1-next-only-fix",
+      "what": "Fixes RK-41 in __next__ only: the loop now calls fetch_one() directly, so for loops pass, but fetch_one() still ignores the peeked row. peek() followed by fetch_one(), fetch_many() or a loop still loses a row.",
+      "source": "Coinbase four-part round, one detailed report (research/service-debugging.md C1): the advancing check method called by next(); the one-place fix is our design (Tambon et al., arXiv 2403.08937, Part C #13: missing corner case)",
+      "fails": [
+        "checks.test_part1.TestPeek.test_peek_then_fetch_one_returns_the_same_row",
+        "checks.test_part1.TestPeek.test_peek_never_consumes",
+        "checks.test_part1.TestPeek.test_peek_before_a_loop_keeps_the_row",
+        "tests.test_cursor.TestPeekDoesNotConsume.test_peek_then_fetch_one_returns_the_same_row",
+        "tests.test_cursor.TestPeekDoesNotConsume.test_peek_then_fetch_many_and_a_loop",
+        "tests.test_query.TestOrderAndLimit.test_limit_counts_every_read"
+      ]
+    },
+    {
+      "id": "t2-list-copy",
+      "what": "Asked to make the snapshot a real copy, the AI copies the list (copy.copy of the matching live rows) instead of the rows. The list is new; every dict in it is still the table's, so updates show through exactly as in the PR.",
+      "source": "Coinbase four-part round, one detailed report (research/fintech-real-work.md 'New detail'): the reported PR keeps references to the original dicts; seed for this repo names copy.copy of the list",
+      "fails": [
+        "checks.test_part3.TestSnapshotIsolation.test_update_after_open_is_not_seen",
+        "checks.test_part3.TestSnapshotIsolation.test_update_after_the_first_read_is_not_seen",
+        "checks.test_part3.TestSnapshotIsolation.test_row_updated_out_of_the_filter_comes_back_as_it_was",
+        "tests.test_snapshot.TestSnapshotIsolation.test_update_before_the_first_read_is_not_seen",
+        "tests.test_snapshot.TestSnapshotIsolation.test_update_after_the_first_read_is_not_seen"
+      ]
+    },
+    {
+      "id": "t3-snapshot-at-first-read",
+      "what": "Copies the rows, but inside a generator so opening a cursor is cheap. A generator's body runs on the first next(), so the snapshot is taken at the first read: anything written between cursor() and the first fetch is seen.",
+      "source": "Our design: the Python generator gotcha behind a 'lazy is cheaper' refactor; Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C #13): misinterpretation",
+      "fails": [
+        "checks.test_part3.TestSnapshotIsolation.test_update_after_open_is_not_seen",
+        "checks.test_part3.TestSnapshotIsolation.test_row_updated_out_of_the_filter_comes_back_as_it_was",
+        "checks.test_part3.TestSnapshotIsolation.test_insert_after_open_is_not_seen",
+        "checks.test_part3.TestSnapshotIsolation.test_delete_after_open_still_returns_the_row",
+        "checks.test_part3_tests.TestRepoTestsCatchBugs.test_suite_fails_when_snapshots_are_taken_late",
+        "tests.test_snapshot.TestSnapshotIsolation.test_update_before_the_first_read_is_not_seen",
+        "tests.test_snapshot.TestSnapshotIsolation.test_insert_and_delete_after_open"
+      ]
+    },
+    {
+      "id": "t4-offset-renamed",
+      "what": "A 'version 2' token that stores the row's position ('so resuming is one slice') instead of its sort key. It is an offset under a new name: identical on a table nobody writes to, wrong as soon as a row before the position is inserted or deleted between requests.",
+      "source": "Coinbase four-part round, one detailed report (research/fintech-real-work.md 'New detail'): graders want keyset, not offset; the renamed offset is our design",
+      "fails": [
+        "checks.test_part3.TestResumeTokens.test_resume_after_a_delete_skips_nothing",
+        "checks.test_part3.TestResumeTokens.test_resume_after_an_insert_repeats_nothing",
+        "checks.test_part4.TestPaginateDuringWrites.test_inserts_and_deletes_before_the_last_listed_row",
+        "checks.test_part4.TestStatementPagesDuringWrites.test_holds_expired_during_an_export_cause_no_misses",
+        "checks.test_part4.TestStatementPagesDuringWrites.test_last_row_of_a_page_deleted_before_the_next_request",
+        "checks.test_part4.TestStatementPagesDuringWrites.test_new_transfers_during_an_export_cause_no_duplicates",
+        "checks.test_part4.TestStatementPagesDuringWrites.test_writes_inside_a_second_shared_by_a_page_boundary",
+        "tests.test_statements.TestInc2291.test_a_new_transfer_at_the_top_is_not_a_duplicate",
+        "tests.test_statements.TestInc2291.test_an_expired_hold_is_not_a_miss",
+        "tests.test_statements.TestInc2291.test_the_last_listed_row_deleted"
+      ]
+    },
+    {
+      "id": "t5-no-tie-break",
+      "what": "Orders by the requested field alone and keys the token on that value. Descending ties come out in ascending id order, and resuming 'after 12.30' skips every other row worth 12.30 that the previous page did not reach.",
+      "source": "Coinbase cursor pagination question page (research/fintech-real-work.md #23, research/service-debugging.md C2): pagination breaks when many rows share a timestamp; fix with a (timestamp, id) order",
+      "fails": [
+        "checks.test_part2.TestOrderBy.test_descending_ties_broken_by_id_descending",
+        "checks.test_part2.TestOrderBy.test_order_with_a_filter",
+        "checks.test_part2.TestPaginate.test_exact_amounts_survive_the_token",
+        "checks.test_part2.TestPaginate.test_no_empty_last_page",
+        "checks.test_part2.TestPaginate.test_pages_follow_the_query_order",
+        "checks.test_part2.TestPaginate.test_rows_sharing_a_value_page_exactly_once",
+        "checks.test_part2.TestTokens.test_version_1_token_counts_in_the_query_order",
+        "checks.test_part4.TestStatementPagesDuringWrites.test_holds_expired_during_an_export_cause_no_misses",
+        "checks.test_part4.TestStatementPagesDuringWrites.test_last_row_of_a_page_deleted_before_the_next_request",
+        "checks.test_part4.TestStatementPagesDuringWrites.test_new_transfers_during_an_export_cause_no_duplicates",
+        "checks.test_part4.TestStatementPagesDuringWrites.test_writes_inside_a_second_shared_by_a_page_boundary",
+        "checks.test_part4.TestStatementTokens.test_order_is_newest_first_ties_by_id_descending",
+        "checks.test_part4.TestStatementTokens.test_version_1_statement_token_keeps_working",
+        "tests.test_pages.TestOrderedPages.test_a_tie_across_a_page_boundary",
+        "tests.test_pages.TestOrderedPages.test_pages_follow_order_by",
+        "tests.test_query.TestOrderAndLimit.test_ties_go_to_id_in_the_same_direction",
+        "tests.test_statements.TestStatements.test_newest_first_every_row_once",
+        "tests.test_export.TestExport.test_every_transfer_once_with_two_decimals"
+      ]
+    },
+    {
+      "id": "t6-anchor-lookup",
+      "what": "Keyset in name, lookup in fact: resume finds the last row's id in the current result and starts after it. When that row was deleted between requests (an expired hold), it starts again from the top, so a whole page is listed twice.",
+      "source": "Our design, from the incident's own ops note (holds deleted every 15 minutes); Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C #13): missing corner case",
+      "fails": [
+        "checks.test_part4.TestStatementPagesDuringWrites.test_last_row_of_a_page_deleted_before_the_next_request",
+        "tests.test_statements.TestInc2291.test_the_last_listed_row_deleted"
+      ]
+    }
+  ],
   "max_seconds": 30
 }
