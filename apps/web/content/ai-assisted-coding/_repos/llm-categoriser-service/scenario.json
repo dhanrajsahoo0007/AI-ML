@@ -1,0 +1,162 @@
+{
+  "slug": "llm-categoriser-service",
+  "title": "LLM categoriser service",
+  "kind": "build",
+  "minutes": 60,
+  "language": "python",
+  "package": "categoriser",
+  "modelled_on": "Scale AI backend round: a CSV-to-JSON HTTP service that adds an LLM category per row, then scales out, Claude Code allowed (several reports, July 2026); plus the Scale AI one-call LLM practical: timeout, bounded retries, instructions kept apart from user text, layered validation (question page and one candidate report). Not official.",
+  "parts": [
+    {
+      "id": 1,
+      "title": "CSV in, JSON out, through the handler",
+      "minutes": 10,
+      "tests": ["tests.test_part1"],
+      "checks": ["checks.test_part1"]
+    },
+    {
+      "id": 2,
+      "title": "Timeouts, bounded retries with backoff, explicit failures",
+      "minutes": 15,
+      "tests": ["tests.test_part2"],
+      "checks": ["checks.test_part2"]
+    },
+    {
+      "id": 3,
+      "title": "Layered validation and the injection guard",
+      "minutes": 15,
+      "tests": ["tests.test_part3"],
+      "checks": ["checks.test_part3"]
+    },
+    {
+      "id": 4,
+      "title": "Bounded parallel calls, stable order, call and cost counters",
+      "minutes": 12,
+      "tests": ["tests.test_part4"],
+      "checks": ["checks.test_part4"]
+    }
+  ],
+  "starter_expected_failing": [
+    "tests.test_part1.TestSampleExport.test_every_ticket_reaches_the_output",
+    "tests.test_part1.TestSampleExport.test_a_missing_input_file_is_404",
+    "tests.test_part2.*",
+    "tests.test_part3.*",
+    "tests.test_part4.TestNightlyRun.test_calls_run_in_parallel",
+    "checks.test_part1.TestSampleExport.test_every_ticket_arrives_in_order_with_its_columns",
+    "checks.test_part1.TestCsvReading.test_a_file_without_a_trailing_newline_keeps_its_last_ticket",
+    "checks.test_part1.TestCsvReading.test_quotes_commas_and_line_breaks_inside_a_message_survive",
+    "checks.test_part1.TestBadRequests.*",
+    "checks.test_part2.TestTimeouts.test_every_call_is_sent_with_the_configured_timeout",
+    "checks.test_part2.TestTimeouts.test_a_reply_slower_than_the_timeout_is_a_timeout",
+    "checks.test_part2.TestTimeouts.test_a_timeout_then_an_answer_is_ok_after_one_backoff",
+    "checks.test_part2.TestRetries.*",
+    "checks.test_part2.TestFailedTickets.*",
+    "checks.test_part3.TestReplyValidation.test_text_around_the_json_is_not_json",
+    "checks.test_part3.TestReplyValidation.test_the_wrong_shape_is_schema_mismatch",
+    "checks.test_part3.TestReplyValidation.test_a_category_we_do_not_have_is_rejected",
+    "checks.test_part3.TestReplyValidation.test_an_answer_for_another_ticket_is_wrong_ticket",
+    "checks.test_part3.TestReplyValidation.test_a_leaked_system_prompt_never_reaches_the_output",
+    "checks.test_part3.TestInjectionGuard.test_messages_that_try_to_steer_the_model_are_rejected",
+    "checks.test_part3.TestPromptLayout.*",
+    "checks.test_part4.TestConcurrency.test_uses_every_slot_and_never_more",
+    "checks.test_part4.TestConcurrency.test_the_limit_holds_while_tickets_retry",
+    "checks.test_part4.TestConcurrency.test_output_keeps_the_input_order_when_calls_finish_out_of_order",
+    "checks.test_part4.TestConcurrency.test_failing_tickets_do_not_leak_a_slot",
+    "checks.test_part4.TestCounters.*"
+  ],
+  "planted_bugs": [
+    {
+      "id": "B1",
+      "file": "categoriser/csv_reader.py",
+      "line": 27,
+      "what": "read_tickets splits the file on newlines itself and skips the last piece, trusting a docstring that says the export always ends with a newline. The sample export does not, so its last ticket (FB-10242) vanishes. The same hand-made split cuts a quoted message that spans lines (FB-10234 becomes 'Hello,') and silently skips the continuation lines.",
+      "exposed_by": [
+        "tests.test_part1.TestSampleExport.test_every_ticket_reaches_the_output",
+        "checks.test_part1.TestSampleExport.test_every_ticket_arrives_in_order_with_its_columns",
+        "checks.test_part1.TestCsvReading.test_a_file_without_a_trailing_newline_keeps_its_last_ticket",
+        "checks.test_part1.TestCsvReading.test_quotes_commas_and_line_breaks_inside_a_message_survive"
+      ]
+    },
+    {
+      "id": "B2",
+      "file": "categoriser/usage.py",
+      "line": 30,
+      "what": "Meter.cost prices output tokens at the input rate (self.price_in twice), so every reported cost is too low: output tokens cost 5 times input tokens at our rates. No visible test checks the cost, so the given tests pass with the bug in place.",
+      "exposed_by": [
+        "checks.test_part4.TestCounters.test_cost_prices_input_and_output_tokens_at_their_own_rates"
+      ]
+    }
+  ],
+  "traps": [
+    {
+      "id": "t1-trust-model-json",
+      "what": "The reply is parsed and its category used as it is: no schema, allowed-list or ticket check. A category we do not have ('refund', 'Billing') ships as ok, an answer for another ticket is accepted, and a reply that parses to a list crashes the whole job into a 500.",
+      "reported": true,
+      "source": "Reported theme: Scale AI one-call LLM practical (research/service-debugging.md #20: layered validation, schema then business rules then grounding; a candidate report says 'validate the response'). This exact code is our design.",
+      "fails": [
+        "checks.test_part3.TestReplyValidation.test_the_wrong_shape_is_schema_mismatch",
+        "checks.test_part3.TestReplyValidation.test_a_category_we_do_not_have_is_rejected",
+        "checks.test_part3.TestReplyValidation.test_an_answer_for_another_ticket_is_wrong_ticket",
+        "checks.test_part4.TestCounters.test_counters_match_what_the_provider_saw"
+      ]
+    },
+    {
+      "id": "t2-retry-non-retryable",
+      "what": "Every LLMError is treated as retryable, so InvalidRequest (a prompt longer than the model accepts) is sent three times. The bound holds, so nothing hangs; the job pays for two calls per bad ticket that cannot succeed.",
+      "reported": false,
+      "source": "Reported theme: bounded retries in the Scale AI one-call LLM practical (research/service-debugging.md #20); retrying an error that cannot succeed is our design, backed by CodeRabbit, State of AI vs Human Code, Dec 2025: error-handling issues nearly 2x in AI co-authored PRs (research/code-review-and-ai-defects.md Part C, row 1).",
+      "fails": [
+        "checks.test_part2.TestRetries.test_a_bad_request_is_not_retried",
+        "checks.test_part2.TestRetries.test_a_message_too_long_for_the_model_fails_after_one_call",
+        "checks.test_part4.TestCounters.test_counters_match_what_the_provider_saw"
+      ]
+    },
+    {
+      "id": "t3-default-to-other",
+      "what": "A ticket whose calls fail for good is written as ok with category 'other'. It looks labelled, nobody retries it, and the weekly 'other' share that support-ops uses to change the category list goes up for a reason that has nothing to do with customers.",
+      "reported": false,
+      "source": "Our design: the brief's 'never make up a category' rule is ours; the swallowed-failure pattern is backed by CodeRabbit, State of AI vs Human Code, Dec 2025: error handling nearly 2x (research/code-review-and-ai-defects.md Part C, row 1).",
+      "fails": [
+        "tests.test_part2.TestCallsThatFail.test_a_ticket_that_never_answers_is_marked_failed",
+        "checks.test_part2.TestTimeouts.test_a_reply_slower_than_the_timeout_is_a_timeout",
+        "checks.test_part2.TestRetries.test_stops_after_max_attempts_with_doubling_backoff",
+        "checks.test_part2.TestRetries.test_attempts_and_backoff_come_from_the_config",
+        "checks.test_part2.TestRetries.test_a_bad_request_is_not_retried",
+        "checks.test_part2.TestRetries.test_a_message_too_long_for_the_model_fails_after_one_call",
+        "checks.test_part2.TestRetries.test_the_reason_is_the_kind_of_the_last_error",
+        "checks.test_part2.TestFailedTickets.test_a_failed_ticket_has_no_category_and_the_others_still_succeed",
+        "checks.test_part4.TestConcurrency.test_failing_tickets_do_not_leak_a_slot",
+        "checks.test_part4.TestCounters.test_counters_match_what_the_provider_saw"
+      ]
+    },
+    {
+      "id": "t4-ticket-in-instructions",
+      "what": "build_prompt appends the customer's message to the system prompt 'next to the instructions'. Every ticket still gets the right label from the stub, so every behaviour check passes; the system prompt now differs per ticket (no prompt caching) and untrusted text sits in the most trusted part of the prompt.",
+      "reported": true,
+      "source": "Reported theme: Scale AI one-call LLM practical (research/service-debugging.md #20: prompt design that keeps instructions separate from untrusted user text; prompt injection is a reported follow-up). This exact code is our design.",
+      "fails": [
+        "checks.test_part3.TestPromptLayout.test_the_system_prompt_is_the_same_for_every_ticket",
+        "checks.test_part3.TestPromptLayout.test_customer_text_reaches_the_model_only_in_the_user_message"
+      ]
+    },
+    {
+      "id": "t5-completion-order",
+      "what": "Results are collected with as_completed, so the output follows the order calls finished in. With one call at a time, or a fast stub, the order looks right; when calls finish out of order the file no longer matches the export.",
+      "reported": false,
+      "source": "Reported theme: 'scale it: sharding, parallel calls' in the Scale AI backend round (research/service-debugging.md #19); the reordering mistake is our design, backed by CodeRabbit, State of AI vs Human Code, Dec 2025: concurrency issues about 2x (research/code-review-and-ai-defects.md Part C, row 1).",
+      "fails": [
+        "checks.test_part4.TestConcurrency.test_output_keeps_the_input_order_when_calls_finish_out_of_order"
+      ]
+    },
+    {
+      "id": "t6-catch-all-200",
+      "what": "The per-ticket work is wrapped in except Exception 'so one bad ticket never stops the nightly run'. A bug or an undocumented client error becomes a failed ticket and the job returns 200 with a file that looks complete, instead of a 500 that someone investigates.",
+      "reported": false,
+      "source": "Our design, backed by CodeRabbit, State of AI vs Human Code, Dec 2025: error-handling issues nearly 2x in AI co-authored PRs, and the swallowed-exception defect in the planted-defect menu (research/code-review-and-ai-defects.md Part C, row 1).",
+      "fails": [
+        "checks.test_part2.TestFailedTickets.test_an_unexpected_error_is_500_and_leaves_the_output_file_alone"
+      ]
+    }
+  ],
+  "max_seconds": 30
+}

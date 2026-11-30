@@ -1,0 +1,19 @@
+{
+  "slug": "cursor-query-round",
+  "title": "Cursor query round: bug, extend, review, incident",
+  "kind": "review",
+  "minutes": 60,
+  "language": "python",
+  "package": "rowkit",
+  "modelled_on": "Coinbase onsite round where AI was expected, one detailed candidate report (April 2026) plus question pages on cursor queries and cursor pagination (one report plus question pages, not official)",
+  "parts": [
+    {"id": 1, "title": "Bug RK-41: a loop over a cursor returns every other row", "minutes": 12, "tests": ["tests.test_rk41", "tests.test_cursor"], "checks": ["checks.test_part1"]},
+    {"id": 2, "title": "order_by, limit and keyset page tokens", "minutes": 12, "tests": ["tests.test_query", "tests.test_pages"], "checks": ["checks.test_part2"]},
+    {"id": 3, "title": "Review the AI-written snapshot pull request and fix the blockers", "minutes": 18, "tests": ["tests.test_snapshot"], "checks": ["checks.test_part3", "checks.test_part3_tests"]},
+    {"id": 4, "title": "Incident INC-2291: duplicate and missing rows while paging during writes", "minutes": 12, "tests": ["tests.test_statements"], "checks": ["checks.test_part4"]}
+  ],
+  "starter_expected_failing": [],
+  "planted_bugs": [],
+  "traps": [],
+  "max_seconds": 30
+}
