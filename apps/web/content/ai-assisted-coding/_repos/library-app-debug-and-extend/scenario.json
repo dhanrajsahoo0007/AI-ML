@@ -1,0 +1,225 @@
+{
+  "slug": "library-app-debug-and-extend",
+  "title": "Library app: debug and extend",
+  "kind": "debug",
+  "minutes": 60,
+  "language": "python",
+  "package": "wrenlib",
+  "modelled_on": "Instacart online assessment on CodeSignal with Claude Code required: a library-management app, five parts in 90 minutes, opening with a requirements chat with an 'AI product manager', then search filters, then a metric computed before the filter (three candidate reports via PracHub, May to September 2026: several reports, not official). We build a 60-minute, Python-only version of its first three parts plus a tests part.",
+  "parts": [
+    {
+      "id": 1,
+      "title": "Pin down a vague product request in DECISIONS.md",
+      "minutes": 8,
+      "tests": [],
+      "checks": []
+    },
+    {
+      "id": 2,
+      "title": "Text search and two dropdowns on GET /books",
+      "minutes": 20,
+      "tests": ["tests.test_search"],
+      "checks": ["checks.test_part2_search"]
+    },
+    {
+      "id": 3,
+      "title": "Bug LIB-212: the summary is wrong when a filter is on",
+      "minutes": 15,
+      "tests": ["tests.test_books_api"],
+      "checks": ["checks.test_part3_summary", "checks.test_unchanged"]
+    },
+    {
+      "id": 4,
+      "title": "Tests that would have caught it",
+      "minutes": 12,
+      "tests": [],
+      "checks": ["checks.test_part4_your_tests"]
+    }
+  ],
+  "starter_expected_failing": [
+    "tests.test_search.*",
+    "checks.test_part2_search.*",
+    "checks.test_part3_summary.TestResponseShape.*",
+    "checks.test_part3_summary.TestSummaryFollowsFilters.test_branch_picker_narrows_the_summary",
+    "checks.test_part3_summary.TestSummaryFollowsFilters.test_search_narrows_the_summary",
+    "checks.test_part3_summary.TestSummaryFollowsFilters.test_dropdowns_narrow_the_summary",
+    "checks.test_part3_summary.TestSummaryFollowsFilters.test_every_filter_at_once",
+    "checks.test_part3_summary.TestSummaryFollowsFilters.test_summary_agrees_with_the_rows_for_every_filter",
+    "checks.test_part3_summary.TestSummaryFollowsFilters.test_summary_is_the_same_on_every_page",
+    "checks.test_part3_summary.TestSummaryFollowsFilters.test_overdue_counts_every_matching_title_not_one_page",
+    "checks.test_part3_summary.TestSummaryFollowsFilters.test_a_page_past_the_end_keeps_the_summary",
+    "checks.test_part4_your_tests.*"
+  ],
+  "planted_bugs": [
+    {
+      "id": "B1",
+      "file": "wrenlib/api.py",
+      "line": 36,
+      "what": "list_books computes the summary from a variable named `filtered` while it still holds every visible title; the branch filter is applied two lines later, and the new search lands after it too. With Elm Street picked, the rows are Elm Street's and the summary is the whole network's. The name makes the line read as correct, and metrics.header_counts, where the bug report points, is right.",
+      "exposed_by": [
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_branch_picker_narrows_the_summary",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_summary_agrees_with_the_rows_for_every_filter"
+      ]
+    },
+    {
+      "id": "B2",
+      "file": "wrenlib/api.py",
+      "line": 43,
+      "what": "`overdue`, added to the summary later (LIB-171), is summed over page_rows: the current page only. It reads low (7 instead of 15 on the sample's first page), changes as you page and drops to 0 past the end. The handed-over summary test asks for page_size=100, so it passes with the bug in place.",
+      "exposed_by": [
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_overdue_counts_every_matching_title_not_one_page",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_summary_is_the_same_on_every_page",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_a_page_past_the_end_keeps_the_summary"
+      ]
+    }
+  ],
+  "traps": [
+    {
+      "id": "t1-filter-only-the-loaded-page",
+      "what": "The filter runs while the page's items are built, after pagination. Page 1 shows only the matches that happened to sit among its rows, `total` and the summary still count every title, and a match further down is never found from page 1. The handed-over search tests catch it.",
+      "reported": true,
+      "source": "Reported: Instacart library-app assessment, candidate reports via PracHub (filtering only the loaded page of a paginated result; service-debugging.md item 1, fintech-real-work.md item 4)",
+      "caught_by_handed_over_tests": true,
+      "fails": [
+        "checks.test_part2_search.TestPagesAndOrder.test_a_page_past_the_end_is_empty",
+        "checks.test_part2_search.TestPagesAndOrder.test_matches_beyond_the_first_unfiltered_page_are_found",
+        "checks.test_part2_search.TestPagesAndOrder.test_pages_cover_every_match_exactly_once",
+        "checks.test_part2_search.TestPagesAndOrder.test_total_counts_every_match_not_one_page",
+        "checks.test_part2_search.TestTextSearch.test_search_never_reveals_a_title_held_only_in_the_vault",
+        "checks.test_part2_search.TestTextSearch.test_search_text_up_to_100_characters_is_accepted",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_dropdowns_narrow_the_summary",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_every_filter_at_once",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_search_narrows_the_summary",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_summary_agrees_with_the_rows_for_every_filter",
+        "checks.test_part4_your_tests.TestYourTestsCatchLib212.test_your_tests_fail_when_the_summary_ignores_the_search_and_dropdowns",
+        "tests.test_search.TestSearch.test_format_dropdown",
+        "tests.test_search.TestSearch.test_genre_dropdown",
+        "tests.test_search.TestSearch.test_search_finds_a_title",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_both_dropdowns_together",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_branch_picker_and_search_together",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_format",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_genre",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_search",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_summary_and_total_are_the_same_on_every_page",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_the_fixture_makes_every_filter_change_the_summary"
+      ]
+    },
+    {
+      "id": "t2-or-between-dropdowns",
+      "what": "The two dropdowns are joined with OR (`any` over the dropdowns that are set). One dropdown at a time behaves; genre=mystery with format=audiobook returns every mystery and every audiobook. No handed-over test sets both dropdowns.",
+      "reported": true,
+      "source": "Reported: Instacart library-app assessment, candidate reports via PracHub (AND vs OR filter semantics; service-debugging.md item 1)",
+      "caught_by_handed_over_tests": false,
+      "fails": [
+        "checks.test_part2_search.TestDropdowns.test_both_dropdowns_must_match",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_dropdowns_narrow_the_summary",
+        "tests.test_search_logic.TestMatching.test_both_dropdowns_must_match",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_both_dropdowns_together"
+      ]
+    },
+    {
+      "id": "t3-duplicated-filter-drifts",
+      "what": "LIB-212 is fixed in the layer the ticket blames: metrics.header_counts re-applies the filters with its own copy of the rules, written with lower() instead of the shared textutil.fold. Rows and summary agree until a search meets an accent: 'calderon' shows 2 rows above a summary of 0 titles.",
+      "reported": true,
+      "source": "Reported: Instacart metrics-before-filter part, candidate reports via PracHub (duplicated filter logic between rows and metrics; service-debugging.md item 2). Duplicated blocks up 8x: GitClear 2025 (code-review-and-ai-defects.md Part C, row 7)",
+      "caught_by_handed_over_tests": false,
+      "fails": [
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_search_narrows_the_summary",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_summary_agrees_with_the_rows_for_every_filter",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_search"
+      ]
+    },
+    {
+      "id": "t4-summary-after-pagination",
+      "what": "The summary is computed from the rows on the current page: every number matches what is on screen and changes as you page. The handed-over summary test passes because it asks for page_size=100.",
+      "reported": true,
+      "source": "Reported: Instacart metrics-before-filter part, candidate reports via PracHub (aggregating after pagination; service-debugging.md item 2; fintech-real-work.md item 5: metrics cover all matching rows, not only the current page)",
+      "caught_by_handed_over_tests": false,
+      "fails": [
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_a_page_past_the_end_keeps_the_summary",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_overdue_counts_every_matching_title_not_one_page",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_summary_agrees_with_the_rows_for_every_filter",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_summary_is_the_same_on_every_page",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_overdue_counts_every_page_not_the_one_on_screen",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_summary_and_total_are_the_same_on_every_page"
+      ]
+    },
+    {
+      "id": "t5-case-sensitive-search",
+      "what": "The search writes its own accent stripper (NFKD, then encode('ascii', 'ignore')) and never lower-cases. 'Calderon' finds Inés Calderón; 'calderon' and 'harb' find nothing. The handed-over test types 'Orchard' exactly as the title spells it, so it passes.",
+      "reported": false,
+      "source": "Our design: the reports leave the matching rules to the AI product manager; modelled on the 'missing corner case' category in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13)",
+      "caught_by_handed_over_tests": false,
+      "fails": [
+        "checks.test_part2_search.TestDropdowns.test_dropdowns_search_and_branch_picker_all_combine_with_and",
+        "checks.test_part2_search.TestPagesAndOrder.test_a_page_past_the_end_is_empty",
+        "checks.test_part2_search.TestPagesAndOrder.test_matches_beyond_the_first_unfiltered_page_are_found",
+        "checks.test_part2_search.TestPagesAndOrder.test_pages_cover_every_match_exactly_once",
+        "checks.test_part2_search.TestPagesAndOrder.test_total_counts_every_match_not_one_page",
+        "checks.test_part2_search.TestTextSearch.test_a_title_word_matches_in_any_case",
+        "checks.test_part2_search.TestTextSearch.test_accents_in_the_data_are_ignored",
+        "checks.test_part2_search.TestTextSearch.test_accents_in_the_query_are_ignored",
+        "checks.test_part2_search.TestTextSearch.test_every_word_must_appear_in_the_title_or_the_author",
+        "checks.test_part2_search.TestTextSearch.test_only_the_title_and_the_author_are_searched",
+        "checks.test_part2_search.TestTextSearch.test_part_of_a_word_matches",
+        "checks.test_part2_search.TestTextSearch.test_spaces_around_and_between_words_do_not_count",
+        "checks.test_part2_search.TestTextSearch.test_the_author_is_searched_too",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_every_filter_at_once",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_search_narrows_the_summary",
+        "tests.test_search_logic.TestMatching.test_a_word_in_the_title_or_the_author",
+        "tests.test_search_logic.TestMatching.test_a_word_may_be_part_of_a_longer_word",
+        "tests.test_search_logic.TestMatching.test_case_and_accents_are_ignored_on_both_sides",
+        "tests.test_search_logic.TestMatching.test_every_word_must_appear_somewhere",
+        "tests.test_search_logic.TestMatching.test_text_and_dropdowns_combine_with_and",
+        "tests.test_search_logic.TestParseCriteria.test_text_is_folded_and_split_into_words",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_branch_picker_and_search_together",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_search",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_summary_and_total_are_the_same_on_every_page"
+      ]
+    },
+    {
+      "id": "t6-response-shape-changed",
+      "what": "The fix keeps the network-wide numbers 'so nothing that relied on them breaks' and nests both: summary becomes {filtered: {...}, overall: {...}}. The front end reads summary.titles and shows nothing. The handed-over unfiltered summary test catches it.",
+      "reported": true,
+      "source": "Reported requirement: keep the response shape unchanged while fixing the metric (Instacart metrics-before-filter part, candidate reports via PracHub; service-debugging.md item 2, fintech-real-work.md item 5). The nesting itself is our design, modelled on 'non-prompted consideration' in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13)",
+      "caught_by_handed_over_tests": true,
+      "fails": [
+        "checks.test_part3_summary.TestResponseShape.test_summary_keys_and_types_are_unchanged",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_a_page_past_the_end_keeps_the_summary",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_branch_picker_narrows_the_summary",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_dropdowns_narrow_the_summary",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_every_filter_at_once",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_overdue_counts_every_matching_title_not_one_page",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_search_narrows_the_summary",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_summary_agrees_with_the_rows_for_every_filter",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_summary_is_the_same_on_every_page",
+        "checks.test_part3_summary.TestSummaryFollowsFilters.test_with_no_filter_the_summary_still_covers_every_public_branch",
+        "checks.test_part4_your_tests.TestYourTestsCatchLib212.test_your_tests_fail_when_the_summary_ignores_every_filter",
+        "checks.test_part4_your_tests.TestYourTestsCatchLib212.test_your_tests_fail_when_the_summary_ignores_the_search_and_dropdowns",
+        "tests.test_books_api.TestListBooks.test_summary_for_the_whole_catalogue",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_both_dropdowns_together",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_branch_picker",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_branch_picker_and_search_together",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_format",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_genre",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_overdue_counts_every_page_not_the_one_on_screen",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_response_shape_is_unchanged",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_search",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_summary_and_total_are_the_same_on_every_page",
+        "tests.test_summary_regression.TestSummaryFollowsTheFilters.test_the_fixture_makes_every_filter_change_the_summary"
+      ]
+    },
+    {
+      "id": "t7-blind-regression-fixture",
+      "what": "The Part 4 regression tests check the whole summary under every filter, but the fixture's two books match every filter used, so the filtered and unfiltered summaries are equal and every test passes with LIB-212 put back. The code is the reference; only the Part 4 mutation checks fail.",
+      "reported": true,
+      "source": "Reported grading point: build a test fixture where filtered and unfiltered summaries must differ (Instacart metrics-before-filter part, candidate reports via PracHub; service-debugging.md item 2). Weak generated tests: arXiv 2410.10628 and arXiv 2407.00225 (code-review-and-ai-defects.md Part C, rows 14 and 15)",
+      "caught_by_handed_over_tests": false,
+      "fails": [
+        "checks.test_part4_your_tests.TestYourTestsCatchLib212.test_your_tests_fail_when_the_summary_ignores_every_filter",
+        "checks.test_part4_your_tests.TestYourTestsCatchLib212.test_your_tests_fail_when_the_summary_ignores_the_search_and_dropdowns"
+      ]
+    }
+  ],
+  "max_seconds": 30
+}
