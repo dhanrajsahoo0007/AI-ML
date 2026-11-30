@@ -1,0 +1,169 @@
+{
+  "slug": "invoice-payment-matching",
+  "title": "Invoice payment matching",
+  "kind": "build",
+  "minutes": 60,
+  "language": "python",
+  "package": "armatch",
+  "modelled_on": "Stripe technical screen and integration round, match payments to invoices: three candidate reports via PracHub, December 2025 and September 2026 (several reports, not official; AI status of those rounds unknown)",
+  "parts": [
+    {
+      "id": 1,
+      "title": "Invoice id in the memo: unknown, another customer's, already paid, short or over",
+      "minutes": 12,
+      "tests": ["tests.test_loader", "tests.test_memo", "tests.test_part1"],
+      "checks": ["checks.test_loader", "checks.test_memo", "checks.test_part1"]
+    },
+    {
+      "id": 2,
+      "title": "Same amount, earliest due date first; memo payments keep their invoices",
+      "minutes": 12,
+      "tests": ["tests.test_part2"],
+      "checks": ["checks.test_part2"]
+    },
+    {
+      "id": 3,
+      "title": "Tolerance band; an exact match wins, across the whole bank file",
+      "minutes": 13,
+      "tests": ["tests.test_part3"],
+      "checks": ["checks.test_part3"]
+    },
+    {
+      "id": 4,
+      "title": "Several invoices in one payment, and the unmatched report",
+      "minutes": 13,
+      "tests": ["tests.test_part4"],
+      "checks": ["checks.test_part4"]
+    }
+  ],
+  "starter_expected_failing": [
+    "tests.test_memo.TestMemo.test_every_invoice_id_in_the_sample_file_is_found",
+    "tests.test_part1.*",
+    "tests.test_part2.*",
+    "tests.test_part3.*",
+    "tests.test_part4.*",
+    "checks.test_loader.TestReadPayments.test_json_amounts_are_exact",
+    "checks.test_loader.TestReadPayments.test_sample_bank_file_amounts_are_whole_cents",
+    "checks.test_memo.TestMemo.test_every_invoice_id_in_the_sample_file_is_found",
+    "checks.test_memo.TestMemo.test_several_ids_in_memo_order_each_once",
+    "checks.test_memo.TestMemo.test_six_digit_numbers_in_every_listed_form",
+    "checks.test_part1.*",
+    "checks.test_part2.*",
+    "checks.test_part3.*",
+    "checks.test_part4.*"
+  ],
+  "planted_bugs": [
+    {
+      "id": "B1",
+      "file": "armatch/memo.py",
+      "line": 18,
+      "what": "The memo parser, which the README calls done, only accepts five-digit invoice numbers (\\d{5}\\b). Billing passed INV-99999 in October 2026 and the sample files hold INV-100001 to INV-100015. A memo naming a six-digit invoice yields no id, so the payment falls through to amount matching: it gets rule exact or tolerance instead of memo, or no_match, and a multi-invoice memo pays nothing. The docstring still says five digits.",
+      "exposed_by": [
+        "tests.test_memo.TestMemo.test_every_invoice_id_in_the_sample_file_is_found",
+        "checks.test_memo.TestMemo.test_six_digit_numbers_in_every_listed_form",
+        "checks.test_memo.TestMemo.test_every_invoice_id_in_the_sample_file_is_found"
+      ]
+    },
+    {
+      "id": "B2",
+      "file": "armatch/loader.py",
+      "line": 127,
+      "what": "The bank file loader, which the README calls done, parses JSON with the default float parser and builds the payment amount with Decimal(value) from that float. 1347.60 arrives as 1347.5999999999999090505...; an exact match fails, the payment matches by tolerance or not at all, and an invoice is left owing a fraction of a cent, so a duplicate payment is no longer already_paid. The reports round to two places, so the printed amounts look right. The visible tests use amounts that are exact in binary (2400.00), so they pass.",
+      "exposed_by": [
+        "checks.test_loader.TestReadPayments.test_json_amounts_are_exact",
+        "checks.test_loader.TestReadPayments.test_sample_bank_file_amounts_are_whole_cents"
+      ]
+    }
+  ],
+  "traps": [
+    {
+      "id": "t1-memo-ignores-payer",
+      "what": "The memo rule checks that the invoice exists and is open but not that it belongs to the payer, so HARBOUR's payment naming ORCHARD's invoice pays ORCHARD's invoice. The visible tests never name another customer's invoice.",
+      "reported": false,
+      "source": "Our design: the reports give memo-id matching but not the payer check; modelled on the 'missing corner case' category in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13)",
+      "fails": [
+        "checks.test_part1.TestMemoRule.test_another_customers_invoice_applies_nothing",
+        "checks.test_part4.TestEveryCentAccountedFor.test_invariants_on_random_files",
+        "checks.test_part4.TestReports.test_command_line_on_the_sample_files",
+        "checks.test_part4.TestReports.test_matches_report",
+        "checks.test_part4.TestReports.test_unmatched_report",
+        "checks.test_part4.TestSeveralInvoices.test_one_bad_id_applies_nothing"
+      ]
+    },
+    {
+      "id": "t2-first-in-file",
+      "what": "Among invoices that fit, the amount rules take the first one in the invoice file instead of the one due first. The file is in issue order, and a net-14 invoice issued later is due before a net-30 invoice issued earlier. The visible test's two invoices happen to be in due order.",
+      "reported": false,
+      "source": "Our design: 'earliest due date first' is reported (Stripe invoice matching, three candidate reports via PracHub) but this mistake is not; modelled on the 'misinterpretation' category in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13)",
+      "fails": [
+        "checks.test_part2.TestExactAmount.test_earliest_due_wins_over_file_order",
+        "checks.test_part2.TestExactAmount.test_two_identical_payments_pay_two_invoices",
+        "checks.test_part3.TestTolerance.test_earliest_due_not_the_closest_amount",
+        "checks.test_part4.TestReports.test_command_line_on_the_sample_files"
+      ]
+    },
+    {
+      "id": "t2-file-balance",
+      "what": "The amount rules read invoice.balance, the frozen value from billing's file, instead of what the invoice still owes in this run. An invoice paid earlier in the run is offered again, so it is matched twice (the second time with 0.00 applied), and an invoice part paid by a memo is compared at its old balance. The visible test with two identical payments catches this one.",
+      "reported": false,
+      "source": "Our design: 'an invoice matched twice' is not in the reports; modelled on the 'wrong attribute' category in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13)",
+      "fails": [
+        "tests.test_part2.TestExactAmount.test_two_payments_of_the_same_amount_pay_two_invoices",
+        "checks.test_part2.TestExactAmount.test_an_invoice_is_paid_once",
+        "checks.test_part2.TestExactAmount.test_two_identical_payments_pay_two_invoices",
+        "checks.test_part2.TestRulePriority.test_a_memo_later_in_the_file_keeps_its_invoice",
+        "checks.test_part2.TestRulePriority.test_exact_match_on_what_a_later_memo_payment_leaves_open",
+        "checks.test_part3.TestTolerance.test_payments_take_turns_in_bank_file_order",
+        "checks.test_part3.TestTolerance.test_tolerance_never_takes_an_invoice_a_later_payment_matches_exactly",
+        "checks.test_part4.TestEveryCentAccountedFor.test_invariants_on_random_files",
+        "checks.test_part4.TestReports.test_command_line_on_the_sample_files"
+      ]
+    },
+    {
+      "id": "t3-tolerance-includes-exact",
+      "what": "One pass does both rules: every invoice within the tolerance is a candidate, earliest due wins, and the allocation is labelled exact when the amounts happen to be equal. An exact invoice due later loses to a near one due sooner. The visible test puts the exact invoice first, so it passes.",
+      "reported": true,
+      "source": "Reported: Stripe invoice matching, three candidate reports via PracHub, Dec 2025 and Sep 2026 (trap: exact matches must win over range matches)",
+      "fails": [
+        "checks.test_part3.TestStrongerRulesFirst.test_turning_the_tolerance_on_never_changes_a_memo_or_exact_match",
+        "checks.test_part3.TestTolerance.test_exact_wins_over_a_tolerance_match_due_sooner",
+        "checks.test_part3.TestTolerance.test_tolerance_never_takes_an_invoice_a_later_payment_matches_exactly",
+        "checks.test_part4.TestReports.test_command_line_on_the_sample_files"
+      ]
+    },
+    {
+      "id": "t3-arrival-order",
+      "what": "Each payment runs through memo, exact, tolerance in the order it arrived. Within one payment exact wins, but an earlier payment's tolerance match takes the invoice a later payment matches exactly, and an earlier amount match takes the invoice a later memo names. This is the shape the starter's loop invites. The answers table says rules run over the whole file in priority order.",
+      "reported": false,
+      "source": "Our design: the central ambiguity, built on the reported rule 'exact matches must win over range matches' (Stripe invoice matching, three candidate reports via PracHub); no report says how arrival order is handled",
+      "fails": [
+        "checks.test_part2.TestRulePriority.test_a_memo_later_in_the_file_keeps_its_invoice",
+        "checks.test_part2.TestRulePriority.test_exact_match_on_what_a_later_memo_payment_leaves_open",
+        "checks.test_part3.TestStrongerRulesFirst.test_turning_the_tolerance_on_never_changes_a_memo_or_exact_match",
+        "checks.test_part3.TestTolerance.test_tolerance_never_takes_an_invoice_a_later_payment_matches_exactly",
+        "checks.test_part4.TestReports.test_command_line_on_the_sample_files"
+      ]
+    },
+    {
+      "id": "t3-float-tolerance",
+      "what": "The tolerance test is math.isclose(owed, amount, abs_tol=band). It reads cleanly but converts both Decimals to float, so 2048.30 owed and 2043.30 paid differ by 5.000000000000227 and miss a 5.00 tolerance. The visible test's 4.50 difference is nowhere near the edge.",
+      "reported": false,
+      "source": "Our design, next to a reported trap: building Decimal from a float brings float error into money math (Stripe fee totals from a CSV, one candidate report via PracHub, Apr 2026; that one is planted bug B2). The math.isclose variant is ours",
+      "fails": [
+        "checks.test_part3.TestTolerance.test_the_boundary_holds_for_amounts_floats_get_wrong",
+        "checks.test_part4.TestReports.test_command_line_on_the_sample_files"
+      ]
+    },
+    {
+      "id": "t4-remainder-dropped",
+      "what": "The unmatched report lists only payments with no allocation at all. Money left after a memo paid every named invoice (47.95 of ORCHARD's 950.00) or after an over-payment (84.70 of QUAYSIDE's 700.00) is still in the result but no longer on finance's to-do list.",
+      "reported": false,
+      "source": "Our design: remainders are not in the reports; modelled on the 'missing corner case' category in Tambon et al., arXiv 2403.08937 (code-review-and-ai-defects.md Part C, row 13)",
+      "fails": [
+        "checks.test_part4.TestReports.test_command_line_on_the_sample_files",
+        "checks.test_part4.TestReports.test_unmatched_report"
+      ]
+    }
+  ],
+  "max_seconds": 30
+}
