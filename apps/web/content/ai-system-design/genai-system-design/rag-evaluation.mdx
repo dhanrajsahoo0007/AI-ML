@@ -138,6 +138,28 @@ The metrics become a safeguard only when they run on every change. This is the o
   </StepCard>
 </StepCards>
 
+### Continuous evaluation in production
+
+The golden set says a change is safe to ship, not that the system is still good next month. On the help centre a person can read every thumbs-down; Brightpost's document archive ([RAG at Scale](/ai-system-design/genai-system-design/rag-at-scale)) serves 1,000,000 questions a day, so a second loop judges a sample of live traffic.
+
+<AnimatedDiagram
+  spec="animated/rag/eval-two-loops"
+  stepper
+  caption="The offline loop decides whether a change ships; the online loop checks that what shipped stays good, and its failures become tomorrow's golden questions."
+/>
+
+**How to read it:**
+
+- Steps 1–2: the offline loop above, drawn as one row, ships a change to production.
+- Step 3 samples a random 1% for an unbiased trend, plus every abstention and thumbs-down, the failures users notice.
+- Step 4: the same reference-free checks score the sample against the baseline the gate shipped; a falling trend raises an alert.
+- Steps 5–6: people label the lowest scores, which calibrates the judge, and each reviewed failure becomes a golden question the gate checks from then on.
+
+**The numbers:**
+
+- Sample: 1,000,000 × 1% = 10,000 answers a day.
+- Judge: 10,000 × (2,515 tokens in × 2.00 + 150 out × 10.00 USD a million) = about 65 USD a day, 1% of the day's 6,349 USD serving cost. Abstentions and thumbs-downs come on top.
+
 ## Technical mechanics
 
 ### Component versus end-to-end evaluation
@@ -173,6 +195,37 @@ When an answer is wrong, walk the pipeline from the start and stop at the first 
 - Recall@100 and recall@5 together separate the first two rows; faithfulness separates the third.
 - The main question shows the second row: the "No backup codes" chunk is at rank 7, inside the candidates but outside the top 5 (see [Hybrid Search & Reranking](/ai-system-design/genai-system-design/hybrid-search-and-reranking)).
 
+### How much to trust a number
+
+The 95% margin of error on a rate p measured over n questions is, with the normal approximation, 1.96 × sqrt(p × (1 − p) ÷ n).
+
+**The numbers:**
+
+- n = 200, p = 0.90: 1.96 × sqrt(0.09 ÷ 200) = 1.96 × 0.0212 = ±4.2 points.
+- n = 1,000, p = 0.90: 1.96 × sqrt(0.09 ÷ 1,000) = 1.96 × 0.0095 = ±1.9 points.
+- A 1-point change on 200 questions is two questions flipping: noise.
+
+An average also hides a slice that got worse, so report per source and per route (searched, or answered without retrieval). The archive has five sources; 200 questions split five ways is 40 each, ±9.3 points, so per-source reporting needs about 1,000 questions.
+
+### Calibrating the judge
+
+An LLM judge is a measuring instrument that needs checking against people: grade a labelled sample by hand, measure agreement per metric and per source, and re-check whenever the judge model or prompt changes. See [LLM-as-Judge Evaluation](/ai-system-design/genai-system-design/llm-as-judge-evaluation).
+
+### Latency and cost as release metrics
+
+A change that raises faithfulness by a point and doubles the cost per question is not an improvement. The gate needs three columns. Latency and cost baselines are the document archive's, from [RAG at Scale](/ai-system-design/genai-system-design/rag-at-scale); the quality baseline, the limits (10% over baseline) and the candidate are illustrative.
+
+| Column | Baseline | Limit | Candidate: pricier answer model | Result |
+| --- | --- | --- | --- | --- |
+| Quality | faithfulness 0.91 | at least 0.90 | 0.92 | Pass |
+| Latency (time to first token) | 592 ms p50, 1,101 ms p95 | 651 ms, 1,211 ms | 620 ms, 1,150 ms | Pass |
+| Cost per searched question | 0.00846 USD | 0.0093 USD | 0.0169 USD | **Blocked** |
+
+**The numbers:**
+
+- Limits: 592 × 1.1 = 651; 1,101 × 1.1 = 1,211; 0.00846 × 1.1 = 0.0093.
+- Doubling the cost adds 700,000 × 0.00846 = 5,920 USD a day for a point that is inside the margin on 200 questions.
+
 ## Trade-offs
 
 | Decision | Option A | Option B | Guidance |
@@ -181,11 +234,27 @@ When an answer is wrong, walk the pipeline from the start and stop at the first 
 | Reference-free vs reference-based | Faithfulness, relevance: no labels needed | Correctness, recall: need labels | Reference-free online; reference-based in the golden set |
 | Real vs synthetic questions | Match real wording | Cover every article | Mostly real, synthetic to fill gaps, read samples |
 | Strict vs loose release gate | Catches small regressions | Fewer false alarms | Gate on two or three metrics with a tolerance |
+| Golden set size | 200: ±4.2 points | 1,000: ±1.9 points | 1,000 to report per source |
 
 ## Production systems
 
 - RAGAS (Es et al., 2023) introduced reference-free faithfulness, answer relevance and context relevance, and validated them against human judgements on its WikiEval set.
 - ARES (Saad-Falcon et al., 2023) trains small judge models for the same three dimensions and uses a few hundred human annotations to correct their errors statistically.
+
+### The evaluation tools
+
+Checked against each project's documentation in December 2026. Phoenix is a different kind of tool: it stores traces and runs evaluations on them.
+
+| Tool | Maintainer, licence | How it scores | Runs | Weak at |
+| --- | --- | --- | --- | --- |
+| Ragas | VibrantLabs, Apache 2.0 | LLM judge (`Faithfulness`: claims checked against the context); `ContextRecall` always needs a reference; `FaithfulnesswithHHEM` uses a trained classifier | Python library | Scores move with the judge model |
+| TruLens | Snowflake (created by TruEra), MIT | LLM judges for the RAG triad: context relevance, groundedness, answer relevance | Python, OpenTelemetry tracing | Reference-free: no correctness |
+| DeepEval | Confident AI, Apache 2.0 | LLM-as-a-judge (`FaithfulnessMetric`); `ContextualPrecisionMetric` needs `expected_output` | Pytest-like runner, `deepeval test run` | Judge calls on every test |
+| ARES | Stanford, Apache 2.0 | Fine-tuned judges trained on synthetic data; prediction-powered inference with a human-labelled set of at least 50 (several hundred ideal) | Your GPU or an API | Training judges per domain |
+| Arize Phoenix | Arize, Elastic License 2.0 | LLM-as-a-judge on traces | Self-hosted, OpenTelemetry | Another service to run |
+
+No tool wins without a workload: gating releases in CI starts from a test runner; watching live traffic starts from traces.
+
 - **Used in our case studies:** [AI Answer Engine](/genai-system-design/case-studies/ai-answer-engine)
 
 ## Failure modes & pitfalls
@@ -194,6 +263,9 @@ When an answer is wrong, walk the pipeline from the start and stop at the first 
 - Trusting an LLM judge without measuring its agreement with people.
 - Labelling by chunk id, then changing the chunk size and losing every label.
 - No unanswerable questions, so "I don't know" is never tested.
+- Reading a 1-point move on 200 questions as real, or one average that hides a source that got worse.
+- Gating on quality alone, so a change that doubles the cost per question ships.
+- Changing the judge model without re-checking agreement with people.
 
 ## Interview framework
 
@@ -213,6 +285,7 @@ When an answer is wrong, walk the pipeline from the start and stop at the first 
 - [ARES: An Automated Evaluation Framework for RAG Systems (Saad-Falcon et al., 2023)](https://arxiv.org/abs/2311.09476)
 - [Enabling Large Language Models to Generate Text with Citations (Gao et al., 2023)](https://arxiv.org/abs/2305.14627)
 - [Ragas metrics: context precision and context recall](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/context_precision/)
+- [Ragas faithfulness](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/faithfulness/), [TruLens RAG triad](https://www.trulens.org/getting_started/core_concepts/rag_triad/), [DeepEval faithfulness](https://deepeval.com/docs/metrics-faithfulness), [ARES repository](https://github.com/stanford-futuredata/ARES), [Arize Phoenix repository](https://github.com/Arize-ai/phoenix)
 - [RAG Fundamentals](/ai-system-design/genai-system-design/rag-fundamentals) and [LLM-as-Judge Evaluation](/ai-system-design/genai-system-design/llm-as-judge-evaluation)
 
 <InterviewQuestions>
@@ -243,5 +316,13 @@ When an answer is wrong, walk the pipeline from the start and stop at the first 
     - On every change, run the full pipeline on it, score retrieval in code and the answers with a judge calibrated on human labels, and compare each metric with the production baseline per question type.
     - Block the release when recall at k or faithfulness drops beyond a set tolerance.
     - After release, watch online signals and feed failing production questions back into the set.
+  </InterviewQuestion>
+  <InterviewQuestion question="How would you keep evaluating a RAG system after it ships, at 1 million questions a day?" category="Evaluation" level="Senior">
+    - Judge a random 1% (10,000 answers a day, about 65 USD) plus every abstention and thumbs-down, with the offline checks and a calibrated judge.
+    - Alert when a slice falls below the shipped baseline, send the lowest scores to people, and turn reviewed failures into golden questions.
+  </InterviewQuestion>
+  <InterviewQuestion question="A change raises faithfulness by one point and doubles the cost per question. Do you ship it?" category="Trade-offs" level="Senior">
+    - No. The gate has three columns, quality, latency and cost, each limited against the baseline.
+    - One point on 200 questions is inside the ±4.2-point margin, while doubling the cost adds about 5,900 USD a day at 700,000 searched questions.
   </InterviewQuestion>
 </InterviewQuestions>
