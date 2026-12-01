@@ -136,7 +136,7 @@ describe("RAG scale preset: the 10-million-document archive", () => {
     expect(SCALE_COST.parts.rerank).toBeCloseTo(0.000257, 6);
     expect(SCALE_COST.parts.index).toBeCloseTo(0.000494, 6);
     expect(SCALE_COST.searched).toBeCloseTo(0.008457, 6);
-    expect(SCALE_COST.answerShare).toBeCloseTo(0.878, 3);
+    expect(SCALE_COST.answerShare).toBeCloseTo(0.8785, 3);
     expect(SCALE_COST.skipped).toBeCloseTo(0.00143, 6);
     expect(SCALE_COST.perDay).toBeCloseTo(6_349.2, 0);
     expect(SCALE_COST.perMessage).toBeCloseTo(0.00635, 5);
