@@ -1,0 +1,328 @@
+---
+title: "RAG at Scale: From 1,000 to 10 Million Documents"
+description: "What breaks in a RAG pipeline between a thousand documents and ten million, what replaces each part, and how to size it for a million users."
+---
+
+A RAG prototype on a thousand documents is five boxes: parse, chunk, embed, search, generate. This page maps what replaces each box at ten million documents and a million users, and links to the page that goes deeper on each.
+
+## Overview
+
+- Scale has **two axes**: corpus size stresses ingestion and the index; traffic stresses serving, caching and cost.
+- The running example grows from Brightpost's help centre (**1,200 articles, 3,600 chunks, 22 MB of vectors**) to its document archive: **10 million documents, 64 million chunks, 1 million users**.
+- Each hundredfold step breaks something new: exact search at 100,000 documents, one parser and one machine at 10 million, memory itself at 1 billion.
+- The replacement is **nine systems in three groups**: ingestion (parse, chunk, enrich), storage and retrieval (hybrid index, relational store, reranker), routing and safety (router, answer check with human approval, red teaming and evaluation).
+- The estimate: **112.1 GB of index on 12 nodes**, a **3.5-day** OCR backfill, **57.9 questions a second** at peak.
+
+<KeyIdea>At ten million documents a RAG system stops being one pipeline and becomes nine systems: each one exists because a specific number (scanned pages, index bytes, questions a second) breaks the prototype in a specific place.</KeyIdea>
+
+## Mental model
+
+- A corner shop keeps its stock on four shelves; the owner finds anything by walking past every shelf.
+- A national warehouse holds millions of items. It needs a receiving dock for every kind of delivery, a catalogue with aisle numbers, several buildings, a dispatcher who decides which orders need the warehouse at all, and an inspector at the door.
+- The goods are the same kind of thing. What changes is that walking every shelf stops being possible, so each implicit step becomes a system.
+
+The ladder is the same pipeline at four sizes. Look at which column grows fastest and where each rung's first failure sits.
+
+<AnimatedDiagram
+  spec="animated/rag/scale-ladder"
+  stepper
+  caption="Each hundredfold step in documents breaks a different part of the pipeline, and the vector size grows in step with it."
+/>
+
+**How to read it:**
+
+- Each row is one rung: the help centre, a department of 100,000 documents, the archive of 10 million, a web-scale corpus of 1 billion.
+- "Exact scan" is the time to compare one question with every raw vector, the way the prototype searches. Cells darken by order of magnitude.
+- The last column names the first thing that breaks at that rung.
+
+**The numbers:**
+
+- The archive: 10,000,000 × 6.4 = 64,000,000 chunks × 4,096 B (1,024 float32 numbers) = **262.1 GB**.
+- Exact scan = raw size ÷ 10 GB/s of memory bandwidth (illustrative): **2 ms**, **0.26 s**, **26 s**, **44 minutes**.
+- Similarity also weakens with size: 64 million chunks hold far more look-alikes near any question than 3,600, so the archive rung adds keyword search and a reranker, not only a faster index.
+
+<Callout tone="red" title="What breaks">
+  A 0.26 s exact scan looks fine until traffic arrives: at 57.9 questions a second it is 0.26 × 57.9 = 15 seconds of scanning every second. Fix: an approximate nearest-neighbour (ANN) index before the corpus reaches that rung, with recall measured against exact search on a sample.
+</Callout>
+
+## Core concepts
+
+### Two axes of scale
+
+- **Corpus size** is how much there is to read: 10 million documents, 64 million chunks. It decides ingestion time, index memory and how hard it is to pick 5 good chunks.
+- **Traffic** is how often someone asks: 1 million users, 1 million questions a day. It decides serving capacity, caching and cost per question.
+- The two grow apart. A legal archive can hold 10 million documents for 500 lawyers; a help bot can hold 1,200 articles for 1 million people. Say which axis you are sizing: sharding the index does nothing for 57.9 questions a second if the LLM is the bottleneck.
+
+### Ingestion: three systems
+
+- **Parsing mixed formats.** The archive has PDFs (30% of contracts are scans with no text layer), office documents, spreadsheets, chat exports and email. A parser router sends each file to the cheapest parser that reads it and only scans to layout analysis and optical character recognition (OCR). Docling (MIT licence) and Apache Tika (Apache 2.0) are open-source examples. The number: **7.2 million scanned pages** of 42.6 million.
+- **Chunking by structure.** Cutting every 400 tokens splits tables, clauses and chat threads. At scale the chunker follows headings, table boundaries and one thread or ticket at a time. The number: **64 million chunks**, 17 for a contract, 2 for a chat export.
+- **Metadata and enrichment.** Every chunk carries the fields filters need (source, department, date, who may read it) and, optionally, a model-written summary, keywords or questions it answers. The number: enriching every chunk costs **5,120 USD** at list price, **2,560 USD** as a batch job.
+
+See [Document Processing & Chunking Strategies](/ai-system-design/genai-system-design/document-processing-chunking) for both at help-centre size.
+
+### Storage and retrieval: three systems
+
+At 64 million chunks retrieval is a funnel, each stage cheaper per chunk than the next. Follow one question down.
+
+<AnimatedDiagram
+  spec="animated/rag/scale-funnel"
+  stepper
+  caption="Each stage is cheaper per chunk than the next, so the expensive reranker only ever reads 100 of 64 million."
+/>
+
+**How to read it:**
+
+- Step 1 is every chunk, embedded and keyword-indexed ahead of time. Step 2 keeps only chunks this user may read, from the right department and dates.
+- Step 3 runs keyword and vector search on the rest and fuses them by rank. Step 4 is a cross-encoder that reads the 100 with the question and keeps 5.
+
+**The numbers:**
+
+- 64,000,000 × 2% (illustrative) = **1,280,000** after the filter, then **100**, then **5** (2,000 tokens of context).
+- The reranker reads 100 ÷ 64,000,000 = **0.00016%** of the chunks. On the help centre the funnel is 3,600 → 100 → 5.
+
+Three systems sit behind those stages:
+
+- **Hybrid index.** An approximate nearest-neighbour (ANN) index such as HNSW, a layered graph of near neighbours (Malkov and Yashunin), finds close vectors without comparing every one. A keyword index beside it finds the exact tokens embeddings blur: error codes, part numbers, names. The number: milliseconds instead of the **26 s** exact scan. See [Vector Databases](/ai-system-design/genai-system-design/vector-databases) and [Hybrid Search & Re-ranking](/ai-system-design/genai-system-design/hybrid-search-and-reranking).
+- **A relational store for filters and permissions.** The system of record for documents, chunks and access lists answers "which chunks may this user read, from contracts after 2024?" and hands the search a filter. The number: **2%** pass, so the search covers 1.28 million chunks, not 64 million. See [Access Control & Multi-Tenancy in RAG](/ai-system-design/genai-system-design/rag-access-control-multi-tenancy).
+- **Reranking.** A cross-encoder scores the question and one chunk together: far more accurate than vector similarity, far too slow for the corpus. The number: **100 → 5**.
+
+<Callout tone="red" title="What breaks">
+  A filter applied after the search leaves users with narrow access few results or none, with no error: at 2% selectivity a top 100 from all 64 million chunks holds about 2 permitted ones. Fix: filter inside the search, or pre-filter in the relational store, and test with users who can read very little.
+</Callout>
+
+### Routing and safety: three systems
+
+- **A router.** Greetings, follow-ups and arithmetic need no archive; multi-step requests go to a planner that calls tools (search, SQL) in order. The number: **30%** skip retrieval (illustrative), so peak retrievals fall from 57.9 to **40.5 a second**. See [Query Understanding & Rewriting](/ai-system-design/genai-system-design/query-understanding-and-rewriting) and [Agentic RAG](/ai-system-design/genai-system-design/agentic-rag).
+- **An answer check with human approval.** A check scores how well the chunks support the draft. Low confidence sends the question back to search with a rewrite; after a set number of tries the system says it does not know. Answers that trigger an irreversible action wait for a person, and every decision is logged. Corrective RAG (Yan et al., 2024) and Self-RAG (Asai et al., 2023) grade retrieval in this spirit. The number: each retry adds a search and a model call, so cap retries at one or two. See [Human-in-the-Loop & Approvals](/ai-system-design/genai-system-design/human-in-the-loop-and-approvals) and [Compliance & Audit Logging](/ai-system-design/genai-system-design/compliance-audit-logging).
+- **Red teaming and continuous evaluation.** Among 10 million documents some will carry text written to steer the model (indirect prompt injection), some users will probe the filters, some sources will be stale or one-sided. Adversarial tests run in CI; garak (NVIDIA, Apache 2.0) is one open-source scanner. Evaluation scores live samples for recall, faithfulness, latency and cost; Ragas (Apache 2.0) is one toolkit. The number: judging 1% of 1 million questions a day is **10,000** answers. See [Prompt Injection & Jailbreaks](/ai-system-design/genai-system-design/prompt-injection-and-jailbreaks) and [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation).
+
+## Architecture
+
+The prototype's five boxes never move. Step through to see each group arrive; each step's title names the number that forced it.
+
+<AnimatedDiagram
+  spec="animated/rag/scale-map"
+  stepper
+  caption="Each group exists because the prototype breaks in a specific place at 10 million documents and 1 million users."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="The prototype: 1,200 documents, exact search on one machine">
+    Documents are embedded into one index, and the question goes to the LLM with the top 5 chunks: 3,600 vectors, 22 MB, a 2 ms scan. What changes next is what sits between these boxes.
+  </StepCard>
+  <StepCard n={2} title="Ingestion: one parser cannot read 7.2M scanned pages">
+    Parse, Chunk and Enrich arrive before the embedder: OCR only for scans, chunks that follow structure, metadata for every later filter. Retrieval is still one similarity search over everything.
+  </StepCard>
+  <StepCard n={3} title="Retrieval: exact search takes 26 s, similarity alone is not enough">
+    The relational database filters first, keyword and sharded ANN search run on the rest, and the reranker cuts 100 to 5. Every message still pays for all of it, and nothing checks the answer.
+  </StepCard>
+  <StepCard n={4} title="Routing and safety: 57.9 questions a second, every answer checked">
+    The router lets 30% skip search. The check returns a supported answer, sends a weak one back to search, or waits for a person. Evaluation receives traces of every stage.
+  </StepCard>
+</StepCards>
+
+**The numbers:** documents 1,200 → **10,000,000**; vectors 3,600 → **64,000,000** on **4 shards × 3 replicas = 12 nodes**; **57.9** questions a second at peak, **40.5** of them searched.
+
+<Callout tone="red" title="What breaks">
+  Teams often scale the box they can see, the vector index, and keep the prototype's parser and single similarity search. The index then serves 64 million badly parsed, unfiltered chunks very fast. Fix: size and test each group, starting with ingestion, because every later stage inherits its mistakes.
+</Callout>
+
+## Technical mechanics
+
+The capacity estimate runs one way: documents → chunks → bytes → memory → machines, then the backfill, then users → questions a second. Rates and mixes are illustrative.
+
+### Documents to chunks
+
+Chunks are 400 tokens with a 50-token overlap, so a document of T tokens gives ceil((T − 50) ÷ 350) chunks.
+
+| Source | Documents | Tokens each | Chunks each | Chunks |
+| --- | --- | --- | --- | --- |
+| Contracts and reports (PDF, 30% scanned) | 2.0M | 6,000 | 17 | 34M |
+| Wiki pages and office documents | 3.0M | 1,500 | 5 | 15M |
+| Spreadsheets | 1.0M | 2,000 | 6 | 6M |
+| Chat exports | 3.0M | 600 | 2 | 6M |
+| Tickets and email | 1.0M | 1,000 | 3 | 3M |
+| **Total** | **10.0M** | | **6.4** | **64M** |
+
+- Text: 21.3 billion tokens, 42.6 million pages at 500 tokens a page; scanned pages 2.0M × 30% × 12 = **7.2 million**.
+- The embedder reads 64M × 400 = **25.6 billion tokens**, overlaps included.
+
+### Vectors to memory to machines
+
+This figure takes one vector through four formats, then stacks what one copy of the index keeps in memory and cuts it into machines.
+
+<AnimatedDiagram
+  spec="animated/rag/scale-index-memory"
+  stepper
+  caption="Compression decides how much fits in memory; the shard budget decides how many machines hold it."
+/>
+
+**How to read it:**
+
+- Steps 1 and 2 draw one 1,024-number vector to scale as float32, INT8 (scalar quantisation, 1 byte a number), binary (1 bit) and product quantisation (PQ, 64 one-byte codes).
+- Step 3 stacks one replica's RAM: INT8 vectors, HNSW links, metadata, keyword postings. Full vectors stay on SSD.
+- Step 4 cuts the stack into shards of at most 32 GB and copies each three times.
+
+**The numbers:**
+
+- 4,096, 1,024, 128 and 64 bytes a vector: **262.1, 65.5, 8.2 and 4.1 GB** for 64M.
+- RAM: 65.5 + 8.2 (32 links × 4 B) + 12.8 (200 B of metadata) + 25.6 (postings) = **112.1 GB**; ceil(112.1 ÷ 32) = **4 shards of 28.0 GB**, × 3 replicas = **12 nodes** of 64 GB.
+- Rescoring recovers most of what compression loses. In a Hugging Face benchmark (Shakir, Aarsen and Lee, 2024) binary vectors kept about 92.5% of retrieval quality alone and up to about 96% after rescoring with full vectors; INT8 kept about 99% with rescoring.
+
+<Callout tone="red" title="What breaks">
+  Full float32 in memory needs 262.1 GB a replica, and at the 1 billion rung even INT8 is 6.6 TB. Fix: quantise in memory and rescore from SSD; at the largest sizes use a disk-based index. DiskANN (Subramanya et al., 2019) served 1 billion points from one 16-core machine with 64 GB of RAM and an SSD at over 5,000 queries a second, under 3 ms mean latency and 95%+ 1-recall@1.
+</Callout>
+
+### The one-off backfill
+
+Every document is parsed, chunked, embedded and enriched once before the first question. The bars show where the time goes.
+
+<AnimatedDiagram
+  spec="animated/rag/scale-backfill"
+  stepper
+  caption="A sixth of the pages take nine tenths of the parsing time, so the parser must send only scans to OCR."
+/>
+
+**How to read it:**
+
+- Each bar is one job's wall-clock time: text parsing on CPU cores, layout analysis with OCR and embedding on GPUs.
+- The OCR bar is the longest though it handles the fewest pages; the last step compares the two shares and adds the cost.
+
+**The numbers:**
+
+- Text: 35.4M pages ÷ 20 a second a core ÷ 64 cores = **7.7 hours**.
+- Scans: 7.2M ÷ 3 a second a GPU = 666.7 GPU-hours; on 8 GPUs **83.3 hours (3.5 days)**, **1,667 USD** at 2.50 USD a GPU-hour.
+- Embedding: 25.6B ÷ 50,000 tokens a second a GPU = 142.2 GPU-hours; **17.8 hours**, **356 USD**.
+- Scans are **17%** of the pages and **92%** of the parsing time.
+- Enrichment: 32.0B input tokens × 0.10 + 3.84B output × 0.50 USD a million = **5,120 USD**; one summary per document instead: 2,530 USD.
+
+<Callout tone="red" title="What breaks">
+  Sending all 42.6 million pages down the OCR path takes about 3,944 GPU-hours, 20 days on 8 GPUs, instead of 3.5. Fix: detect a text layer first, and put files that fail in a dead-letter queue instead of retrying them forever.
+</Callout>
+
+### Users to questions a second
+
+| Step | Working | Result |
+| --- | --- | --- |
+| Active users a day | 1,000,000 × 20% | 200,000 |
+| Questions a day | 200,000 × 5 | 1,000,000 |
+| Average rate | 1,000,000 ÷ 86,400 s | 11.6 a second |
+| Peak rate | 11.6 × 5 (peak factor) | 57.9 a second |
+| Retrievals at peak | 57.9 × (1 − 30% routed past search) | 40.5 a second |
+| Prompt tokens at peak | 40.5 × 2,215 tokens | 89,728 a second |
+
+- Size for the peak, price from the average, as on [Capacity Planning & Cost Estimation](/ai-system-design/genai-system-design/capacity-planning-and-cost-estimation).
+- 40.5 searches a second over 3 replicas is 13.5 a second for each copy of a shard, before any [semantic cache](/ai-system-design/genai-system-design/semantic-caching). At this traffic the LLM, not the index, usually sets the hardware bill.
+
+## Trade-offs
+
+<Compare caption="Six choices that change cost, quality or risk at 10 million documents, with the archive's numbers.">
+
+| Decision | Option A | Option B | Guidance |
+| --- | --- | --- | --- |
+| Where vectors live | Relational database with a vector extension (pgvector): one system, joins | Dedicated vector store beside it: built for ANN at scale, one more system | One database while the index fits a few nodes; a dedicated store when 12 nodes need their own scaling |
+| Vector format in memory | float32: best recall, 262.1 GB a replica | INT8 or binary, rescore from SSD: 65.5 or 8.2 GB | Quantise and rescore; check recall@k against exact search |
+| Enrichment unit | Every chunk: 5,120 USD list, 2,560 batch | Every document: 2,530 USD list | Per document first; per chunk where chunks lose context |
+| Reranking | Always: 100 extra pairs a question | Only when the top scores are close | Always at first; gate it once it is a measured share of latency or cost |
+| Index or search live | Index everything: fast, filtered, a copy to keep fresh | Query fast-changing sources through their APIs | Index what is read often; search live what changes by the minute |
+| Retrieval on every message | One path, simple | A router: 57.9 → 40.5 searches a second | Add the router once 30% of searches is real money |
+
+</Compare>
+
+## Production systems
+
+Public accounts of retrieval at this scale, each checked at its source:
+
+- **Facebook search (Huang et al., KDD 2020).** A separate embedding index beside the term index meant two indexes to maintain and overlapping candidates, so Facebook put a nearest-neighbour operator inside the Boolean query language: one query mixes terms, filters and embeddings. Vectors use coarse quantisation plus PQ, with PQ codes of about d ÷ 4 bytes.
+- **Spotify podcast search (2022).** Natural-language search over tens of millions of episodes was added as one more retrieval source, not a replacement: vectors computed offline, Vespa returning 30 ANN candidates, a final reranker over every source.
+- **Uber's Genie assistant (2025).** Policy PDFs lost their tables in standard loaders, so Uber had an LLM rewrite tables as markdown and added a document summary, FAQs and keywords to each chunk's metadata. With query-refining agents it reports a relative 27% rise in acceptable answers and a 60% fall in incorrect advice, scored by an LLM judge.
+- **Anthropic's contextual retrieval (2024).** A model-written context added to each chunk before embedding and keyword indexing cut top-20 retrieval failures from 5.7% to 2.9%, and to 1.9% with a reranker, for a one-off 1.02 US dollars per million document tokens with prompt caching.
+- **Disk-based indexes (Microsoft Research).** SPANN (2021) keeps only cluster centres in memory and reports 90% recall in about a millisecond with 32 GB of memory on billion-scale data, about twice as fast as DiskANN at equal recall and memory.
+- **Our case studies:** [Design an AI Answer Engine](/genai-system-design/case-studies/ai-answer-engine) and [Design an Enterprise AI Assistant](/genai-system-design/case-studies/conversational-assistant-design) are full worked designs.
+
+## Failure modes & pitfalls
+
+- **Scans indexed as empty text.** Symptom: whole contracts never appear in results. Fix: count empty parses per source and route pages without a text layer to OCR.
+- **Tables cut in half.** Symptom: a price quoted without its product. Fix: keep each table, with its header, in one chunk.
+- **Filters after the search.** Symptom: users with narrow access get one result or none. Fix: filter inside the search and test with low-access users.
+- **Stale permissions.** Symptom: someone removed from a project still sees its documents. Fix: sync access lists on change events and log every retrieval against its user.
+- **Recall drift after quantisation or a re-index.** Symptom: vaguer answers, normal latency. Fix: track recall@k against exact search on every index build.
+- **Injected instructions in documents.** Symptom: an answer obeys text from a retrieved file. Fix: mark retrieved text as data, test injection in CI, require approval for actions.
+- **A backfill that never finishes.** Symptom: one malformed file stalls a worker for days. Fix: time-limit each file, dead-letter failures, make every stage idempotent.
+- **No cost per stage.** Symptom: the bill jumps and nobody knows why. Fix: trace tokens and milliseconds per stage for every question.
+
+## Interview framework
+
+How to answer "Design a RAG system for 10 million documents and 1 million users":
+
+1. **Split the axes:** corpus size and traffic stress different parts.
+2. **Size the corpus aloud:** 64M chunks; 262.1 GB as float32, 65.5 GB as INT8; 112.1 GB a replica; 4 shards × 3 replicas = 12 nodes.
+3. **Size the traffic aloud:** 1M questions a day = 11.6 a second, 57.9 at peak, 40.5 retrievals after the router.
+4. **Draw ingestion:** OCR only for scans (7.2M pages, 3.5 days on 8 GPUs), structure-aware chunks, metadata, a dead-letter queue, incremental updates.
+5. **Draw retrieval as a funnel:** filter (64M → 1.28M), hybrid search (→ 100), reranker (→ 5).
+6. **Add routing and safety:** router, answer check with retry and abstention, human approval with an audit log, injection tests, continuous evaluation.
+7. **Name the metrics:** recall@100, nDCG after reranking, faithfulness, p95 latency per stage, cost per question.
+
+**What interviewers listen for:** numbers at every step, a funnel, permissions inside the search.
+
+**Red flags:** one similarity search over 64 million chunks, sizing only the vector index, no plan for scans.
+
+## Further reading
+
+- [Efficient and Robust Approximate Nearest Neighbor Search Using HNSW (Malkov and Yashunin, 2016)](https://arxiv.org/abs/1603.09320)
+- [Product Quantization for Nearest Neighbor Search (Jégou, Douze and Schmid, 2011)](https://doi.org/10.1109/TPAMI.2010.57)
+- [DiskANN: Fast Accurate Billion-point Nearest Neighbor Search on a Single Node (Subramanya et al., 2019)](https://papers.nips.cc/paper/2019/hash/09853c7fb1d3f8ee67a61b6bf4a7f8e6-Abstract.html)
+- [SPANN: Highly-efficient Billion-scale Approximate Nearest Neighbor Search (Chen et al., 2021)](https://arxiv.org/abs/2111.08566)
+- [Embedding-based Retrieval in Facebook Search (Huang et al., 2020)](https://arxiv.org/abs/2006.11632)
+- [Binary and Scalar Embedding Quantization (Hugging Face, 2024)](https://huggingface.co/blog/embedding-quantization)
+- [Introducing Natural Language Search for Podcast Episodes (Spotify Engineering, 2022)](https://engineering.atspotify.com/2022/03/introducing-natural-language-search-for-podcast-episodes)
+- [Enhanced Agentic-RAG (Uber Engineering, 2025)](https://www.uber.com/blog/enhanced-agentic-rag/)
+- [Introducing Contextual Retrieval (Anthropic, 2024)](https://www.anthropic.com/news/contextual-retrieval)
+- [Corrective Retrieval Augmented Generation (Yan et al., 2024)](https://arxiv.org/abs/2401.15884)
+- [Self-RAG (Asai et al., 2023)](https://arxiv.org/abs/2310.11511)
+- [pgvector (GitHub)](https://github.com/pgvector/pgvector) · [Docling (GitHub)](https://github.com/docling-project/docling) · [Apache Tika](https://tika.apache.org/) · [garak (GitHub)](https://github.com/NVIDIA/garak) · [Ragas (GitHub)](https://github.com/explodinggradients/ragas)
+
+<InterviewQuestions>
+  <InterviewQuestion question="What breaks first when a RAG system grows from a thousand documents to ten million?" category="Concepts" level="Junior">
+    - Exact search goes first: comparing a question with every vector takes milliseconds at a few thousand chunks and tens of seconds at tens of millions, so the system needs an approximate nearest-neighbour index.
+    - Next the single parser fails on the mix of formats, especially scans that need OCR, and the index no longer fits one machine, so it is quantised and sharded.
+    - Similarity alone also stops being enough, so keyword search, metadata filters and a reranker join the vector search.
+  </InterviewQuestion>
+  <InterviewQuestion question="Why treat corpus size and traffic as separate axes when sizing a RAG system?" category="Concepts" level="Mid">
+    - Corpus size drives ingestion time, index memory and retrieval quality; traffic drives serving capacity, caching and cost per question.
+    - A 10-million-document archive read by a few hundred people needs a large index and a small serving tier, while a small help centre used by a million people needs the opposite.
+    - Sizing only one axis buys the wrong machines, so I estimate both separately and then check which part of the request path is the bottleneck.
+  </InterviewQuestion>
+  <InterviewQuestion question="Estimate the memory for a vector index over 64 million chunks with 1,024-dimension embeddings." category="Architecture" level="Mid">
+    - As float32 each vector is 4,096 bytes, so 64 million take about 262 GB; INT8 takes a quarter of that, about 65.5 GB, and binary about 8.2 GB.
+    - An HNSW graph with up to 32 neighbours per point adds about 8.2 GB, metadata about 12.8 GB, and a keyword index about 25.6 GB, so one INT8 replica holds about 112 GB.
+    - At 32 GB of index per node that is 4 shards, and 3 replicas make 12 nodes, with the float32 copy on SSD for rescoring.
+  </InterviewQuestion>
+  <InterviewQuestion question="Retrieval over 64 million chunks must return 5 good chunks. Describe the funnel." category="Architecture" level="Mid">
+    - First a hard filter from the relational store keeps only chunks the user may read and that match department or date, about 2% or 1.28 million in the example.
+    - Then keyword and vector search run on that subset and their lists are fused by rank into the top 100.
+    - Finally a cross-encoder reranker reads those 100 with the question and keeps 5.
+    - Each stage is cheaper per chunk than the next, so the expensive model reads 0.00016% of the corpus.
+  </InterviewQuestion>
+  <InterviewQuestion question="Ingesting ten million mixed-format documents will take days. How do you design the backfill?" category="Trade-offs" level="Senior">
+    - I measure the format mix first, because scanned pages dominate the time: in the example 17% of pages take 92% of the parsing time on GPUs.
+    - So the parser detects a text layer and sends only pages without one to OCR, and each format goes to the cheapest parser that reads it well.
+    - Every stage is idempotent and keyed by a content hash so a restart resumes, files that fail go to a dead-letter queue, and embedding and enrichment run as batch jobs, which halves the enrichment bill in the example.
+    - After the backfill the same pipeline runs incrementally on changed documents only.
+  </InterviewQuestion>
+  <InterviewQuestion question="Design a RAG system for 10 million documents and 1 million users." category="Architecture" level="Senior">
+    - I would size both axes: 64 million chunks and about 112 GB of quantised index on 12 nodes for the corpus, and about 58 questions a second at peak for the traffic, 40 of which reach retrieval after a router.
+    - Ingestion is a parser router with OCR only for scans, structure-aware chunking and metadata enrichment.
+    - Retrieval is a funnel: relational filter for permissions, hybrid keyword and vector search, a reranker.
+    - On top sit a router that skips retrieval when it is not needed, an answer check that retries or abstains on low confidence, human approval with an audit log for irreversible actions, and continuous evaluation and red teaming.
+    - I would track recall@100, faithfulness, p95 latency per stage and cost per question.
+  </InterviewQuestion>
+  <InterviewQuestion question="What new security risks appear when a RAG corpus grows to millions of documents from many authors?" category="Failure modes" level="Senior">
+    - Any retrieved document can carry text written to steer the model, so indirect prompt injection becomes likely rather than rare.
+    - Users may probe the filters to reach documents they should not see, and stale or one-sided sources get cited as fact.
+    - I would keep retrieved text marked as data in the prompt, enforce permissions inside the search from the user's session, require human approval for actions, log every retrieval, and run injection and access tests in CI on every release.
+  </InterviewQuestion>
+</InterviewQuestions>

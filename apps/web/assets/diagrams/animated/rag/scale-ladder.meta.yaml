@@ -1,0 +1,17 @@
+title: The RAG pipeline at four corpus sizes
+alt: >-
+  A table of four rungs, revealed one per step, with columns for documents, chunks, raw vector size, the time to scan
+  every vector once, and what breaks first. The help centre has 1,200 documents, 3,600 chunks, 22 MB of vectors and a
+  2 millisecond exact scan, and nothing breaks. A department has 100,000 documents, 640,000 chunks, 2.6 GB and a 0.26
+  second scan, so exact search breaks and an approximate index is needed. The archive has 10 million documents, 64
+  million chunks, 262.1 GB and a 26 second scan; one parser and one machine break, with 7.2 million scanned pages to
+  read and 112.1 GB of index cut into 4 shards. Web scale has 1 billion documents, 6.4 billion chunks, 26.2 TB and a
+  44 minute scan, so memory itself breaks and vectors must be compressed and served from disk. The size and time
+  cells get darker as the values grow. A note says vectors have 1,024 float32 numbers and the scan assumes 10 GB per
+  second, which is illustrative.
+caption: >-
+  Each hundredfold step in documents breaks a different part of the pipeline, and the vector size grows in step with
+  it.
+tags: [rag, scaling, vector-search, genai]
+source: original
+created: 2026-12-01

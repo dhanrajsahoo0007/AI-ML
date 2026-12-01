@@ -1,0 +1,14 @@
+title: Retrieval at 64 million chunks as a funnel
+alt: >-
+  A funnel of four stages, top to bottom, revealed one per step, with a note beside each. A wide blue box holds all
+  64,000,000 chunks, made offline as vectors in 4 shards plus a keyword index. A narrow teal box, the hard filter,
+  keeps 1,280,000 allowed chunks; the note says the relational store decides who may read each chunk and filters by
+  department and date, keeping an illustrative 2%. A violet box, hybrid search, returns the top 100 from keyword and
+  vector search on the allowed chunks, fused by rank. A lime box, the reranker, keeps the top 5; a cross-encoder reads
+  100 question-chunk pairs and 5 go into the prompt. A line underneath says the reranker reads 100 divided by 64
+  million, or 0.00016%, of the chunks, and that on the help centre the same funnel is 3,600 to 100 to 5.
+caption: >-
+  Each stage is cheaper per chunk than the next, so the expensive reranker only ever reads 100 of 64 million.
+tags: [rag, retrieval, reranking, scaling, genai]
+source: original
+created: 2026-12-01

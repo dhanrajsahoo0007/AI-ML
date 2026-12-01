@@ -1,0 +1,14 @@
+title: Index memory for 64 million vectors
+alt: >-
+  A layout figure in four steps. First, one 1,024-number vector stored as float32 is a pink bar of 4,096 bytes, and
+  the archive's 64 million vectors take 262.1 GB. Second, three shorter bars drawn to the same scale: INT8 at 1,024
+  bytes (65.5 GB in all, highlighted as the format kept in memory), binary at 128 bytes (8.2 GB) and product
+  quantisation at 64 one-byte codes (4.1 GB). Third, a stacked bar shows what one replica holds in memory: 65.5 GB of
+  INT8 vectors, 8.2 GB of graph links, 12.8 GB of metadata and 25.6 GB of keyword postings, 112.1 GB in total, while
+  the float32 copy stays on SSD to rescore the top candidates. Fourth, a grid of 4 shards of 28.0 GB each, repeated in
+  3 replicas, makes 12 nodes with 64 GB of memory and at most 32 GB of index each.
+caption: >-
+  Compression decides how much fits in memory; the shard budget decides how many machines hold it.
+tags: [rag, vector-search, quantization, scaling, genai]
+source: original
+created: 2026-12-01

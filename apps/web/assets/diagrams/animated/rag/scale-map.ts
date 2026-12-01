@@ -41,7 +41,9 @@ const spec: DiagramSpec = {
   steps: [
     { title: `The prototype: ${fmt(CORPUS.articles)} documents, exact search on one machine` },
     { title: `Ingestion: one parser cannot read ${(SCALE_CORPUS.scannedPages / 1e6).toFixed(1)}M scanned pages` },
-    { title: `Retrieval: exact search takes ${Math.round(SCALE_INDEX.exactScanSeconds)} s, similarity alone is not enough` },
+    {
+      title: `Retrieval: exact search takes ${Math.round(SCALE_INDEX.exactScanSeconds)} s, similarity alone is not enough`,
+    },
     { title: `Routing and safety: ${SCALE_TRAFFIC.peakPerSecond.toFixed(1)} questions a second, every answer checked` },
   ],
   zones: [
@@ -64,7 +66,7 @@ const spec: DiagramSpec = {
     {
       id: "embed",
       label: "Embed",
-      sub: "one model, batched",
+      sub: "one model, batch",
       icon: "embedder",
       tone: RAG_TONE.embedding,
       x: X[4],
@@ -131,7 +133,7 @@ const spec: DiagramSpec = {
     {
       id: "enrich",
       label: "Enrich",
-      sub: "metadata, keywords",
+      sub: "metadata, tags",
       icon: "sparkles",
       tone: RAG_TONE.text,
       fill: "pastel",
