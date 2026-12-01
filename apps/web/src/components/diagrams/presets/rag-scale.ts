@@ -273,3 +273,47 @@ export const SCALE_TRAFFIC = (() => {
     promptTokensPeakPerSecond: retrievalPeakPerSecond * PROMPT.total, // 89,728
   } as const;
 })();
+
+// ── Derived cases used by more than one page ─────────────────────────────────────────────────────
+
+/**
+ * The plan without a router: every one of the 42.6M pages through layout analysis and OCR.
+ * Working: 42.6M ÷ 3 pages a second a GPU = 14.2M GPU-seconds = 3,944 GPU-hours; on 8 GPUs 493 hours = 20.5 days;
+ * at 2.50 USD a GPU-hour, 9,861 USD. Routed (SCALE_INGEST): 667 GPU-hours, 3.5 days, 1,667 USD.
+ */
+export const SCALE_ALL_OCR = (() => {
+  const gpuHours = SCALE_CORPUS.pages / SCALE_INGEST.scannedPagesPerGpuSecond / 3_600; // 3,944.4
+  const hours = gpuHours / SCALE_INGEST.gpus; // 493.1
+  return {
+    gpuHours,
+    hours,
+    days: hours / 24, // 20.5
+    usd: gpuHours * SCALE_INGEST.gpuHourUsd, // 9,861
+    timesRouted: gpuHours / SCALE_INGEST.ocrGpuHours, // 5.9
+  } as const;
+})();
+
+/**
+ * Hypothetical questions stored as extra vectors (illustrative: 3 a chunk). Working: 64M × 3 = 192M extra vectors,
+ * 256M in all (4 times as many). Each extra vector keeps an INT8 vector, graph links and the chunk's filter fields in
+ * memory: 1,024 + 128 + 200 = 1,352 B, so 192M × 1,352 B = 259.6 GB more a replica: 112.1 + 259.6 = 371.7 GB,
+ * ceil(371.7 / 32) = 12 shards instead of 4. The same questions as keyword-index text instead: the enrichment output
+ * (3.84B tokens) at the postings rate (4 B a token, 30%) is at most 4.6 GB.
+ */
+export const SCALE_QUESTIONS = (() => {
+  const perChunk = 3;
+  const extraVectors = SCALE_CORPUS.chunks * perChunk; // 192M
+  const bytesPerExtraVector = SCALE_INDEX.bytes.int8 + SCALE_INDEX.bytes.links + SCALE_INDEX.bytes.metadata; // 1,352
+  const extraGB = (extraVectors * bytesPerExtraVector) / GB; // 259.6
+  const replicaGB = SCALE_INDEX.memoryGB + extraGB; // 371.7
+  return {
+    perChunk,
+    extraVectors,
+    vectors: SCALE_CORPUS.chunks + extraVectors, // 256M
+    bytesPerExtraVector,
+    extraGB,
+    replicaGB,
+    shards: Math.ceil(replicaGB / SCALE_INDEX.shardBudgetGB), // 12
+    keywordTextGB: (SCALE_ENRICH.outTokens * 4 * 0.3) / GB, // 4.6
+  } as const;
+})();

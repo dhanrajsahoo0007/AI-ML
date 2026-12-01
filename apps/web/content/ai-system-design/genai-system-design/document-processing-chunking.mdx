@@ -27,7 +27,7 @@ The running example is Brightpost's help centre of **1,200 articles** (about 1,1
 
 ### Parsing: from page to elements
 
-The chunker needs three things from the parser, whatever the format:
+The chunker needs three things from the parser, whatever the format ([Document Parsing & Layout Extraction](/ai-system-design/genai-system-design/document-parsing-and-layout) covers how a parser produces them at scale):
 
 - **Clean text:** No menus, footers or cookie banners. For HTML that means DOM-aware extraction that strips boilerplate.
 - **Typed elements:** Headings, lists and tables marked as such, so cuts can follow them. Markdown carries this hierarchy already; PDFs need layout-aware parsers, or OCR when text is stored as images.
@@ -167,7 +167,7 @@ Size trades precision against context.
 
 - **Core fields:** Store at least a document id, a stable chunk id, the section path, the content type, the language, the source URL, and the crawl or update time.
 - **Domain and security fields:** Add page numbers for PDFs, the tenant or product id when several customers share an index, and the access scope so retrieval can filter by permission.
-- **Payoff:** Metadata costs little to store and enables filtering, citations, and freshness tracking downstream.
+- **Payoff:** Metadata costs little to store and enables filtering, citations, and freshness tracking downstream. [Metadata Extraction & Enrichment](/ai-system-design/genai-system-design/metadata-extraction-and-enrichment) designs the full schema and the fields an LLM can add.
 
 ## Architecture
 

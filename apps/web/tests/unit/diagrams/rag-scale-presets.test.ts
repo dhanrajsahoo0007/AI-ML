@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import { CORPUS, PROMPT } from "@/components/diagrams/presets/rag";
 import {
   LADDER,
+  SCALE_ALL_OCR,
   SCALE_CORPUS,
   SCALE_ENRICH,
   SCALE_FUNNEL,
   SCALE_INDEX,
   SCALE_INGEST,
+  SCALE_QUESTIONS,
   SCALE_TRAFFIC,
   chunksFor,
 } from "@/components/diagrams/presets/rag-scale";
@@ -90,5 +92,23 @@ describe("RAG scale preset: the 10-million-document archive", () => {
     expect(SCALE_TRAFFIC.peakPerSecond).toBeCloseTo(57.87, 2);
     expect(SCALE_TRAFFIC.retrievalPeakPerSecond).toBeCloseTo(40.51, 2);
     expect(Math.round(SCALE_TRAFFIC.promptTokensPeakPerSecond)).toBe(Math.round(40.509259 * PROMPT.total));
+  });
+
+  it("prices the plan without a parser router", () => {
+    expect(SCALE_ALL_OCR.gpuHours).toBeCloseTo(3_944.44, 2);
+    expect(SCALE_ALL_OCR.hours).toBeCloseTo(493.06, 2);
+    expect(SCALE_ALL_OCR.days).toBeCloseTo(20.54, 2);
+    expect(SCALE_ALL_OCR.usd).toBeCloseTo(9_861.11, 2);
+    expect(SCALE_ALL_OCR.timesRouted).toBeCloseTo(5.92, 2);
+  });
+
+  it("sizes hypothetical questions stored as vectors", () => {
+    expect(SCALE_QUESTIONS.extraVectors).toBe(192_000_000);
+    expect(SCALE_QUESTIONS.vectors).toBe(256_000_000);
+    expect(SCALE_QUESTIONS.bytesPerExtraVector).toBe(1_352);
+    expect(SCALE_QUESTIONS.extraGB).toBeCloseTo(259.584, 3);
+    expect(SCALE_QUESTIONS.replicaGB).toBeCloseTo(371.672, 3);
+    expect(SCALE_QUESTIONS.shards).toBe(12);
+    expect(SCALE_QUESTIONS.keywordTextGB).toBeCloseTo(4.608, 3);
   });
 });

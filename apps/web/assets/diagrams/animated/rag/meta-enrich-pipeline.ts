@@ -1,6 +1,6 @@
 import type { DiagramSpec } from "@/components/diagrams/types";
 import { RAG_TONE, fmt } from "@/components/diagrams/presets/rag";
-import { SCALE_CORPUS, SCALE_ENRICH } from "@/components/diagrams/presets/rag-scale";
+import { SCALE_CORPUS, SCALE_ENRICH, SCALE_QUESTIONS } from "@/components/diagrams/presets/rag-scale";
 
 // The hero of page metadata-extraction-and-enrichment: one chunk of the archive (presets/rag-scale.ts: 64M chunks)
 // gets its metadata from three places, and each output lands in the store that uses it.
@@ -23,8 +23,8 @@ import { SCALE_CORPUS, SCALE_ENRICH } from "@/components/diagrams/presets/rag-sc
 // index too, as in scale-map.ts, to keep four tones); the source system, extractors and hash check neutral. The
 // vector index is the accent. No external facts in this figure.
 
-const QUESTIONS_PER_CHUNK = 3;
-const vectors = SCALE_CORPUS.chunks * (1 + QUESTIONS_PER_CHUNK); // 256M
+const QUESTIONS_PER_CHUNK = SCALE_QUESTIONS.perChunk;
+const vectors = SCALE_QUESTIONS.vectors; // 256M
 const X = [95, 290, 480, 590, 795] as const;
 const ROW = { a: 100, b: 240, c: 380 } as const;
 const W = 160;

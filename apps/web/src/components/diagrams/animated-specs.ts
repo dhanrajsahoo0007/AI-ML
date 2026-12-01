@@ -804,294 +804,305 @@ import s798 from "../../../assets/diagrams/animated/rag/advanced-pipeline";
 import s799 from "../../../assets/diagrams/animated/rag/agentic-loop";
 import s800 from "../../../assets/diagrams/animated/rag/bi-vs-cross-encoder";
 import s801 from "../../../assets/diagrams/animated/rag/choose-approach";
-import s802 from "../../../assets/diagrams/animated/rag/chunk-overlap";
-import s803 from "../../../assets/diagrams/animated/rag/chunk-size-tradeoff";
-import s804 from "../../../assets/diagrams/animated/rag/chunking-strategies";
-import s805 from "../../../assets/diagrams/animated/rag/closed-vs-open-book";
-import s806 from "../../../assets/diagrams/animated/rag/combined-stack";
-import s807 from "../../../assets/diagrams/animated/rag/connectors";
-import s808 from "../../../assets/diagrams/animated/rag/connectors-incremental";
-import s809 from "../../../assets/diagrams/animated/rag/context-cost";
-import s810 from "../../../assets/diagrams/animated/rag/contextual-chunk";
-import s811 from "../../../assets/diagrams/animated/rag/contrastive-training";
-import s812 from "../../../assets/diagrams/animated/rag/corrective-loop";
-import s813 from "../../../assets/diagrams/animated/rag/ctx-assembly";
-import s814 from "../../../assets/diagrams/animated/rag/ctx-budget";
-import s815 from "../../../assets/diagrams/animated/rag/ctx-select-order-compress";
-import s816 from "../../../assets/diagrams/animated/rag/ctx-subagents";
-import s817 from "../../../assets/diagrams/animated/rag/embedding-batch-pipeline";
-import s818 from "../../../assets/diagrams/animated/rag/embedding-space";
-import s819 from "../../../assets/diagrams/animated/rag/eval-loop";
-import s820 from "../../../assets/diagrams/animated/rag/eval-triad";
-import s821 from "../../../assets/diagrams/animated/rag/exact-vs-ann";
-import s822 from "../../../assets/diagrams/animated/rag/failure-map";
-import s823 from "../../../assets/diagrams/animated/rag/filtered-search";
-import s824 from "../../../assets/diagrams/animated/rag/followup-condense";
-import s825 from "../../../assets/diagrams/animated/rag/freshness-pipeline";
-import s826 from "../../../assets/diagrams/animated/rag/ft-retrieval-hard-negatives";
-import s827 from "../../../assets/diagrams/animated/rag/ft-retrieval-inbatch";
-import s828 from "../../../assets/diagrams/animated/rag/ft-retrieval-loop";
-import s829 from "../../../assets/diagrams/animated/rag/graphrag-index";
-import s830 from "../../../assets/diagrams/animated/rag/graphrag-local-vs-global";
-import s831 from "../../../assets/diagrams/animated/rag/halluc-consistency-check";
-import s832 from "../../../assets/diagrams/animated/rag/halluc-grounded-flow";
-import s833 from "../../../assets/diagrams/animated/rag/hnsw-layers";
-import s834 from "../../../assets/diagrams/animated/rag/hybrid-fusion";
-import s835 from "../../../assets/diagrams/animated/rag/hyde";
-import s836 from "../../../assets/diagrams/animated/rag/incremental-reindex";
-import s837 from "../../../assets/diagrams/animated/rag/index-snapshots";
-import s838 from "../../../assets/diagrams/animated/rag/inject-direct-vs-indirect";
-import s839 from "../../../assets/diagrams/animated/rag/inject-exfiltration";
-import s840 from "../../../assets/diagrams/animated/rag/ivf-cells";
-import s841 from "../../../assets/diagrams/animated/rag/keyword-vs-vector";
-import s842 from "../../../assets/diagrams/animated/rag/kg-build-and-query";
-import s843 from "../../../assets/diagrams/animated/rag/kg-ontology";
-import s844 from "../../../assets/diagrams/animated/rag/late-interaction";
-import s845 from "../../../assets/diagrams/animated/rag/lineage";
-import s846 from "../../../assets/diagrams/animated/rag/lost-in-the-middle";
-import s847 from "../../../assets/diagrams/animated/rag/memory-read-write";
-import s848 from "../../../assets/diagrams/animated/rag/memory-types";
-import s849 from "../../../assets/diagrams/animated/rag/multimodal-ingest";
-import s850 from "../../../assets/diagrams/animated/rag/parse-layout";
-import s851 from "../../../assets/diagrams/animated/rag/permission-sync";
-import s852 from "../../../assets/diagrams/animated/rag/pipeline";
-import s853 from "../../../assets/diagrams/animated/rag/pq-codes";
-import s854 from "../../../assets/diagrams/animated/rag/query-rewriting";
-import s855 from "../../../assets/diagrams/animated/rag/query-routing";
-import s856 from "../../../assets/diagrams/animated/rag/reembed-migration";
-import s857 from "../../../assets/diagrams/animated/rag/rerank-funnel";
-import s858 from "../../../assets/diagrams/animated/rag/retrieval-metrics";
-import s859 from "../../../assets/diagrams/animated/rag/rrf-fusion";
-import s860 from "../../../assets/diagrams/animated/rag/scale-backfill";
-import s861 from "../../../assets/diagrams/animated/rag/scale-funnel";
-import s862 from "../../../assets/diagrams/animated/rag/scale-index-memory";
-import s863 from "../../../assets/diagrams/animated/rag/scale-ladder";
-import s864 from "../../../assets/diagrams/animated/rag/scale-map";
-import s865 from "../../../assets/diagrams/animated/rag/search-ranking-funnel";
-import s866 from "../../../assets/diagrams/animated/rag/search-ranking-losses";
-import s867 from "../../../assets/diagrams/animated/rag/semcache-invalidation";
-import s868 from "../../../assets/diagrams/animated/rag/semcache-request-path";
-import s869 from "../../../assets/diagrams/animated/rag/semcache-threshold";
-import s870 from "../../../assets/diagrams/animated/rag/shared-embedding-space";
-import s871 from "../../../assets/diagrams/animated/rag/similarity-measures";
-import s872 from "../../../assets/diagrams/animated/rag/similarity-topk";
-import s873 from "../../../assets/diagrams/animated/rag/single-shot-vs-agentic";
-import s874 from "../../../assets/diagrams/animated/rag/structured-vs-unstructured-router";
-import s875 from "../../../assets/diagrams/animated/rag/tenant-isolation";
-import s876 from "../../../assets/diagrams/animated/rag/text-to-sql-flow";
-import s877 from "../../../assets/diagrams/animated/rag/three-levers";
-import s878 from "../../../assets/diagrams/animated/rag/vector-truncation";
-import s879 from "../../../assets/diagrams/animated/rag/vector-vs-graph";
-import s880 from "../../../assets/diagrams/animated/rag/vectordb-write-read";
-import s881 from "../../../assets/diagrams/animated/rate-limiter/architecture";
-import s882 from "../../../assets/diagrams/animated/rate-limiter/fail-open";
-import s883 from "../../../assets/diagrams/animated/rate-limiter/layers";
-import s884 from "../../../assets/diagrams/animated/rate-limiter/sliding-estimate";
-import s885 from "../../../assets/diagrams/animated/s3/architecture";
-import s886 from "../../../assets/diagrams/animated/s3/erasure-vs-replication";
-import s887 from "../../../assets/diagrams/animated/s3/key-ranges";
-import s888 from "../../../assets/diagrams/animated/s3/multipart";
-import s889 from "../../../assets/diagrams/animated/s3/put-path";
-import s890 from "../../../assets/diagrams/animated/safety/audit-pipeline";
-import s891 from "../../../assets/diagrams/animated/safety/audit-record";
-import s892 from "../../../assets/diagrams/animated/safety/audit-regulation-map";
-import s893 from "../../../assets/diagrams/animated/safety/bias-counterfactual";
-import s894 from "../../../assets/diagrams/animated/safety/bias-group-rates";
-import s895 from "../../../assets/diagrams/animated/safety/bias-sources";
-import s896 from "../../../assets/diagrams/animated/safety/halluc-action-ladder";
-import s897 from "../../../assets/diagrams/animated/safety/halluc-claim-check";
-import s898 from "../../../assets/diagrams/animated/safety/halluc-detect-methods";
-import s899 from "../../../assets/diagrams/animated/safety/mod-pipeline";
-import s900 from "../../../assets/diagrams/animated/safety/mod-redteam-loop";
-import s901 from "../../../assets/diagrams/animated/safety/mod-threshold";
-import s902 from "../../../assets/diagrams/animated/safety/outval-pipeline";
-import s903 from "../../../assets/diagrams/animated/safety/outval-repair-loop";
-import s904 from "../../../assets/diagrams/animated/safety/outval-streaming";
-import s905 from "../../../assets/diagrams/animated/safety/pii-redaction-path";
-import s906 from "../../../assets/diagrams/animated/safety/pii-where-data-rests";
-import s907 from "../../../assets/diagrams/animated/safety/rai-principle-to-control";
-import s908 from "../../../assets/diagrams/animated/safety/rai-risk-tiering";
-import s909 from "../../../assets/diagrams/animated/safety/rai-spec-vs-intent";
-import s910 from "../../../assets/diagrams/animated/safety/rbac-authz-path";
-import s911 from "../../../assets/diagrams/animated/safety/rbac-confused-deputy";
-import s912 from "../../../assets/diagrams/animated/safety/rbac-model";
-import s913 from "../../../assets/diagrams/animated/serving/batch-cost";
-import s914 from "../../../assets/diagrams/animated/serving/batch-two-paths";
-import s915 from "../../../assets/diagrams/animated/serving/batch-vs-realtime-timeline";
-import s916 from "../../../assets/diagrams/animated/serving/canary-gates";
-import s917 from "../../../assets/diagrams/animated/serving/capacity-break-even";
-import s918 from "../../../assets/diagrams/animated/serving/capacity-funnel";
-import s919 from "../../../assets/diagrams/animated/serving/capacity-peak-vs-average";
-import s920 from "../../../assets/diagrams/animated/serving/cold-start-timeline";
-import s921 from "../../../assets/diagrams/animated/serving/continuous-batching";
-import s922 from "../../../assets/diagrams/animated/serving/cost-levers-ladder";
-import s923 from "../../../assets/diagrams/animated/serving/cost-per-task";
-import s924 from "../../../assets/diagrams/animated/serving/cost-request-path";
-import s925 from "../../../assets/diagrams/animated/serving/deploy-gpu-pod";
-import s926 from "../../../assets/diagrams/animated/serving/deploy-image-and-weights";
-import s927 from "../../../assets/diagrams/animated/serving/deploy-readiness";
-import s928 from "../../../assets/diagrams/animated/serving/edge-cloud-split";
-import s929 from "../../../assets/diagrams/animated/serving/engine-anatomy";
-import s930 from "../../../assets/diagrams/animated/serving/gateway-architecture";
-import s931 from "../../../assets/diagrams/animated/serving/gateway-budgets";
-import s932 from "../../../assets/diagrams/animated/serving/gateway-fallback";
-import s933 from "../../../assets/diagrams/animated/serving/gateway-overhead";
-import s934 from "../../../assets/diagrams/animated/serving/gpu-bin-packing";
-import s935 from "../../../assets/diagrams/animated/serving/gpu-bound-levers";
-import s936 from "../../../assets/diagrams/animated/serving/gpu-prefill-vs-decode";
-import s937 from "../../../assets/diagrams/animated/serving/gpu-priority-queue";
-import s938 from "../../../assets/diagrams/animated/serving/gpu-roofline";
-import s939 from "../../../assets/diagrams/animated/serving/gpu-sharing-modes";
-import s940 from "../../../assets/diagrams/animated/serving/latency-budget";
-import s941 from "../../../assets/diagrams/animated/serving/lb-least-tokens";
-import s942 from "../../../assets/diagrams/animated/serving/lb-prefix-routing";
-import s943 from "../../../assets/diagrams/animated/serving/longctx-kivi-axes";
-import s944 from "../../../assets/diagrams/animated/serving/longctx-kv-quant-memory";
-import s945 from "../../../assets/diagrams/animated/serving/longctx-ring-attention";
-import s946 from "../../../assets/diagrams/animated/serving/paged-kv-cache";
-import s947 from "../../../assets/diagrams/animated/serving/pcache-prefix";
-import s948 from "../../../assets/diagrams/animated/serving/pcache-read-write";
-import s949 from "../../../assets/diagrams/animated/serving/pcache-savings";
-import s950 from "../../../assets/diagrams/animated/serving/pcache-three-caches";
-import s951 from "../../../assets/diagrams/animated/serving/quant-memory";
-import s952 from "../../../assets/diagrams/animated/serving/quant-number-line";
-import s953 from "../../../assets/diagrams/animated/serving/quant-ptq-vs-qat";
-import s954 from "../../../assets/diagrams/animated/serving/ratelimit-backoff";
-import s955 from "../../../assets/diagrams/animated/serving/ratelimit-shed-order";
-import s956 from "../../../assets/diagrams/animated/serving/ratelimit-two-buckets";
-import s957 from "../../../assets/diagrams/animated/serving/region-failover-headroom";
-import s958 from "../../../assets/diagrams/animated/serving/release-bundle";
-import s959 from "../../../assets/diagrams/animated/serving/request-path";
-import s960 from "../../../assets/diagrams/animated/serving/route-by-difficulty";
-import s961 from "../../../assets/diagrams/animated/serving/route-circuit-breaker";
-import s962 from "../../../assets/diagrams/animated/serving/specdec-draft-verify";
-import s963 from "../../../assets/diagrams/animated/serving/specdec-speedup";
-import s964 from "../../../assets/diagrams/animated/serving/stream-cancel";
-import s965 from "../../../assets/diagrams/animated/serving/stream-path";
-import s966 from "../../../assets/diagrams/animated/serving/stream-timeline";
-import s967 from "../../../assets/diagrams/animated/support-agent/architecture";
-import s968 from "../../../assets/diagrams/animated/support-agent/context-window";
-import s969 from "../../../assets/diagrams/animated/support-agent/latency-budget";
-import s970 from "../../../assets/diagrams/animated/support-agent/refund-guard";
-import s971 from "../../../assets/diagrams/animated/support-agent/request-sequence";
-import s972 from "../../../assets/diagrams/animated/support-agent/resolution-funnel";
-import s973 from "../../../assets/diagrams/animated/support-agent/retrieval-funnel";
-import s974 from "../../../assets/diagrams/animated/support-agent/rollout";
-import s975 from "../../../assets/diagrams/animated/ticketmaster/architecture";
-import s976 from "../../../assets/diagrams/animated/ticketmaster/double-sell";
-import s977 from "../../../assets/diagrams/animated/ticketmaster/hold-pay-confirm";
-import s978 from "../../../assets/diagrams/animated/ticketmaster/seat-states";
-import s979 from "../../../assets/diagrams/animated/ticketmaster/waiting-room";
-import s980 from "../../../assets/diagrams/animated/tiktok/architecture";
-import s981 from "../../../assets/diagrams/animated/tiktok/feedback-loop";
-import s982 from "../../../assets/diagrams/animated/tiktok/funnel";
-import s983 from "../../../assets/diagrams/animated/tiktok/latency-budget";
-import s984 from "../../../assets/diagrams/animated/tiktok/prefetch";
-import s985 from "../../../assets/diagrams/animated/tinder/architecture";
-import s986 from "../../../assets/diagrams/animated/tinder/geoshards";
-import s987 from "../../../assets/diagrams/animated/tinder/match-race";
-import s988 from "../../../assets/diagrams/animated/tinder/nudge-push";
-import s989 from "../../../assets/diagrams/animated/transformer/add-and-norm";
-import s990 from "../../../assets/diagrams/animated/transformer/architecture";
-import s991 from "../../../assets/diagrams/animated/transformer/attention-arcs-long-range";
-import s992 from "../../../assets/diagrams/animated/transformer/attention-arcs-two-heads";
-import s993 from "../../../assets/diagrams/animated/transformer/attention-causal-example";
-import s994 from "../../../assets/diagrams/animated/transformer/attention-cost-grid";
-import s995 from "../../../assets/diagrams/animated/transformer/attention-worked-example";
-import s996 from "../../../assets/diagrams/animated/transformer/bert-input-embeddings";
-import s997 from "../../../assets/diagrams/animated/transformer/bert-pretrain-finetune";
-import s998 from "../../../assets/diagrams/animated/transformer/bpe-encode";
-import s999 from "../../../assets/diagrams/animated/transformer/bpe-merges";
-import s1000 from "../../../assets/diagrams/animated/transformer/causal-mask";
-import s1001 from "../../../assets/diagrams/animated/transformer/compute-estimate";
-import s1002 from "../../../assets/diagrams/animated/transformer/context-extension";
-import s1003 from "../../../assets/diagrams/animated/transformer/cross-attention";
-import s1004 from "../../../assets/diagrams/animated/transformer/decoder-only-block";
-import s1005 from "../../../assets/diagrams/animated/transformer/feed-forward";
-import s1006 from "../../../assets/diagrams/animated/transformer/flash-attention-io";
-import s1007 from "../../../assets/diagrams/animated/transformer/input-embedding-sum";
-import s1008 from "../../../assets/diagrams/animated/transformer/kv-cache-budget";
-import s1009 from "../../../assets/diagrams/animated/transformer/kv-cache-generation";
-import s1010 from "../../../assets/diagrams/animated/transformer/kv-cache-growth";
-import s1011 from "../../../assets/diagrams/animated/transformer/mha-gqa-mqa";
-import s1012 from "../../../assets/diagrams/animated/transformer/mlm-masking-rule";
-import s1013 from "../../../assets/diagrams/animated/transformer/moe-balance-loss";
-import s1014 from "../../../assets/diagrams/animated/transformer/moe-capacity";
-import s1015 from "../../../assets/diagrams/animated/transformer/moe-routing";
-import s1016 from "../../../assets/diagrams/animated/transformer/moe-total-vs-active";
-import s1017 from "../../../assets/diagrams/animated/transformer/multi-head";
-import s1018 from "../../../assets/diagrams/animated/transformer/objectives-compared";
-import s1019 from "../../../assets/diagrams/animated/transformer/output-head";
-import s1020 from "../../../assets/diagrams/animated/transformer/parallelism-3d";
-import s1021 from "../../../assets/diagrams/animated/transformer/path-length";
-import s1022 from "../../../assets/diagrams/animated/transformer/pe-heatmap";
-import s1023 from "../../../assets/diagrams/animated/transformer/pe-waves";
-import s1024 from "../../../assets/diagrams/animated/transformer/position-injection";
-import s1025 from "../../../assets/diagrams/animated/transformer/rope-angle-range";
-import s1026 from "../../../assets/diagrams/animated/transformer/rope-rotation";
-import s1027 from "../../../assets/diagrams/animated/transformer/rope-worked-example";
-import s1028 from "../../../assets/diagrams/animated/transformer/scaled-dot-product";
-import s1029 from "../../../assets/diagrams/animated/transformer/serving-stack";
-import s1030 from "../../../assets/diagrams/animated/transformer/softmax-scale";
-import s1031 from "../../../assets/diagrams/animated/transformer/tensor-shapes";
-import s1032 from "../../../assets/diagrams/animated/transformer/three-families";
-import s1033 from "../../../assets/diagrams/animated/transformer/three-masks";
-import s1034 from "../../../assets/diagrams/animated/transformer/tokenizer-pipeline";
-import s1035 from "../../../assets/diagrams/animated/transformer/training-pipeline";
-import s1036 from "../../../assets/diagrams/animated/transformer/training-vs-inference";
-import s1037 from "../../../assets/diagrams/animated/transformer/utf8-bytes";
-import s1038 from "../../../assets/diagrams/animated/twitter/architecture";
-import s1039 from "../../../assets/diagrams/animated/twitter/hybrid-merge";
-import s1040 from "../../../assets/diagrams/animated/twitter/timeline-cache";
-import s1041 from "../../../assets/diagrams/animated/typeahead/architecture";
-import s1042 from "../../../assets/diagrams/animated/typeahead/keystroke-budget";
-import s1043 from "../../../assets/diagrams/animated/typeahead/merge-recent";
-import s1044 from "../../../assets/diagrams/animated/typeahead/structures";
-import s1045 from "../../../assets/diagrams/animated/uber-eats/architecture";
-import s1046 from "../../../assets/diagrams/animated/uber-eats/dispatch-offer";
-import s1047 from "../../../assets/diagrams/animated/uber-eats/hex-search";
-import s1048 from "../../../assets/diagrams/animated/uber-eats/order-states";
-import s1049 from "../../../assets/diagrams/animated/url-shortener/architecture";
-import s1050 from "../../../assets/diagrams/animated/url-shortener/code-options";
-import s1051 from "../../../assets/diagrams/animated/url-shortener/long-tail";
-import s1052 from "../../../assets/diagrams/animated/url-shortener/range-alloc";
-import s1053 from "../../../assets/diagrams/animated/url-shortener/redirect-path";
-import s1054 from "../../../assets/diagrams/animated/user-data-export/architecture";
-import s1055 from "../../../assets/diagrams/animated/user-data-export/batch-scan";
-import s1056 from "../../../assets/diagrams/animated/user-data-export/delivery";
-import s1057 from "../../../assets/diagrams/animated/user-data-export/job-states";
-import s1058 from "../../../assets/diagrams/animated/vending-machine/architecture";
-import s1059 from "../../../assets/diagrams/animated/vending-machine/auth-vend-capture";
-import s1060 from "../../../assets/diagrams/animated/vending-machine/classes";
-import s1061 from "../../../assets/diagrams/animated/vending-machine/states";
-import s1062 from "../../../assets/diagrams/animated/vending-machine/store-forward";
-import s1063 from "../../../assets/diagrams/animated/voice-agent/architecture";
-import s1064 from "../../../assets/diagrams/animated/voice-agent/barge-in";
-import s1065 from "../../../assets/diagrams/animated/voice-agent/context-window";
-import s1066 from "../../../assets/diagrams/animated/voice-agent/latency-budget";
-import s1067 from "../../../assets/diagrams/animated/voice-agent/release-gate";
-import s1068 from "../../../assets/diagrams/animated/voice-agent/telephony-path";
-import s1069 from "../../../assets/diagrams/animated/voice-agent/turn-tradeoff";
-import s1070 from "../../../assets/diagrams/animated/web-crawler/architecture";
-import s1071 from "../../../assets/diagrams/animated/web-crawler/frontier";
-import s1072 from "../../../assets/diagrams/animated/web-crawler/lease-recovery";
-import s1073 from "../../../assets/diagrams/animated/web-crawler/seen-test";
-import s1074 from "../../../assets/diagrams/animated/web-crawler/simhash";
-import s1075 from "../../../assets/diagrams/animated/whatsapp/architecture";
-import s1076 from "../../../assets/diagrams/animated/whatsapp/connection-budget";
-import s1077 from "../../../assets/diagrams/animated/whatsapp/device-fanout";
-import s1078 from "../../../assets/diagrams/animated/whatsapp/offline-queue";
-import s1079 from "../../../assets/diagrams/animated/whatsapp/prekey-session";
-import s1080 from "../../../assets/diagrams/animated/whatsapp/sender-keys";
-import s1081 from "../../../assets/diagrams/animated/youtube/abr-ladder";
-import s1082 from "../../../assets/diagrams/animated/youtube/architecture";
-import s1083 from "../../../assets/diagrams/animated/youtube/transcode-dag";
-import s1084 from "../../../assets/diagrams/animated/youtube/upload-resume";
-import s1085 from "../../../assets/diagrams/animated/zillow/architecture";
-import s1086 from "../../../assets/diagrams/animated/zillow/cluster-zoom";
-import s1087 from "../../../assets/diagrams/animated/zillow/listing-ingest";
-import s1088 from "../../../assets/diagrams/animated/zillow/reverse-match";
-import s1089 from "../../../assets/diagrams/animated/zillow/viewport-query";
+import s802 from "../../../assets/diagrams/animated/rag/chunk-late-chunking";
+import s803 from "../../../assets/diagrams/animated/rag/chunk-overlap";
+import s804 from "../../../assets/diagrams/animated/rag/chunk-size-tradeoff";
+import s805 from "../../../assets/diagrams/animated/rag/chunk-table-atomic";
+import s806 from "../../../assets/diagrams/animated/rag/chunking-strategies";
+import s807 from "../../../assets/diagrams/animated/rag/closed-vs-open-book";
+import s808 from "../../../assets/diagrams/animated/rag/combined-stack";
+import s809 from "../../../assets/diagrams/animated/rag/connectors";
+import s810 from "../../../assets/diagrams/animated/rag/connectors-incremental";
+import s811 from "../../../assets/diagrams/animated/rag/context-cost";
+import s812 from "../../../assets/diagrams/animated/rag/contextual-chunk";
+import s813 from "../../../assets/diagrams/animated/rag/contrastive-training";
+import s814 from "../../../assets/diagrams/animated/rag/corrective-loop";
+import s815 from "../../../assets/diagrams/animated/rag/ctx-assembly";
+import s816 from "../../../assets/diagrams/animated/rag/ctx-budget";
+import s817 from "../../../assets/diagrams/animated/rag/ctx-select-order-compress";
+import s818 from "../../../assets/diagrams/animated/rag/ctx-subagents";
+import s819 from "../../../assets/diagrams/animated/rag/embedding-batch-pipeline";
+import s820 from "../../../assets/diagrams/animated/rag/embedding-space";
+import s821 from "../../../assets/diagrams/animated/rag/eval-loop";
+import s822 from "../../../assets/diagrams/animated/rag/eval-triad";
+import s823 from "../../../assets/diagrams/animated/rag/exact-vs-ann";
+import s824 from "../../../assets/diagrams/animated/rag/failure-map";
+import s825 from "../../../assets/diagrams/animated/rag/filtered-search";
+import s826 from "../../../assets/diagrams/animated/rag/followup-condense";
+import s827 from "../../../assets/diagrams/animated/rag/freshness-pipeline";
+import s828 from "../../../assets/diagrams/animated/rag/ft-retrieval-hard-negatives";
+import s829 from "../../../assets/diagrams/animated/rag/ft-retrieval-inbatch";
+import s830 from "../../../assets/diagrams/animated/rag/ft-retrieval-loop";
+import s831 from "../../../assets/diagrams/animated/rag/graphrag-index";
+import s832 from "../../../assets/diagrams/animated/rag/graphrag-local-vs-global";
+import s833 from "../../../assets/diagrams/animated/rag/halluc-consistency-check";
+import s834 from "../../../assets/diagrams/animated/rag/halluc-grounded-flow";
+import s835 from "../../../assets/diagrams/animated/rag/hnsw-layers";
+import s836 from "../../../assets/diagrams/animated/rag/hybrid-fusion";
+import s837 from "../../../assets/diagrams/animated/rag/hyde";
+import s838 from "../../../assets/diagrams/animated/rag/incremental-reindex";
+import s839 from "../../../assets/diagrams/animated/rag/index-snapshots";
+import s840 from "../../../assets/diagrams/animated/rag/inject-direct-vs-indirect";
+import s841 from "../../../assets/diagrams/animated/rag/inject-exfiltration";
+import s842 from "../../../assets/diagrams/animated/rag/ivf-cells";
+import s843 from "../../../assets/diagrams/animated/rag/keyword-vs-vector";
+import s844 from "../../../assets/diagrams/animated/rag/kg-build-and-query";
+import s845 from "../../../assets/diagrams/animated/rag/kg-ontology";
+import s846 from "../../../assets/diagrams/animated/rag/late-interaction";
+import s847 from "../../../assets/diagrams/animated/rag/lineage";
+import s848 from "../../../assets/diagrams/animated/rag/lost-in-the-middle";
+import s849 from "../../../assets/diagrams/animated/rag/memory-read-write";
+import s850 from "../../../assets/diagrams/animated/rag/memory-types";
+import s851 from "../../../assets/diagrams/animated/rag/meta-enrich-cost";
+import s852 from "../../../assets/diagrams/animated/rag/meta-enrich-pipeline";
+import s853 from "../../../assets/diagrams/animated/rag/meta-question-match";
+import s854 from "../../../assets/diagrams/animated/rag/meta-schema";
+import s855 from "../../../assets/diagrams/animated/rag/meta-selectivity";
+import s856 from "../../../assets/diagrams/animated/rag/multimodal-ingest";
+import s857 from "../../../assets/diagrams/animated/rag/parse-cost-routing";
+import s858 from "../../../assets/diagrams/animated/rag/parse-layout";
+import s859 from "../../../assets/diagrams/animated/rag/parse-reading-order";
+import s860 from "../../../assets/diagrams/animated/rag/parse-table-recovery";
+import s861 from "../../../assets/diagrams/animated/rag/parse-tiers";
+import s862 from "../../../assets/diagrams/animated/rag/permission-sync";
+import s863 from "../../../assets/diagrams/animated/rag/pipeline";
+import s864 from "../../../assets/diagrams/animated/rag/pq-codes";
+import s865 from "../../../assets/diagrams/animated/rag/query-rewriting";
+import s866 from "../../../assets/diagrams/animated/rag/query-routing";
+import s867 from "../../../assets/diagrams/animated/rag/reembed-migration";
+import s868 from "../../../assets/diagrams/animated/rag/rerank-funnel";
+import s869 from "../../../assets/diagrams/animated/rag/retrieval-metrics";
+import s870 from "../../../assets/diagrams/animated/rag/rrf-fusion";
+import s871 from "../../../assets/diagrams/animated/rag/scale-backfill";
+import s872 from "../../../assets/diagrams/animated/rag/scale-funnel";
+import s873 from "../../../assets/diagrams/animated/rag/scale-index-memory";
+import s874 from "../../../assets/diagrams/animated/rag/scale-ladder";
+import s875 from "../../../assets/diagrams/animated/rag/scale-map";
+import s876 from "../../../assets/diagrams/animated/rag/search-ranking-funnel";
+import s877 from "../../../assets/diagrams/animated/rag/search-ranking-losses";
+import s878 from "../../../assets/diagrams/animated/rag/semcache-invalidation";
+import s879 from "../../../assets/diagrams/animated/rag/semcache-request-path";
+import s880 from "../../../assets/diagrams/animated/rag/semcache-threshold";
+import s881 from "../../../assets/diagrams/animated/rag/shared-embedding-space";
+import s882 from "../../../assets/diagrams/animated/rag/similarity-measures";
+import s883 from "../../../assets/diagrams/animated/rag/similarity-topk";
+import s884 from "../../../assets/diagrams/animated/rag/single-shot-vs-agentic";
+import s885 from "../../../assets/diagrams/animated/rag/structured-vs-unstructured-router";
+import s886 from "../../../assets/diagrams/animated/rag/tenant-isolation";
+import s887 from "../../../assets/diagrams/animated/rag/text-to-sql-flow";
+import s888 from "../../../assets/diagrams/animated/rag/three-levers";
+import s889 from "../../../assets/diagrams/animated/rag/vector-truncation";
+import s890 from "../../../assets/diagrams/animated/rag/vector-vs-graph";
+import s891 from "../../../assets/diagrams/animated/rag/vectordb-write-read";
+import s892 from "../../../assets/diagrams/animated/rate-limiter/architecture";
+import s893 from "../../../assets/diagrams/animated/rate-limiter/fail-open";
+import s894 from "../../../assets/diagrams/animated/rate-limiter/layers";
+import s895 from "../../../assets/diagrams/animated/rate-limiter/sliding-estimate";
+import s896 from "../../../assets/diagrams/animated/s3/architecture";
+import s897 from "../../../assets/diagrams/animated/s3/erasure-vs-replication";
+import s898 from "../../../assets/diagrams/animated/s3/key-ranges";
+import s899 from "../../../assets/diagrams/animated/s3/multipart";
+import s900 from "../../../assets/diagrams/animated/s3/put-path";
+import s901 from "../../../assets/diagrams/animated/safety/audit-pipeline";
+import s902 from "../../../assets/diagrams/animated/safety/audit-record";
+import s903 from "../../../assets/diagrams/animated/safety/audit-regulation-map";
+import s904 from "../../../assets/diagrams/animated/safety/bias-counterfactual";
+import s905 from "../../../assets/diagrams/animated/safety/bias-group-rates";
+import s906 from "../../../assets/diagrams/animated/safety/bias-sources";
+import s907 from "../../../assets/diagrams/animated/safety/halluc-action-ladder";
+import s908 from "../../../assets/diagrams/animated/safety/halluc-claim-check";
+import s909 from "../../../assets/diagrams/animated/safety/halluc-detect-methods";
+import s910 from "../../../assets/diagrams/animated/safety/mod-pipeline";
+import s911 from "../../../assets/diagrams/animated/safety/mod-redteam-loop";
+import s912 from "../../../assets/diagrams/animated/safety/mod-threshold";
+import s913 from "../../../assets/diagrams/animated/safety/outval-pipeline";
+import s914 from "../../../assets/diagrams/animated/safety/outval-repair-loop";
+import s915 from "../../../assets/diagrams/animated/safety/outval-streaming";
+import s916 from "../../../assets/diagrams/animated/safety/pii-redaction-path";
+import s917 from "../../../assets/diagrams/animated/safety/pii-where-data-rests";
+import s918 from "../../../assets/diagrams/animated/safety/rai-principle-to-control";
+import s919 from "../../../assets/diagrams/animated/safety/rai-risk-tiering";
+import s920 from "../../../assets/diagrams/animated/safety/rai-spec-vs-intent";
+import s921 from "../../../assets/diagrams/animated/safety/rbac-authz-path";
+import s922 from "../../../assets/diagrams/animated/safety/rbac-confused-deputy";
+import s923 from "../../../assets/diagrams/animated/safety/rbac-model";
+import s924 from "../../../assets/diagrams/animated/serving/batch-cost";
+import s925 from "../../../assets/diagrams/animated/serving/batch-two-paths";
+import s926 from "../../../assets/diagrams/animated/serving/batch-vs-realtime-timeline";
+import s927 from "../../../assets/diagrams/animated/serving/canary-gates";
+import s928 from "../../../assets/diagrams/animated/serving/capacity-break-even";
+import s929 from "../../../assets/diagrams/animated/serving/capacity-funnel";
+import s930 from "../../../assets/diagrams/animated/serving/capacity-peak-vs-average";
+import s931 from "../../../assets/diagrams/animated/serving/cold-start-timeline";
+import s932 from "../../../assets/diagrams/animated/serving/continuous-batching";
+import s933 from "../../../assets/diagrams/animated/serving/cost-levers-ladder";
+import s934 from "../../../assets/diagrams/animated/serving/cost-per-task";
+import s935 from "../../../assets/diagrams/animated/serving/cost-request-path";
+import s936 from "../../../assets/diagrams/animated/serving/deploy-gpu-pod";
+import s937 from "../../../assets/diagrams/animated/serving/deploy-image-and-weights";
+import s938 from "../../../assets/diagrams/animated/serving/deploy-readiness";
+import s939 from "../../../assets/diagrams/animated/serving/edge-cloud-split";
+import s940 from "../../../assets/diagrams/animated/serving/engine-anatomy";
+import s941 from "../../../assets/diagrams/animated/serving/gateway-architecture";
+import s942 from "../../../assets/diagrams/animated/serving/gateway-budgets";
+import s943 from "../../../assets/diagrams/animated/serving/gateway-fallback";
+import s944 from "../../../assets/diagrams/animated/serving/gateway-overhead";
+import s945 from "../../../assets/diagrams/animated/serving/gpu-bin-packing";
+import s946 from "../../../assets/diagrams/animated/serving/gpu-bound-levers";
+import s947 from "../../../assets/diagrams/animated/serving/gpu-prefill-vs-decode";
+import s948 from "../../../assets/diagrams/animated/serving/gpu-priority-queue";
+import s949 from "../../../assets/diagrams/animated/serving/gpu-roofline";
+import s950 from "../../../assets/diagrams/animated/serving/gpu-sharing-modes";
+import s951 from "../../../assets/diagrams/animated/serving/latency-budget";
+import s952 from "../../../assets/diagrams/animated/serving/lb-least-tokens";
+import s953 from "../../../assets/diagrams/animated/serving/lb-prefix-routing";
+import s954 from "../../../assets/diagrams/animated/serving/longctx-kivi-axes";
+import s955 from "../../../assets/diagrams/animated/serving/longctx-kv-quant-memory";
+import s956 from "../../../assets/diagrams/animated/serving/longctx-ring-attention";
+import s957 from "../../../assets/diagrams/animated/serving/paged-kv-cache";
+import s958 from "../../../assets/diagrams/animated/serving/pcache-prefix";
+import s959 from "../../../assets/diagrams/animated/serving/pcache-read-write";
+import s960 from "../../../assets/diagrams/animated/serving/pcache-savings";
+import s961 from "../../../assets/diagrams/animated/serving/pcache-three-caches";
+import s962 from "../../../assets/diagrams/animated/serving/quant-memory";
+import s963 from "../../../assets/diagrams/animated/serving/quant-number-line";
+import s964 from "../../../assets/diagrams/animated/serving/quant-ptq-vs-qat";
+import s965 from "../../../assets/diagrams/animated/serving/ratelimit-backoff";
+import s966 from "../../../assets/diagrams/animated/serving/ratelimit-shed-order";
+import s967 from "../../../assets/diagrams/animated/serving/ratelimit-two-buckets";
+import s968 from "../../../assets/diagrams/animated/serving/region-failover-headroom";
+import s969 from "../../../assets/diagrams/animated/serving/release-bundle";
+import s970 from "../../../assets/diagrams/animated/serving/request-path";
+import s971 from "../../../assets/diagrams/animated/serving/route-by-difficulty";
+import s972 from "../../../assets/diagrams/animated/serving/route-circuit-breaker";
+import s973 from "../../../assets/diagrams/animated/serving/specdec-draft-verify";
+import s974 from "../../../assets/diagrams/animated/serving/specdec-speedup";
+import s975 from "../../../assets/diagrams/animated/serving/stream-cancel";
+import s976 from "../../../assets/diagrams/animated/serving/stream-path";
+import s977 from "../../../assets/diagrams/animated/serving/stream-timeline";
+import s978 from "../../../assets/diagrams/animated/support-agent/architecture";
+import s979 from "../../../assets/diagrams/animated/support-agent/context-window";
+import s980 from "../../../assets/diagrams/animated/support-agent/latency-budget";
+import s981 from "../../../assets/diagrams/animated/support-agent/refund-guard";
+import s982 from "../../../assets/diagrams/animated/support-agent/request-sequence";
+import s983 from "../../../assets/diagrams/animated/support-agent/resolution-funnel";
+import s984 from "../../../assets/diagrams/animated/support-agent/retrieval-funnel";
+import s985 from "../../../assets/diagrams/animated/support-agent/rollout";
+import s986 from "../../../assets/diagrams/animated/ticketmaster/architecture";
+import s987 from "../../../assets/diagrams/animated/ticketmaster/double-sell";
+import s988 from "../../../assets/diagrams/animated/ticketmaster/hold-pay-confirm";
+import s989 from "../../../assets/diagrams/animated/ticketmaster/seat-states";
+import s990 from "../../../assets/diagrams/animated/ticketmaster/waiting-room";
+import s991 from "../../../assets/diagrams/animated/tiktok/architecture";
+import s992 from "../../../assets/diagrams/animated/tiktok/feedback-loop";
+import s993 from "../../../assets/diagrams/animated/tiktok/funnel";
+import s994 from "../../../assets/diagrams/animated/tiktok/latency-budget";
+import s995 from "../../../assets/diagrams/animated/tiktok/prefetch";
+import s996 from "../../../assets/diagrams/animated/tinder/architecture";
+import s997 from "../../../assets/diagrams/animated/tinder/geoshards";
+import s998 from "../../../assets/diagrams/animated/tinder/match-race";
+import s999 from "../../../assets/diagrams/animated/tinder/nudge-push";
+import s1000 from "../../../assets/diagrams/animated/transformer/add-and-norm";
+import s1001 from "../../../assets/diagrams/animated/transformer/architecture";
+import s1002 from "../../../assets/diagrams/animated/transformer/attention-arcs-long-range";
+import s1003 from "../../../assets/diagrams/animated/transformer/attention-arcs-two-heads";
+import s1004 from "../../../assets/diagrams/animated/transformer/attention-causal-example";
+import s1005 from "../../../assets/diagrams/animated/transformer/attention-cost-grid";
+import s1006 from "../../../assets/diagrams/animated/transformer/attention-worked-example";
+import s1007 from "../../../assets/diagrams/animated/transformer/bert-input-embeddings";
+import s1008 from "../../../assets/diagrams/animated/transformer/bert-pretrain-finetune";
+import s1009 from "../../../assets/diagrams/animated/transformer/bpe-encode";
+import s1010 from "../../../assets/diagrams/animated/transformer/bpe-merges";
+import s1011 from "../../../assets/diagrams/animated/transformer/causal-mask";
+import s1012 from "../../../assets/diagrams/animated/transformer/compute-estimate";
+import s1013 from "../../../assets/diagrams/animated/transformer/context-extension";
+import s1014 from "../../../assets/diagrams/animated/transformer/cross-attention";
+import s1015 from "../../../assets/diagrams/animated/transformer/decoder-only-block";
+import s1016 from "../../../assets/diagrams/animated/transformer/feed-forward";
+import s1017 from "../../../assets/diagrams/animated/transformer/flash-attention-io";
+import s1018 from "../../../assets/diagrams/animated/transformer/input-embedding-sum";
+import s1019 from "../../../assets/diagrams/animated/transformer/kv-cache-budget";
+import s1020 from "../../../assets/diagrams/animated/transformer/kv-cache-generation";
+import s1021 from "../../../assets/diagrams/animated/transformer/kv-cache-growth";
+import s1022 from "../../../assets/diagrams/animated/transformer/mha-gqa-mqa";
+import s1023 from "../../../assets/diagrams/animated/transformer/mlm-masking-rule";
+import s1024 from "../../../assets/diagrams/animated/transformer/moe-balance-loss";
+import s1025 from "../../../assets/diagrams/animated/transformer/moe-capacity";
+import s1026 from "../../../assets/diagrams/animated/transformer/moe-routing";
+import s1027 from "../../../assets/diagrams/animated/transformer/moe-total-vs-active";
+import s1028 from "../../../assets/diagrams/animated/transformer/multi-head";
+import s1029 from "../../../assets/diagrams/animated/transformer/objectives-compared";
+import s1030 from "../../../assets/diagrams/animated/transformer/output-head";
+import s1031 from "../../../assets/diagrams/animated/transformer/parallelism-3d";
+import s1032 from "../../../assets/diagrams/animated/transformer/path-length";
+import s1033 from "../../../assets/diagrams/animated/transformer/pe-heatmap";
+import s1034 from "../../../assets/diagrams/animated/transformer/pe-waves";
+import s1035 from "../../../assets/diagrams/animated/transformer/position-injection";
+import s1036 from "../../../assets/diagrams/animated/transformer/rope-angle-range";
+import s1037 from "../../../assets/diagrams/animated/transformer/rope-rotation";
+import s1038 from "../../../assets/diagrams/animated/transformer/rope-worked-example";
+import s1039 from "../../../assets/diagrams/animated/transformer/scaled-dot-product";
+import s1040 from "../../../assets/diagrams/animated/transformer/serving-stack";
+import s1041 from "../../../assets/diagrams/animated/transformer/softmax-scale";
+import s1042 from "../../../assets/diagrams/animated/transformer/tensor-shapes";
+import s1043 from "../../../assets/diagrams/animated/transformer/three-families";
+import s1044 from "../../../assets/diagrams/animated/transformer/three-masks";
+import s1045 from "../../../assets/diagrams/animated/transformer/tokenizer-pipeline";
+import s1046 from "../../../assets/diagrams/animated/transformer/training-pipeline";
+import s1047 from "../../../assets/diagrams/animated/transformer/training-vs-inference";
+import s1048 from "../../../assets/diagrams/animated/transformer/utf8-bytes";
+import s1049 from "../../../assets/diagrams/animated/twitter/architecture";
+import s1050 from "../../../assets/diagrams/animated/twitter/hybrid-merge";
+import s1051 from "../../../assets/diagrams/animated/twitter/timeline-cache";
+import s1052 from "../../../assets/diagrams/animated/typeahead/architecture";
+import s1053 from "../../../assets/diagrams/animated/typeahead/keystroke-budget";
+import s1054 from "../../../assets/diagrams/animated/typeahead/merge-recent";
+import s1055 from "../../../assets/diagrams/animated/typeahead/structures";
+import s1056 from "../../../assets/diagrams/animated/uber-eats/architecture";
+import s1057 from "../../../assets/diagrams/animated/uber-eats/dispatch-offer";
+import s1058 from "../../../assets/diagrams/animated/uber-eats/hex-search";
+import s1059 from "../../../assets/diagrams/animated/uber-eats/order-states";
+import s1060 from "../../../assets/diagrams/animated/url-shortener/architecture";
+import s1061 from "../../../assets/diagrams/animated/url-shortener/code-options";
+import s1062 from "../../../assets/diagrams/animated/url-shortener/long-tail";
+import s1063 from "../../../assets/diagrams/animated/url-shortener/range-alloc";
+import s1064 from "../../../assets/diagrams/animated/url-shortener/redirect-path";
+import s1065 from "../../../assets/diagrams/animated/user-data-export/architecture";
+import s1066 from "../../../assets/diagrams/animated/user-data-export/batch-scan";
+import s1067 from "../../../assets/diagrams/animated/user-data-export/delivery";
+import s1068 from "../../../assets/diagrams/animated/user-data-export/job-states";
+import s1069 from "../../../assets/diagrams/animated/vending-machine/architecture";
+import s1070 from "../../../assets/diagrams/animated/vending-machine/auth-vend-capture";
+import s1071 from "../../../assets/diagrams/animated/vending-machine/classes";
+import s1072 from "../../../assets/diagrams/animated/vending-machine/states";
+import s1073 from "../../../assets/diagrams/animated/vending-machine/store-forward";
+import s1074 from "../../../assets/diagrams/animated/voice-agent/architecture";
+import s1075 from "../../../assets/diagrams/animated/voice-agent/barge-in";
+import s1076 from "../../../assets/diagrams/animated/voice-agent/context-window";
+import s1077 from "../../../assets/diagrams/animated/voice-agent/latency-budget";
+import s1078 from "../../../assets/diagrams/animated/voice-agent/release-gate";
+import s1079 from "../../../assets/diagrams/animated/voice-agent/telephony-path";
+import s1080 from "../../../assets/diagrams/animated/voice-agent/turn-tradeoff";
+import s1081 from "../../../assets/diagrams/animated/web-crawler/architecture";
+import s1082 from "../../../assets/diagrams/animated/web-crawler/frontier";
+import s1083 from "../../../assets/diagrams/animated/web-crawler/lease-recovery";
+import s1084 from "../../../assets/diagrams/animated/web-crawler/seen-test";
+import s1085 from "../../../assets/diagrams/animated/web-crawler/simhash";
+import s1086 from "../../../assets/diagrams/animated/whatsapp/architecture";
+import s1087 from "../../../assets/diagrams/animated/whatsapp/connection-budget";
+import s1088 from "../../../assets/diagrams/animated/whatsapp/device-fanout";
+import s1089 from "../../../assets/diagrams/animated/whatsapp/offline-queue";
+import s1090 from "../../../assets/diagrams/animated/whatsapp/prekey-session";
+import s1091 from "../../../assets/diagrams/animated/whatsapp/sender-keys";
+import s1092 from "../../../assets/diagrams/animated/youtube/abr-ladder";
+import s1093 from "../../../assets/diagrams/animated/youtube/architecture";
+import s1094 from "../../../assets/diagrams/animated/youtube/transcode-dag";
+import s1095 from "../../../assets/diagrams/animated/youtube/upload-resume";
+import s1096 from "../../../assets/diagrams/animated/zillow/architecture";
+import s1097 from "../../../assets/diagrams/animated/zillow/cluster-zoom";
+import s1098 from "../../../assets/diagrams/animated/zillow/listing-ingest";
+import s1099 from "../../../assets/diagrams/animated/zillow/reverse-match";
+import s1100 from "../../../assets/diagrams/animated/zillow/viewport-query";
 
 export const ANIMATED_SPECS: Record<string, AnySpec> = {
   "diagrams/animated/agents/a2a-discovery": s0,
@@ -1896,292 +1907,303 @@ export const ANIMATED_SPECS: Record<string, AnySpec> = {
   "diagrams/animated/rag/agentic-loop": s799,
   "diagrams/animated/rag/bi-vs-cross-encoder": s800,
   "diagrams/animated/rag/choose-approach": s801,
-  "diagrams/animated/rag/chunk-overlap": s802,
-  "diagrams/animated/rag/chunk-size-tradeoff": s803,
-  "diagrams/animated/rag/chunking-strategies": s804,
-  "diagrams/animated/rag/closed-vs-open-book": s805,
-  "diagrams/animated/rag/combined-stack": s806,
-  "diagrams/animated/rag/connectors": s807,
-  "diagrams/animated/rag/connectors-incremental": s808,
-  "diagrams/animated/rag/context-cost": s809,
-  "diagrams/animated/rag/contextual-chunk": s810,
-  "diagrams/animated/rag/contrastive-training": s811,
-  "diagrams/animated/rag/corrective-loop": s812,
-  "diagrams/animated/rag/ctx-assembly": s813,
-  "diagrams/animated/rag/ctx-budget": s814,
-  "diagrams/animated/rag/ctx-select-order-compress": s815,
-  "diagrams/animated/rag/ctx-subagents": s816,
-  "diagrams/animated/rag/embedding-batch-pipeline": s817,
-  "diagrams/animated/rag/embedding-space": s818,
-  "diagrams/animated/rag/eval-loop": s819,
-  "diagrams/animated/rag/eval-triad": s820,
-  "diagrams/animated/rag/exact-vs-ann": s821,
-  "diagrams/animated/rag/failure-map": s822,
-  "diagrams/animated/rag/filtered-search": s823,
-  "diagrams/animated/rag/followup-condense": s824,
-  "diagrams/animated/rag/freshness-pipeline": s825,
-  "diagrams/animated/rag/ft-retrieval-hard-negatives": s826,
-  "diagrams/animated/rag/ft-retrieval-inbatch": s827,
-  "diagrams/animated/rag/ft-retrieval-loop": s828,
-  "diagrams/animated/rag/graphrag-index": s829,
-  "diagrams/animated/rag/graphrag-local-vs-global": s830,
-  "diagrams/animated/rag/halluc-consistency-check": s831,
-  "diagrams/animated/rag/halluc-grounded-flow": s832,
-  "diagrams/animated/rag/hnsw-layers": s833,
-  "diagrams/animated/rag/hybrid-fusion": s834,
-  "diagrams/animated/rag/hyde": s835,
-  "diagrams/animated/rag/incremental-reindex": s836,
-  "diagrams/animated/rag/index-snapshots": s837,
-  "diagrams/animated/rag/inject-direct-vs-indirect": s838,
-  "diagrams/animated/rag/inject-exfiltration": s839,
-  "diagrams/animated/rag/ivf-cells": s840,
-  "diagrams/animated/rag/keyword-vs-vector": s841,
-  "diagrams/animated/rag/kg-build-and-query": s842,
-  "diagrams/animated/rag/kg-ontology": s843,
-  "diagrams/animated/rag/late-interaction": s844,
-  "diagrams/animated/rag/lineage": s845,
-  "diagrams/animated/rag/lost-in-the-middle": s846,
-  "diagrams/animated/rag/memory-read-write": s847,
-  "diagrams/animated/rag/memory-types": s848,
-  "diagrams/animated/rag/multimodal-ingest": s849,
-  "diagrams/animated/rag/parse-layout": s850,
-  "diagrams/animated/rag/permission-sync": s851,
-  "diagrams/animated/rag/pipeline": s852,
-  "diagrams/animated/rag/pq-codes": s853,
-  "diagrams/animated/rag/query-rewriting": s854,
-  "diagrams/animated/rag/query-routing": s855,
-  "diagrams/animated/rag/reembed-migration": s856,
-  "diagrams/animated/rag/rerank-funnel": s857,
-  "diagrams/animated/rag/retrieval-metrics": s858,
-  "diagrams/animated/rag/rrf-fusion": s859,
-  "diagrams/animated/rag/scale-backfill": s860,
-  "diagrams/animated/rag/scale-funnel": s861,
-  "diagrams/animated/rag/scale-index-memory": s862,
-  "diagrams/animated/rag/scale-ladder": s863,
-  "diagrams/animated/rag/scale-map": s864,
-  "diagrams/animated/rag/search-ranking-funnel": s865,
-  "diagrams/animated/rag/search-ranking-losses": s866,
-  "diagrams/animated/rag/semcache-invalidation": s867,
-  "diagrams/animated/rag/semcache-request-path": s868,
-  "diagrams/animated/rag/semcache-threshold": s869,
-  "diagrams/animated/rag/shared-embedding-space": s870,
-  "diagrams/animated/rag/similarity-measures": s871,
-  "diagrams/animated/rag/similarity-topk": s872,
-  "diagrams/animated/rag/single-shot-vs-agentic": s873,
-  "diagrams/animated/rag/structured-vs-unstructured-router": s874,
-  "diagrams/animated/rag/tenant-isolation": s875,
-  "diagrams/animated/rag/text-to-sql-flow": s876,
-  "diagrams/animated/rag/three-levers": s877,
-  "diagrams/animated/rag/vector-truncation": s878,
-  "diagrams/animated/rag/vector-vs-graph": s879,
-  "diagrams/animated/rag/vectordb-write-read": s880,
-  "diagrams/animated/rate-limiter/architecture": s881,
-  "diagrams/animated/rate-limiter/fail-open": s882,
-  "diagrams/animated/rate-limiter/layers": s883,
-  "diagrams/animated/rate-limiter/sliding-estimate": s884,
-  "diagrams/animated/s3/architecture": s885,
-  "diagrams/animated/s3/erasure-vs-replication": s886,
-  "diagrams/animated/s3/key-ranges": s887,
-  "diagrams/animated/s3/multipart": s888,
-  "diagrams/animated/s3/put-path": s889,
-  "diagrams/animated/safety/audit-pipeline": s890,
-  "diagrams/animated/safety/audit-record": s891,
-  "diagrams/animated/safety/audit-regulation-map": s892,
-  "diagrams/animated/safety/bias-counterfactual": s893,
-  "diagrams/animated/safety/bias-group-rates": s894,
-  "diagrams/animated/safety/bias-sources": s895,
-  "diagrams/animated/safety/halluc-action-ladder": s896,
-  "diagrams/animated/safety/halluc-claim-check": s897,
-  "diagrams/animated/safety/halluc-detect-methods": s898,
-  "diagrams/animated/safety/mod-pipeline": s899,
-  "diagrams/animated/safety/mod-redteam-loop": s900,
-  "diagrams/animated/safety/mod-threshold": s901,
-  "diagrams/animated/safety/outval-pipeline": s902,
-  "diagrams/animated/safety/outval-repair-loop": s903,
-  "diagrams/animated/safety/outval-streaming": s904,
-  "diagrams/animated/safety/pii-redaction-path": s905,
-  "diagrams/animated/safety/pii-where-data-rests": s906,
-  "diagrams/animated/safety/rai-principle-to-control": s907,
-  "diagrams/animated/safety/rai-risk-tiering": s908,
-  "diagrams/animated/safety/rai-spec-vs-intent": s909,
-  "diagrams/animated/safety/rbac-authz-path": s910,
-  "diagrams/animated/safety/rbac-confused-deputy": s911,
-  "diagrams/animated/safety/rbac-model": s912,
-  "diagrams/animated/serving/batch-cost": s913,
-  "diagrams/animated/serving/batch-two-paths": s914,
-  "diagrams/animated/serving/batch-vs-realtime-timeline": s915,
-  "diagrams/animated/serving/canary-gates": s916,
-  "diagrams/animated/serving/capacity-break-even": s917,
-  "diagrams/animated/serving/capacity-funnel": s918,
-  "diagrams/animated/serving/capacity-peak-vs-average": s919,
-  "diagrams/animated/serving/cold-start-timeline": s920,
-  "diagrams/animated/serving/continuous-batching": s921,
-  "diagrams/animated/serving/cost-levers-ladder": s922,
-  "diagrams/animated/serving/cost-per-task": s923,
-  "diagrams/animated/serving/cost-request-path": s924,
-  "diagrams/animated/serving/deploy-gpu-pod": s925,
-  "diagrams/animated/serving/deploy-image-and-weights": s926,
-  "diagrams/animated/serving/deploy-readiness": s927,
-  "diagrams/animated/serving/edge-cloud-split": s928,
-  "diagrams/animated/serving/engine-anatomy": s929,
-  "diagrams/animated/serving/gateway-architecture": s930,
-  "diagrams/animated/serving/gateway-budgets": s931,
-  "diagrams/animated/serving/gateway-fallback": s932,
-  "diagrams/animated/serving/gateway-overhead": s933,
-  "diagrams/animated/serving/gpu-bin-packing": s934,
-  "diagrams/animated/serving/gpu-bound-levers": s935,
-  "diagrams/animated/serving/gpu-prefill-vs-decode": s936,
-  "diagrams/animated/serving/gpu-priority-queue": s937,
-  "diagrams/animated/serving/gpu-roofline": s938,
-  "diagrams/animated/serving/gpu-sharing-modes": s939,
-  "diagrams/animated/serving/latency-budget": s940,
-  "diagrams/animated/serving/lb-least-tokens": s941,
-  "diagrams/animated/serving/lb-prefix-routing": s942,
-  "diagrams/animated/serving/longctx-kivi-axes": s943,
-  "diagrams/animated/serving/longctx-kv-quant-memory": s944,
-  "diagrams/animated/serving/longctx-ring-attention": s945,
-  "diagrams/animated/serving/paged-kv-cache": s946,
-  "diagrams/animated/serving/pcache-prefix": s947,
-  "diagrams/animated/serving/pcache-read-write": s948,
-  "diagrams/animated/serving/pcache-savings": s949,
-  "diagrams/animated/serving/pcache-three-caches": s950,
-  "diagrams/animated/serving/quant-memory": s951,
-  "diagrams/animated/serving/quant-number-line": s952,
-  "diagrams/animated/serving/quant-ptq-vs-qat": s953,
-  "diagrams/animated/serving/ratelimit-backoff": s954,
-  "diagrams/animated/serving/ratelimit-shed-order": s955,
-  "diagrams/animated/serving/ratelimit-two-buckets": s956,
-  "diagrams/animated/serving/region-failover-headroom": s957,
-  "diagrams/animated/serving/release-bundle": s958,
-  "diagrams/animated/serving/request-path": s959,
-  "diagrams/animated/serving/route-by-difficulty": s960,
-  "diagrams/animated/serving/route-circuit-breaker": s961,
-  "diagrams/animated/serving/specdec-draft-verify": s962,
-  "diagrams/animated/serving/specdec-speedup": s963,
-  "diagrams/animated/serving/stream-cancel": s964,
-  "diagrams/animated/serving/stream-path": s965,
-  "diagrams/animated/serving/stream-timeline": s966,
-  "diagrams/animated/support-agent/architecture": s967,
-  "diagrams/animated/support-agent/context-window": s968,
-  "diagrams/animated/support-agent/latency-budget": s969,
-  "diagrams/animated/support-agent/refund-guard": s970,
-  "diagrams/animated/support-agent/request-sequence": s971,
-  "diagrams/animated/support-agent/resolution-funnel": s972,
-  "diagrams/animated/support-agent/retrieval-funnel": s973,
-  "diagrams/animated/support-agent/rollout": s974,
-  "diagrams/animated/ticketmaster/architecture": s975,
-  "diagrams/animated/ticketmaster/double-sell": s976,
-  "diagrams/animated/ticketmaster/hold-pay-confirm": s977,
-  "diagrams/animated/ticketmaster/seat-states": s978,
-  "diagrams/animated/ticketmaster/waiting-room": s979,
-  "diagrams/animated/tiktok/architecture": s980,
-  "diagrams/animated/tiktok/feedback-loop": s981,
-  "diagrams/animated/tiktok/funnel": s982,
-  "diagrams/animated/tiktok/latency-budget": s983,
-  "diagrams/animated/tiktok/prefetch": s984,
-  "diagrams/animated/tinder/architecture": s985,
-  "diagrams/animated/tinder/geoshards": s986,
-  "diagrams/animated/tinder/match-race": s987,
-  "diagrams/animated/tinder/nudge-push": s988,
-  "diagrams/animated/transformer/add-and-norm": s989,
-  "diagrams/animated/transformer/architecture": s990,
-  "diagrams/animated/transformer/attention-arcs-long-range": s991,
-  "diagrams/animated/transformer/attention-arcs-two-heads": s992,
-  "diagrams/animated/transformer/attention-causal-example": s993,
-  "diagrams/animated/transformer/attention-cost-grid": s994,
-  "diagrams/animated/transformer/attention-worked-example": s995,
-  "diagrams/animated/transformer/bert-input-embeddings": s996,
-  "diagrams/animated/transformer/bert-pretrain-finetune": s997,
-  "diagrams/animated/transformer/bpe-encode": s998,
-  "diagrams/animated/transformer/bpe-merges": s999,
-  "diagrams/animated/transformer/causal-mask": s1000,
-  "diagrams/animated/transformer/compute-estimate": s1001,
-  "diagrams/animated/transformer/context-extension": s1002,
-  "diagrams/animated/transformer/cross-attention": s1003,
-  "diagrams/animated/transformer/decoder-only-block": s1004,
-  "diagrams/animated/transformer/feed-forward": s1005,
-  "diagrams/animated/transformer/flash-attention-io": s1006,
-  "diagrams/animated/transformer/input-embedding-sum": s1007,
-  "diagrams/animated/transformer/kv-cache-budget": s1008,
-  "diagrams/animated/transformer/kv-cache-generation": s1009,
-  "diagrams/animated/transformer/kv-cache-growth": s1010,
-  "diagrams/animated/transformer/mha-gqa-mqa": s1011,
-  "diagrams/animated/transformer/mlm-masking-rule": s1012,
-  "diagrams/animated/transformer/moe-balance-loss": s1013,
-  "diagrams/animated/transformer/moe-capacity": s1014,
-  "diagrams/animated/transformer/moe-routing": s1015,
-  "diagrams/animated/transformer/moe-total-vs-active": s1016,
-  "diagrams/animated/transformer/multi-head": s1017,
-  "diagrams/animated/transformer/objectives-compared": s1018,
-  "diagrams/animated/transformer/output-head": s1019,
-  "diagrams/animated/transformer/parallelism-3d": s1020,
-  "diagrams/animated/transformer/path-length": s1021,
-  "diagrams/animated/transformer/pe-heatmap": s1022,
-  "diagrams/animated/transformer/pe-waves": s1023,
-  "diagrams/animated/transformer/position-injection": s1024,
-  "diagrams/animated/transformer/rope-angle-range": s1025,
-  "diagrams/animated/transformer/rope-rotation": s1026,
-  "diagrams/animated/transformer/rope-worked-example": s1027,
-  "diagrams/animated/transformer/scaled-dot-product": s1028,
-  "diagrams/animated/transformer/serving-stack": s1029,
-  "diagrams/animated/transformer/softmax-scale": s1030,
-  "diagrams/animated/transformer/tensor-shapes": s1031,
-  "diagrams/animated/transformer/three-families": s1032,
-  "diagrams/animated/transformer/three-masks": s1033,
-  "diagrams/animated/transformer/tokenizer-pipeline": s1034,
-  "diagrams/animated/transformer/training-pipeline": s1035,
-  "diagrams/animated/transformer/training-vs-inference": s1036,
-  "diagrams/animated/transformer/utf8-bytes": s1037,
-  "diagrams/animated/twitter/architecture": s1038,
-  "diagrams/animated/twitter/hybrid-merge": s1039,
-  "diagrams/animated/twitter/timeline-cache": s1040,
-  "diagrams/animated/typeahead/architecture": s1041,
-  "diagrams/animated/typeahead/keystroke-budget": s1042,
-  "diagrams/animated/typeahead/merge-recent": s1043,
-  "diagrams/animated/typeahead/structures": s1044,
-  "diagrams/animated/uber-eats/architecture": s1045,
-  "diagrams/animated/uber-eats/dispatch-offer": s1046,
-  "diagrams/animated/uber-eats/hex-search": s1047,
-  "diagrams/animated/uber-eats/order-states": s1048,
-  "diagrams/animated/url-shortener/architecture": s1049,
-  "diagrams/animated/url-shortener/code-options": s1050,
-  "diagrams/animated/url-shortener/long-tail": s1051,
-  "diagrams/animated/url-shortener/range-alloc": s1052,
-  "diagrams/animated/url-shortener/redirect-path": s1053,
-  "diagrams/animated/user-data-export/architecture": s1054,
-  "diagrams/animated/user-data-export/batch-scan": s1055,
-  "diagrams/animated/user-data-export/delivery": s1056,
-  "diagrams/animated/user-data-export/job-states": s1057,
-  "diagrams/animated/vending-machine/architecture": s1058,
-  "diagrams/animated/vending-machine/auth-vend-capture": s1059,
-  "diagrams/animated/vending-machine/classes": s1060,
-  "diagrams/animated/vending-machine/states": s1061,
-  "diagrams/animated/vending-machine/store-forward": s1062,
-  "diagrams/animated/voice-agent/architecture": s1063,
-  "diagrams/animated/voice-agent/barge-in": s1064,
-  "diagrams/animated/voice-agent/context-window": s1065,
-  "diagrams/animated/voice-agent/latency-budget": s1066,
-  "diagrams/animated/voice-agent/release-gate": s1067,
-  "diagrams/animated/voice-agent/telephony-path": s1068,
-  "diagrams/animated/voice-agent/turn-tradeoff": s1069,
-  "diagrams/animated/web-crawler/architecture": s1070,
-  "diagrams/animated/web-crawler/frontier": s1071,
-  "diagrams/animated/web-crawler/lease-recovery": s1072,
-  "diagrams/animated/web-crawler/seen-test": s1073,
-  "diagrams/animated/web-crawler/simhash": s1074,
-  "diagrams/animated/whatsapp/architecture": s1075,
-  "diagrams/animated/whatsapp/connection-budget": s1076,
-  "diagrams/animated/whatsapp/device-fanout": s1077,
-  "diagrams/animated/whatsapp/offline-queue": s1078,
-  "diagrams/animated/whatsapp/prekey-session": s1079,
-  "diagrams/animated/whatsapp/sender-keys": s1080,
-  "diagrams/animated/youtube/abr-ladder": s1081,
-  "diagrams/animated/youtube/architecture": s1082,
-  "diagrams/animated/youtube/transcode-dag": s1083,
-  "diagrams/animated/youtube/upload-resume": s1084,
-  "diagrams/animated/zillow/architecture": s1085,
-  "diagrams/animated/zillow/cluster-zoom": s1086,
-  "diagrams/animated/zillow/listing-ingest": s1087,
-  "diagrams/animated/zillow/reverse-match": s1088,
-  "diagrams/animated/zillow/viewport-query": s1089,
+  "diagrams/animated/rag/chunk-late-chunking": s802,
+  "diagrams/animated/rag/chunk-overlap": s803,
+  "diagrams/animated/rag/chunk-size-tradeoff": s804,
+  "diagrams/animated/rag/chunk-table-atomic": s805,
+  "diagrams/animated/rag/chunking-strategies": s806,
+  "diagrams/animated/rag/closed-vs-open-book": s807,
+  "diagrams/animated/rag/combined-stack": s808,
+  "diagrams/animated/rag/connectors": s809,
+  "diagrams/animated/rag/connectors-incremental": s810,
+  "diagrams/animated/rag/context-cost": s811,
+  "diagrams/animated/rag/contextual-chunk": s812,
+  "diagrams/animated/rag/contrastive-training": s813,
+  "diagrams/animated/rag/corrective-loop": s814,
+  "diagrams/animated/rag/ctx-assembly": s815,
+  "diagrams/animated/rag/ctx-budget": s816,
+  "diagrams/animated/rag/ctx-select-order-compress": s817,
+  "diagrams/animated/rag/ctx-subagents": s818,
+  "diagrams/animated/rag/embedding-batch-pipeline": s819,
+  "diagrams/animated/rag/embedding-space": s820,
+  "diagrams/animated/rag/eval-loop": s821,
+  "diagrams/animated/rag/eval-triad": s822,
+  "diagrams/animated/rag/exact-vs-ann": s823,
+  "diagrams/animated/rag/failure-map": s824,
+  "diagrams/animated/rag/filtered-search": s825,
+  "diagrams/animated/rag/followup-condense": s826,
+  "diagrams/animated/rag/freshness-pipeline": s827,
+  "diagrams/animated/rag/ft-retrieval-hard-negatives": s828,
+  "diagrams/animated/rag/ft-retrieval-inbatch": s829,
+  "diagrams/animated/rag/ft-retrieval-loop": s830,
+  "diagrams/animated/rag/graphrag-index": s831,
+  "diagrams/animated/rag/graphrag-local-vs-global": s832,
+  "diagrams/animated/rag/halluc-consistency-check": s833,
+  "diagrams/animated/rag/halluc-grounded-flow": s834,
+  "diagrams/animated/rag/hnsw-layers": s835,
+  "diagrams/animated/rag/hybrid-fusion": s836,
+  "diagrams/animated/rag/hyde": s837,
+  "diagrams/animated/rag/incremental-reindex": s838,
+  "diagrams/animated/rag/index-snapshots": s839,
+  "diagrams/animated/rag/inject-direct-vs-indirect": s840,
+  "diagrams/animated/rag/inject-exfiltration": s841,
+  "diagrams/animated/rag/ivf-cells": s842,
+  "diagrams/animated/rag/keyword-vs-vector": s843,
+  "diagrams/animated/rag/kg-build-and-query": s844,
+  "diagrams/animated/rag/kg-ontology": s845,
+  "diagrams/animated/rag/late-interaction": s846,
+  "diagrams/animated/rag/lineage": s847,
+  "diagrams/animated/rag/lost-in-the-middle": s848,
+  "diagrams/animated/rag/memory-read-write": s849,
+  "diagrams/animated/rag/memory-types": s850,
+  "diagrams/animated/rag/meta-enrich-cost": s851,
+  "diagrams/animated/rag/meta-enrich-pipeline": s852,
+  "diagrams/animated/rag/meta-question-match": s853,
+  "diagrams/animated/rag/meta-schema": s854,
+  "diagrams/animated/rag/meta-selectivity": s855,
+  "diagrams/animated/rag/multimodal-ingest": s856,
+  "diagrams/animated/rag/parse-cost-routing": s857,
+  "diagrams/animated/rag/parse-layout": s858,
+  "diagrams/animated/rag/parse-reading-order": s859,
+  "diagrams/animated/rag/parse-table-recovery": s860,
+  "diagrams/animated/rag/parse-tiers": s861,
+  "diagrams/animated/rag/permission-sync": s862,
+  "diagrams/animated/rag/pipeline": s863,
+  "diagrams/animated/rag/pq-codes": s864,
+  "diagrams/animated/rag/query-rewriting": s865,
+  "diagrams/animated/rag/query-routing": s866,
+  "diagrams/animated/rag/reembed-migration": s867,
+  "diagrams/animated/rag/rerank-funnel": s868,
+  "diagrams/animated/rag/retrieval-metrics": s869,
+  "diagrams/animated/rag/rrf-fusion": s870,
+  "diagrams/animated/rag/scale-backfill": s871,
+  "diagrams/animated/rag/scale-funnel": s872,
+  "diagrams/animated/rag/scale-index-memory": s873,
+  "diagrams/animated/rag/scale-ladder": s874,
+  "diagrams/animated/rag/scale-map": s875,
+  "diagrams/animated/rag/search-ranking-funnel": s876,
+  "diagrams/animated/rag/search-ranking-losses": s877,
+  "diagrams/animated/rag/semcache-invalidation": s878,
+  "diagrams/animated/rag/semcache-request-path": s879,
+  "diagrams/animated/rag/semcache-threshold": s880,
+  "diagrams/animated/rag/shared-embedding-space": s881,
+  "diagrams/animated/rag/similarity-measures": s882,
+  "diagrams/animated/rag/similarity-topk": s883,
+  "diagrams/animated/rag/single-shot-vs-agentic": s884,
+  "diagrams/animated/rag/structured-vs-unstructured-router": s885,
+  "diagrams/animated/rag/tenant-isolation": s886,
+  "diagrams/animated/rag/text-to-sql-flow": s887,
+  "diagrams/animated/rag/three-levers": s888,
+  "diagrams/animated/rag/vector-truncation": s889,
+  "diagrams/animated/rag/vector-vs-graph": s890,
+  "diagrams/animated/rag/vectordb-write-read": s891,
+  "diagrams/animated/rate-limiter/architecture": s892,
+  "diagrams/animated/rate-limiter/fail-open": s893,
+  "diagrams/animated/rate-limiter/layers": s894,
+  "diagrams/animated/rate-limiter/sliding-estimate": s895,
+  "diagrams/animated/s3/architecture": s896,
+  "diagrams/animated/s3/erasure-vs-replication": s897,
+  "diagrams/animated/s3/key-ranges": s898,
+  "diagrams/animated/s3/multipart": s899,
+  "diagrams/animated/s3/put-path": s900,
+  "diagrams/animated/safety/audit-pipeline": s901,
+  "diagrams/animated/safety/audit-record": s902,
+  "diagrams/animated/safety/audit-regulation-map": s903,
+  "diagrams/animated/safety/bias-counterfactual": s904,
+  "diagrams/animated/safety/bias-group-rates": s905,
+  "diagrams/animated/safety/bias-sources": s906,
+  "diagrams/animated/safety/halluc-action-ladder": s907,
+  "diagrams/animated/safety/halluc-claim-check": s908,
+  "diagrams/animated/safety/halluc-detect-methods": s909,
+  "diagrams/animated/safety/mod-pipeline": s910,
+  "diagrams/animated/safety/mod-redteam-loop": s911,
+  "diagrams/animated/safety/mod-threshold": s912,
+  "diagrams/animated/safety/outval-pipeline": s913,
+  "diagrams/animated/safety/outval-repair-loop": s914,
+  "diagrams/animated/safety/outval-streaming": s915,
+  "diagrams/animated/safety/pii-redaction-path": s916,
+  "diagrams/animated/safety/pii-where-data-rests": s917,
+  "diagrams/animated/safety/rai-principle-to-control": s918,
+  "diagrams/animated/safety/rai-risk-tiering": s919,
+  "diagrams/animated/safety/rai-spec-vs-intent": s920,
+  "diagrams/animated/safety/rbac-authz-path": s921,
+  "diagrams/animated/safety/rbac-confused-deputy": s922,
+  "diagrams/animated/safety/rbac-model": s923,
+  "diagrams/animated/serving/batch-cost": s924,
+  "diagrams/animated/serving/batch-two-paths": s925,
+  "diagrams/animated/serving/batch-vs-realtime-timeline": s926,
+  "diagrams/animated/serving/canary-gates": s927,
+  "diagrams/animated/serving/capacity-break-even": s928,
+  "diagrams/animated/serving/capacity-funnel": s929,
+  "diagrams/animated/serving/capacity-peak-vs-average": s930,
+  "diagrams/animated/serving/cold-start-timeline": s931,
+  "diagrams/animated/serving/continuous-batching": s932,
+  "diagrams/animated/serving/cost-levers-ladder": s933,
+  "diagrams/animated/serving/cost-per-task": s934,
+  "diagrams/animated/serving/cost-request-path": s935,
+  "diagrams/animated/serving/deploy-gpu-pod": s936,
+  "diagrams/animated/serving/deploy-image-and-weights": s937,
+  "diagrams/animated/serving/deploy-readiness": s938,
+  "diagrams/animated/serving/edge-cloud-split": s939,
+  "diagrams/animated/serving/engine-anatomy": s940,
+  "diagrams/animated/serving/gateway-architecture": s941,
+  "diagrams/animated/serving/gateway-budgets": s942,
+  "diagrams/animated/serving/gateway-fallback": s943,
+  "diagrams/animated/serving/gateway-overhead": s944,
+  "diagrams/animated/serving/gpu-bin-packing": s945,
+  "diagrams/animated/serving/gpu-bound-levers": s946,
+  "diagrams/animated/serving/gpu-prefill-vs-decode": s947,
+  "diagrams/animated/serving/gpu-priority-queue": s948,
+  "diagrams/animated/serving/gpu-roofline": s949,
+  "diagrams/animated/serving/gpu-sharing-modes": s950,
+  "diagrams/animated/serving/latency-budget": s951,
+  "diagrams/animated/serving/lb-least-tokens": s952,
+  "diagrams/animated/serving/lb-prefix-routing": s953,
+  "diagrams/animated/serving/longctx-kivi-axes": s954,
+  "diagrams/animated/serving/longctx-kv-quant-memory": s955,
+  "diagrams/animated/serving/longctx-ring-attention": s956,
+  "diagrams/animated/serving/paged-kv-cache": s957,
+  "diagrams/animated/serving/pcache-prefix": s958,
+  "diagrams/animated/serving/pcache-read-write": s959,
+  "diagrams/animated/serving/pcache-savings": s960,
+  "diagrams/animated/serving/pcache-three-caches": s961,
+  "diagrams/animated/serving/quant-memory": s962,
+  "diagrams/animated/serving/quant-number-line": s963,
+  "diagrams/animated/serving/quant-ptq-vs-qat": s964,
+  "diagrams/animated/serving/ratelimit-backoff": s965,
+  "diagrams/animated/serving/ratelimit-shed-order": s966,
+  "diagrams/animated/serving/ratelimit-two-buckets": s967,
+  "diagrams/animated/serving/region-failover-headroom": s968,
+  "diagrams/animated/serving/release-bundle": s969,
+  "diagrams/animated/serving/request-path": s970,
+  "diagrams/animated/serving/route-by-difficulty": s971,
+  "diagrams/animated/serving/route-circuit-breaker": s972,
+  "diagrams/animated/serving/specdec-draft-verify": s973,
+  "diagrams/animated/serving/specdec-speedup": s974,
+  "diagrams/animated/serving/stream-cancel": s975,
+  "diagrams/animated/serving/stream-path": s976,
+  "diagrams/animated/serving/stream-timeline": s977,
+  "diagrams/animated/support-agent/architecture": s978,
+  "diagrams/animated/support-agent/context-window": s979,
+  "diagrams/animated/support-agent/latency-budget": s980,
+  "diagrams/animated/support-agent/refund-guard": s981,
+  "diagrams/animated/support-agent/request-sequence": s982,
+  "diagrams/animated/support-agent/resolution-funnel": s983,
+  "diagrams/animated/support-agent/retrieval-funnel": s984,
+  "diagrams/animated/support-agent/rollout": s985,
+  "diagrams/animated/ticketmaster/architecture": s986,
+  "diagrams/animated/ticketmaster/double-sell": s987,
+  "diagrams/animated/ticketmaster/hold-pay-confirm": s988,
+  "diagrams/animated/ticketmaster/seat-states": s989,
+  "diagrams/animated/ticketmaster/waiting-room": s990,
+  "diagrams/animated/tiktok/architecture": s991,
+  "diagrams/animated/tiktok/feedback-loop": s992,
+  "diagrams/animated/tiktok/funnel": s993,
+  "diagrams/animated/tiktok/latency-budget": s994,
+  "diagrams/animated/tiktok/prefetch": s995,
+  "diagrams/animated/tinder/architecture": s996,
+  "diagrams/animated/tinder/geoshards": s997,
+  "diagrams/animated/tinder/match-race": s998,
+  "diagrams/animated/tinder/nudge-push": s999,
+  "diagrams/animated/transformer/add-and-norm": s1000,
+  "diagrams/animated/transformer/architecture": s1001,
+  "diagrams/animated/transformer/attention-arcs-long-range": s1002,
+  "diagrams/animated/transformer/attention-arcs-two-heads": s1003,
+  "diagrams/animated/transformer/attention-causal-example": s1004,
+  "diagrams/animated/transformer/attention-cost-grid": s1005,
+  "diagrams/animated/transformer/attention-worked-example": s1006,
+  "diagrams/animated/transformer/bert-input-embeddings": s1007,
+  "diagrams/animated/transformer/bert-pretrain-finetune": s1008,
+  "diagrams/animated/transformer/bpe-encode": s1009,
+  "diagrams/animated/transformer/bpe-merges": s1010,
+  "diagrams/animated/transformer/causal-mask": s1011,
+  "diagrams/animated/transformer/compute-estimate": s1012,
+  "diagrams/animated/transformer/context-extension": s1013,
+  "diagrams/animated/transformer/cross-attention": s1014,
+  "diagrams/animated/transformer/decoder-only-block": s1015,
+  "diagrams/animated/transformer/feed-forward": s1016,
+  "diagrams/animated/transformer/flash-attention-io": s1017,
+  "diagrams/animated/transformer/input-embedding-sum": s1018,
+  "diagrams/animated/transformer/kv-cache-budget": s1019,
+  "diagrams/animated/transformer/kv-cache-generation": s1020,
+  "diagrams/animated/transformer/kv-cache-growth": s1021,
+  "diagrams/animated/transformer/mha-gqa-mqa": s1022,
+  "diagrams/animated/transformer/mlm-masking-rule": s1023,
+  "diagrams/animated/transformer/moe-balance-loss": s1024,
+  "diagrams/animated/transformer/moe-capacity": s1025,
+  "diagrams/animated/transformer/moe-routing": s1026,
+  "diagrams/animated/transformer/moe-total-vs-active": s1027,
+  "diagrams/animated/transformer/multi-head": s1028,
+  "diagrams/animated/transformer/objectives-compared": s1029,
+  "diagrams/animated/transformer/output-head": s1030,
+  "diagrams/animated/transformer/parallelism-3d": s1031,
+  "diagrams/animated/transformer/path-length": s1032,
+  "diagrams/animated/transformer/pe-heatmap": s1033,
+  "diagrams/animated/transformer/pe-waves": s1034,
+  "diagrams/animated/transformer/position-injection": s1035,
+  "diagrams/animated/transformer/rope-angle-range": s1036,
+  "diagrams/animated/transformer/rope-rotation": s1037,
+  "diagrams/animated/transformer/rope-worked-example": s1038,
+  "diagrams/animated/transformer/scaled-dot-product": s1039,
+  "diagrams/animated/transformer/serving-stack": s1040,
+  "diagrams/animated/transformer/softmax-scale": s1041,
+  "diagrams/animated/transformer/tensor-shapes": s1042,
+  "diagrams/animated/transformer/three-families": s1043,
+  "diagrams/animated/transformer/three-masks": s1044,
+  "diagrams/animated/transformer/tokenizer-pipeline": s1045,
+  "diagrams/animated/transformer/training-pipeline": s1046,
+  "diagrams/animated/transformer/training-vs-inference": s1047,
+  "diagrams/animated/transformer/utf8-bytes": s1048,
+  "diagrams/animated/twitter/architecture": s1049,
+  "diagrams/animated/twitter/hybrid-merge": s1050,
+  "diagrams/animated/twitter/timeline-cache": s1051,
+  "diagrams/animated/typeahead/architecture": s1052,
+  "diagrams/animated/typeahead/keystroke-budget": s1053,
+  "diagrams/animated/typeahead/merge-recent": s1054,
+  "diagrams/animated/typeahead/structures": s1055,
+  "diagrams/animated/uber-eats/architecture": s1056,
+  "diagrams/animated/uber-eats/dispatch-offer": s1057,
+  "diagrams/animated/uber-eats/hex-search": s1058,
+  "diagrams/animated/uber-eats/order-states": s1059,
+  "diagrams/animated/url-shortener/architecture": s1060,
+  "diagrams/animated/url-shortener/code-options": s1061,
+  "diagrams/animated/url-shortener/long-tail": s1062,
+  "diagrams/animated/url-shortener/range-alloc": s1063,
+  "diagrams/animated/url-shortener/redirect-path": s1064,
+  "diagrams/animated/user-data-export/architecture": s1065,
+  "diagrams/animated/user-data-export/batch-scan": s1066,
+  "diagrams/animated/user-data-export/delivery": s1067,
+  "diagrams/animated/user-data-export/job-states": s1068,
+  "diagrams/animated/vending-machine/architecture": s1069,
+  "diagrams/animated/vending-machine/auth-vend-capture": s1070,
+  "diagrams/animated/vending-machine/classes": s1071,
+  "diagrams/animated/vending-machine/states": s1072,
+  "diagrams/animated/vending-machine/store-forward": s1073,
+  "diagrams/animated/voice-agent/architecture": s1074,
+  "diagrams/animated/voice-agent/barge-in": s1075,
+  "diagrams/animated/voice-agent/context-window": s1076,
+  "diagrams/animated/voice-agent/latency-budget": s1077,
+  "diagrams/animated/voice-agent/release-gate": s1078,
+  "diagrams/animated/voice-agent/telephony-path": s1079,
+  "diagrams/animated/voice-agent/turn-tradeoff": s1080,
+  "diagrams/animated/web-crawler/architecture": s1081,
+  "diagrams/animated/web-crawler/frontier": s1082,
+  "diagrams/animated/web-crawler/lease-recovery": s1083,
+  "diagrams/animated/web-crawler/seen-test": s1084,
+  "diagrams/animated/web-crawler/simhash": s1085,
+  "diagrams/animated/whatsapp/architecture": s1086,
+  "diagrams/animated/whatsapp/connection-budget": s1087,
+  "diagrams/animated/whatsapp/device-fanout": s1088,
+  "diagrams/animated/whatsapp/offline-queue": s1089,
+  "diagrams/animated/whatsapp/prekey-session": s1090,
+  "diagrams/animated/whatsapp/sender-keys": s1091,
+  "diagrams/animated/youtube/abr-ladder": s1092,
+  "diagrams/animated/youtube/architecture": s1093,
+  "diagrams/animated/youtube/transcode-dag": s1094,
+  "diagrams/animated/youtube/upload-resume": s1095,
+  "diagrams/animated/zillow/architecture": s1096,
+  "diagrams/animated/zillow/cluster-zoom": s1097,
+  "diagrams/animated/zillow/listing-ingest": s1098,
+  "diagrams/animated/zillow/reverse-match": s1099,
+  "diagrams/animated/zillow/viewport-query": s1100,
 };

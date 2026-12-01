@@ -1,0 +1,16 @@
+title: Tiered parsing, each page to the cheapest parser that reads it
+alt: >-
+  An architecture diagram built in six steps. Step 1 is the help centre: files go through one HTML parser straight to
+  typed elements. Step 2 adds type detection from each file's bytes; files that are not PDFs (office documents,
+  spreadsheets, email) go to format parsers on CPU. Step 3 adds the highlighted text-layer check, which looks at every
+  PDF page; the 35.4 million pages with a usable text layer go to fast text extraction on CPU. Step 4 adds a layout
+  model on GPU for complex pages with columns and tables. Step 5 adds OCR with layout analysis on GPU for the 7.2
+  million scanned pages, the only expensive tier. Step 6 adds a red dead-letter queue: files of unknown type and pages
+  that time out in OCR wait there for a person instead of being retried forever. Every tier sends typed elements with
+  page numbers to the same output.
+caption: >-
+  Each tier exists because a share of the archive cannot be read by the cheaper one; only 7.2 million of 42.6 million
+  pages reach OCR.
+tags: [rag, parsing, ocr, architecture, scaling, genai]
+source: original
+created: 2026-12-01

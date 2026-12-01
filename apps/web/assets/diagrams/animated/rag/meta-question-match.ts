@@ -1,6 +1,6 @@
 import type { LayoutSpec } from "@/components/diagrams/types";
 import { CORPUS, RAG_TONE, fmt } from "@/components/diagrams/presets/rag";
-import { SCALE_CORPUS, SCALE_ENRICH, SCALE_INDEX } from "@/components/diagrams/presets/rag-scale";
+import { SCALE_CORPUS, SCALE_ENRICH, SCALE_INDEX, SCALE_QUESTIONS } from "@/components/diagrams/presets/rag-scale";
 
 // Question-to-question matching (page metadata-extraction-and-enrichment, "Core concepts"): a user's question scores
 // low against the chunk as written and high against a question an LLM wrote for that chunk at ingest. The generated
@@ -24,13 +24,12 @@ import { SCALE_CORPUS, SCALE_ENRICH, SCALE_INDEX } from "@/components/diagrams/p
 // document will be asked and expands it with them; LlamaIndex's QuestionsAnsweredExtractor writes
 // questions_this_excerpt_can_answer.
 
-const QUESTIONS_PER_CHUNK = 3;
-const extraVectors = SCALE_CORPUS.chunks * QUESTIONS_PER_CHUNK; // 192M
-const allVectors = SCALE_CORPUS.chunks + extraVectors; // 256M
-const extraBytes = SCALE_INDEX.bytes.int8 + SCALE_INDEX.bytes.links + SCALE_INDEX.bytes.metadata; // 1,352
-const extraGB = (extraVectors * extraBytes) / 1e9; // 259.6
-const replicaGB = SCALE_INDEX.memoryGB + extraGB; // 371.7
-const shards = Math.ceil(replicaGB / SCALE_INDEX.shardBudgetGB); // 12
+const QUESTIONS_PER_CHUNK = SCALE_QUESTIONS.perChunk;
+const extraVectors = SCALE_QUESTIONS.extraVectors; // 192M
+const allVectors = SCALE_QUESTIONS.vectors; // 256M
+const extraBytes = SCALE_QUESTIONS.bytesPerExtraVector; // 1,352
+const extraGB = SCALE_QUESTIONS.extraGB; // 259.6
+const shards = SCALE_QUESTIONS.shards; // 12
 const SIM = { chunk: 0.58, question: 0.84 } as const; // illustrative
 
 const spec: LayoutSpec = {

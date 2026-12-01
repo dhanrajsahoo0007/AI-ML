@@ -1,0 +1,329 @@
+---
+title: "Document Parsing & Layout Extraction"
+description: "How to turn 10 million mixed files into typed elements: format detection, tiered parsers, reading order, tables, OCR, parse quality, cost and duplicates."
+---
+
+Parsing turns a file into text a chunker can cut and a citation can point to. On a help centre one HTML parser does it. On an archive of ten million files in five formats, parsing is a routing problem, a cost problem and the first place silent errors enter the pipeline.
+
+## Overview
+
+- The help centre is **1,200 HTML articles** read by one parser. The archive is **10 million documents** from five sources: PDFs, office files, spreadsheets, chat exports, tickets and email.
+- Those documents hold **42.6 million pages**, and **7.2 million** of them are scans with no text layer.
+- A good parser returns **typed elements** (title, paragraph, list item, table, header, footer) with a page number, a position and a reading order, not one long string.
+- The design is a **router**: detect the type by content, check each PDF page for a usable text layer, and send each page to the cheapest tier that reads it. Routing turns **3,944 GPU-hours** of OCR into **667**.
+- Quality is measured, not assumed; operations (content-hash keys, time limits, a dead-letter queue, duplicate detection) decide whether the backfill finishes.
+
+<KeyIdea>A parse error is copied into every chunk, vector and answer built from that page, and nothing at query time can see it, so parsing at scale is a router that sends each page to the cheapest parser that reads it well, plus the measurements that prove it did.</KeyIdea>
+
+## Mental model
+
+- A small office has one clerk who reads every letter. Every letter is typed.
+- A national records centre receives parcels, faxes, spreadsheets, email and boxes of old photocopies. It sorts at the door: typed pages to fast clerks, odd layouts to a layout reader, and only faded photocopies to the slow, expensive expert transcriber. Items nobody can read go to a shelf for a person, not back into the queue.
+
+On the help centre the whole stage is one parser and one kind of file. This existing figure is that small end of the scale.
+
+<AnimatedDiagram
+  spec="animated/rag/parse-layout"
+  stepper
+  caption="On the help centre one HTML parser keeps the structure and drops the menu and footer; the archive needs the same output from five kinds of file."
+/>
+
+**How to read it:**
+
+- One help article loses its menu and footer (step 2), and what is left becomes typed elements with the metadata citations and filters need (step 3).
+- At the archive the output stays the same. What changes is the input: scans, spreadsheets and chat exports instead of clean HTML, so one parser is no longer enough.
+
+## Core concepts
+
+### Why parsing breaks first
+
+- **The input changes kind, not only size.** HTML carries its own structure. The archive's five sources each need a different reader, and one page in six is a picture of text.
+- **Errors are inherited and invisible.** A flattened table or a scan read as empty is chunked, embedded and indexed exactly as parsed, and an empty page never appears in any result, so nobody notices. The only defence is measuring the output before indexing.
+- **The number:** 2.0M contracts × 30% scanned × 12 pages = **7.2 million pages** with no text to extract, 17% of the 42.6 million.
+
+### The format zoo
+
+| Format | What makes it hard | Parsed well means |
+| --- | --- | --- |
+| Born-digital PDF | Positioned glyphs, not paragraphs; columns, running headers, footnotes | Paragraphs in reading order, headers marked, page numbers kept |
+| Scanned PDF | Only pixels; skew, low resolution, stamps, handwriting | OCR text with word confidence and the layout recovered |
+| Office documents | Slides scatter text boxes; tracked changes and comments | Headings, lists and tables from the file's own markup |
+| Spreadsheets | Merged header cells, several tables on one sheet | Each table with its header row, sheet name kept |
+| Chat exports | Short messages; threads interleave in time | Messages grouped by thread, with author and time |
+| Email | A container: quoted replies, signatures, attachments | Body without repeated quotes; each attachment parsed as its own document, linked to the email |
+
+Images belong to [Multimodal RAG](/ai-system-design/genai-system-design/multimodal-rag); how files arrive and change belongs to [Data Sources & Connectors](/ai-system-design/genai-system-design/data-sources-connectors); the fields added to each chunk after parsing belong to [Metadata Extraction & Enrichment](/ai-system-design/genai-system-design/metadata-extraction-and-enrichment).
+
+### What a parser returns
+
+- **Plain text** is one string per file: no block types, no positions, no pages.
+- **Typed elements** are a list of blocks, each with a type (title, paragraph, list item, table, figure, header, footer, footnote), its text, a page number, a bounding box and a place in reading order. Unstructured's open-source library, for example, returns `Title`, `NarrativeText`, `ListItem`, `Table`, `Header` and `Footer` elements with `page_number` and `coordinates` where the format has them and, for tables, `text_as_html`.
+- **The chunker needs types** to start a chunk at a title, keep a table whole and drop "Confidential · Page 4 of 12". **Citations need positions** to link an answer to page 4 and highlight the box it came from.
+
+### Layout analysis and reading order
+
+A PDF stores where each glyph is drawn, not which sentence it belongs to. Reading one printed line at a time works for one column and fails for two, as this scanned contract page shows.
+
+<AnimatedDiagram
+  spec="animated/rag/parse-reading-order"
+  stepper
+  caption="A line-by-line dump mixes two clauses on every line; layout analysis reads each column in turn and moves the header and footer out of the text."
+/>
+
+**How to read it:**
+
+- Step 1 is page 4 of a 12-page contract: two columns, a running header, a footnote and a footer.
+- Step 2 reads straight across. Every red line joins half of clause 4.1 to half of clause 4.3.
+- Step 3 is layout analysis: a model boxes and labels each block, then orders the boxes column by column. Step 4 drops the header and keeps the footer only as the page number.
+
+**The numbers:**
+
+- A 12-page contract repeats its header 12 times: across 2.0M contracts, **24 million** copies of boilerplate a chunker would otherwise embed.
+- Docling's technical report describes a layout model re-trained on DocLayNet (Pfitzmann et al., 2022) among other datasets: **80,863** pages labelled by hand with **11** block classes.
+
+<Callout tone="red" title="What breaks">
+  A two-column page dumped line by line produces sentences that exist in neither column, and their embeddings sit near nothing real. Fix: run layout analysis on pages whose text blocks sit side by side, and check reading order on a sample from every source.
+</Callout>
+
+### Table structure recovery
+
+OCR can read every number in a table and still lose its meaning: "120" is useless without "Yearly" and "Price (USD)" above it.
+
+<AnimatedDiagram
+  spec="animated/rag/parse-table-recovery"
+  stepper
+  caption="OCR reads the numbers; only structure recognition knows that 120 is the yearly price in US dollars, so the parser hands over rows that carry their header."
+/>
+
+**How to read it:**
+
+- Step 1 is pixels: words at positions, nothing linking them. Step 2 finds cells; "Plan" spans two header rows and "Price (USD)" two columns, and missing a merged cell shifts every header by one.
+- Step 3 reads each row with its full header path. Step 4 hands one Table element (HTML with header cells, page number) to the chunker; [Document Processing & Chunking Strategies](/ai-system-design/genai-system-design/document-processing-chunking) covers what happens next.
+
+**The numbers:**
+
+- Quality is measured with **TEDS**, Tree-Edit-Distance-based Similarity (Zhong, ShafieiBavani and Jimeno Yepes, 2019): both tables are written as HTML trees, and the score falls with every misplaced or misread cell. It was introduced with PubTabNet, **568k** table images paired with HTML.
+- Docling's report gives **2 to 6 seconds** per table on a standard CPU for its TableFormer model. If one page in three holds a table (illustrative), 42.6 million pages hold about 14 million tables, so table models need GPUs too.
+
+### OCR
+
+- **When:** only when a page has no usable text layer. OCR on a born-digital page is slower and adds errors.
+- **What goes wrong:** low resolution (Tesseract "works best on images which have a DPI of at least 300 dpi"), skewed or rotated pages, handwriting, stamps over text, faint photocopies.
+- **Confidence:** classic engines score every word (Tesseract's TSV and hOCR outputs carry it). Averaged per page, it is the cheapest sign that a scan needs a better engine or a person.
+- **Hybrid PDFs are a trap:** scanning software often adds an invisible OCR text layer over the image. A presence check sees text and takes the cheap path, so the archive inherits the scanner's old OCR. Check the layer's quality, not only its presence.
+- **Vision-language models (VLMs) as OCR** read the page image and write Markdown. The olmOCR paper (Allen Institute for AI) reports a million PDF pages for **176 USD** with a fine-tuned 7B model, and found that prompting with the page image alone "was prone to models completing unfinished sentences"; adding text blocks and their positions extracted from the PDF to the prompt, which the authors call document anchoring, gave significantly fewer hallucinations.
+
+### The parsers, from their own documentation
+
+<Compare caption="What each parser does today, checked at its own documentation on 2026-12-01. No winner without a workload.">
+
+| Parser | What it does | Licence, where it runs | Watch for |
+| --- | --- | --- | --- |
+| Apache Tika | Text and metadata from over 1,000 file types; recurses into attachments and archives. Version 4.0 (2026) emits Markdown by default from its app and server, and parses in forked, crash-isolated processes where possible | Apache 2.0; Java library, CLI or server, on your machines | Its new VLM parsers use Claude, Gemini or OpenAI models, so check where page images are sent |
+| Unstructured, open source | Typed elements with pages and coordinates; strategies `auto` (the default), `fast` (rules), `hi_res` (layout model), `ocr_only` | Apache 2.0; Python, on your machines | Its documentation calls it a starting point for prototyping, not designed for production |
+| Unstructured, hosted | The same elements plus VLMs, fine-tuned OCR and multi-node scaling | Paid service | Cost per page at 42.6 million pages |
+| Docling | PDF, office files, HTML and images to one document model with layout, reading order and tables; Markdown or JSON | MIT; Python, local or air-gapped | 1.3 or 2.5 pages a second (its two PDF backends) on an Apple M3 Max with 16 threads, OCR off: at this volume it needs GPUs |
+| LlamaParse | 130+ file types to Markdown or JSON in four tiers, from Fast (no AI model) to Agentic Plus | Hosted API; a bring-your-own-cloud option | 1 to 25 credits a page, 1.50 USD per 1,000 credits pay-as-you-go |
+| VLM OCR (olmOCR, PaddleOCR-VL) | A model reads the page image and writes text, tables and formulas | Apache 2.0, open weights on your GPUs (olmOCR needs 12 GB or more) | Fluent text that is not on the page |
+
+</Compare>
+
+## Architecture
+
+The parser grows one tier at a time, and each tier exists because a share of the archive defeats the cheaper one. Watch where the 7.2 million scanned pages end up.
+
+<AnimatedDiagram
+  spec="animated/rag/parse-tiers"
+  stepper
+  caption="Each tier exists because a share of the archive cannot be read by the cheaper one; only 7.2 million of 42.6 million pages reach OCR."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="The help centre: one HTML parser for 1,200 articles">
+    Every file is HTML, so one parser turns tags into typed elements. One PDF in the folder would already come out as a stream of glyphs.
+  </StepCard>
+  <StepCard n={2} title="5 sources: detect each file's type from its bytes">
+    Detection reads the file's first bytes (its magic number), not the extension, because exports rename files freely. Office files, spreadsheets, chat and email go to parsers that read their own markup. PDFs still have no route.
+  </StepCard>
+  <StepCard n={3} title="PDFs: 35.4M pages with a text layer go to fast extraction on CPU">
+    The check runs per page, because one contract can mix typed pages with a scanned signature page. Columns and tables still come out in the wrong order.
+  </StepCard>
+  <StepCard n={4} title="Columns and tables: a layout model for complex pages">
+    Pages with side-by-side blocks or ruled tables go to a layout model on GPU, which returns ordered, typed blocks. Scans still have no text to order.
+  </StepCard>
+  <StepCard n={5} title="7.2M scanned pages: OCR only where there is no text">
+    Pages without a text layer, or with one that fails the quality check, go to OCR with layout analysis: the most expensive tier, now seeing 17% of the pages.
+  </StepCard>
+  <StepCard n={6} title="Failures and time-outs go to a dead-letter queue">
+    An unknown type, a corrupt PDF or a page over its time limit goes to a dead-letter queue (a holding queue for failed items) with the error, for a person or a later parser. The backfill keeps moving.
+  </StepCard>
+</StepCards>
+
+**The numbers:** **35.4M** pages on 64 CPU cores in **7.7 hours**; **7.2M** pages through OCR on 8 GPUs in **3.5 days**.
+
+<Callout tone="red" title="What breaks">
+  Routing by extension sends a scanned contract down the text path, where it parses as empty, and a PDF renamed `.dat` nowhere. Fix: detect type from content (Tika identifies a type from the file's bytes; Unstructured uses libmagic and falls back to the extension only when libmagic is missing) and count empty outputs per route.
+</Callout>
+
+## Technical mechanics
+
+### Routing, worked
+
+One page-level rule set, with illustrative thresholds:
+
+1. **No text layer:** under 50 extractable characters on a page that is mostly image → OCR.
+2. **Bad text layer:** over 5% of characters outside the expected alphabet → OCR.
+3. **Complex layout:** text blocks side by side, or ruling lines forming a grid → layout model.
+4. **Everything else** → fast text extraction on CPU.
+
+The figure compares the two plans for 42.6 million pages.
+
+<AnimatedDiagram
+  spec="animated/rag/parse-cost-routing"
+  stepper
+  caption="Checking for a text layer before OCR cuts the GPU work about sixfold, from three weeks to three and a half days."
+/>
+
+**How to read it:**
+
+- Step 1 splits the pages: 83% have a text layer, 17% are scans. Step 2 sends all of them through OCR on 8 GPUs.
+- Step 3 routes: scans to GPUs, text pages to 64 CPU cores, both at once, so the GPU bar sets the wall-clock time. Step 4 compares cost.
+
+**The numbers:**
+
+- Everything through OCR: 42.6M ÷ 3 pages a second a GPU = **3,944 GPU-hours**; **20.5 days** on 8 GPUs; **9,861 USD** at 2.50 USD a GPU-hour.
+- Routed: 7.2M ÷ 3 = **667 GPU-hours**, **3.5 days**, **1,667 USD**, plus 35.4M ÷ 20 pages a second a core = **492 core-hours**.
+- 3,944 ÷ 667 = **5.9 times** fewer GPU-hours. If 10% of text pages also need the layout model (illustrative), add 3.54M ÷ 3 ÷ 3,600 = **328 GPU-hours**.
+
+The rates are illustrative but close to published ones: Docling's GPU guide reports 3.1 pages a second on one NVIDIA L40S (standard pipeline, OCR off), and PyMuPDF's own benchmark extracted the text of its eight test files (7,031 pages by its file table) in 8 seconds, far above 20 a second.
+
+Hosted parsing turns the arithmetic into a price list: at LlamaParse's pay-as-you-go rate, 7.2M scans in the Agentic tier (10 credits a page) cost 7.2M × 10 × 1.50 ÷ 1,000 = **108,000 USD**.
+
+### Parse quality at scale
+
+Nobody can read 10 million parsed documents. Compute cheap signals for every file, track them per source and parser version, and look where they move.
+
+| Signal | What it catches |
+| --- | --- |
+| Empty-text rate | Scans on the text path, encrypted or corrupt files |
+| Characters per page | Half-read pages: 200 characters where a contract page has about 2,000 |
+| Garbage-character rate | Bad OCR, broken font encodings, a scanner's old text layer |
+| Tables per page | A layout model that stopped finding tables after an upgrade |
+| Detected language | OCR run with the wrong language pack |
+| OCR confidence | Faint or skewed scans that need a better engine or a person |
+
+A labelled sample gives the signals meaning: for example 100 pages a source (illustrative), checked by a person, with TEDS for tables. When one source's empty-text rate jumps from 0.5% to 6%, re-parse that source with the next tier, not the archive.
+
+### Operations: a backfill that finishes
+
+- **Key every job by content hash.** The SHA-256 of the file's bytes names the job, so a restart skips finished work: the job is idempotent (safe to run twice) and resumable.
+- **Time-limit every page** (for example 60 seconds on the OCR tier, illustrative), run parsers in separate processes, and send what overruns to the dead-letter queue.
+- **Record parser, version and tier on every element.** An OCR model upgrade then re-parses **7.2M** pages for **667 GPU-hours**, not 42.6M for 3,944.
+- **Keep the parsed output** so re-chunking starts from stored elements ([Data Versioning & Lineage](/ai-system-design/genai-system-design/data-versioning-lineage)).
+
+### Duplicates
+
+Shared drives and email hold the same file many times: one attachment sent to 300 people, a contract saved as draft, final and signed copy.
+
+- **Exact duplicates** share a content hash: parse once, record every other copy as an alias.
+- **Near-duplicates** differ in a few places, like a contract with a different signature page. **MinHash** (Broder, 1997) cuts each document into shingles (runs of consecutive words) and keeps the minimum hash under random permutations; the share of matching minimums estimates the Jaccard resemblance, the shingles two documents share divided by all their shingles. **SimHash** (Charikar, 2002) folds a document into one fingerprint in which similar documents differ in few bits; Manku et al. (2007) found 64-bit fingerprints with up to **3** differing bits reasonable for **8 billion** web pages.
+- **The number:** a 12-page contract whose last page changes shares 11 of 12 pages of shingles, a resemblance near 0.85 (illustrative).
+- **Keep one, keep the rest as aliases** with their own path and access list, so a user who may read only the signed copy still gets the answer and a citation they can open.
+
+<Callout tone="red" title="What breaks">
+  Deleting duplicates instead of aliasing them breaks permissions and citations: the surviving copy may sit in a folder the asker cannot read. Fix: deduplicate the parsing and embedding work, never the access records.
+</Callout>
+
+## Trade-offs
+
+<Compare caption="Choices that change cost, quality or risk when parsing 42.6 million pages.">
+
+| Decision | Option A | Option B | Guidance |
+| --- | --- | --- | --- |
+| Where parsing runs | Open source on your GPUs: 667 GPU-hours, data stays inside | Hosted: no fleet, about 108,000 USD for the scans at list price | Own it at high volume or for sensitive data; rent it for a pilot |
+| OCR engine | Classic OCR: CPU, word confidence, no invented words | VLM: reads tables and odd layouts, can write text that is not there | VLM for hard pages, anchored on text extracted from the file, checked on a sample |
+| Unit of routing | Per file: simple | Per page: mixed files handled right | Per page; one scanned page should not send 11 typed ones to OCR |
+| Layout model on text pages | Never: CPU only | Always: about 0.9 GPU-hours per 10,000 pages | Only on pages the check flags |
+| Duplicates | Parse every copy | Hash first, alias copies | Hash first; it is the cheapest work saved |
+
+</Compare>
+
+## Production systems
+
+Public accounts of parsing at volume, each checked at its source:
+
+- **Internet Archive OCR.** Moved to Tesseract, completed near the end of 2020. Output is hOCR with a confidence for every word; language is detected from the text; each page has a time limit (30 minutes by default); file metadata records the OCR module version.
+- **Uber's Genie assistant (2025).** Standard PDF loaders split policy tables into stand-alone cells. Uber also tried PdfPlumber, PyMuPDF and LlamaParse and found no single parser that worked for all its documents, so it moved them to Google Docs, wrote its own loader and had an LLM rewrite tables as Markdown. Its reported gains are for the whole pipeline, not parsing alone.
+- **Apache Tika 4.0 (2026)** moved parsing into forked, crash-isolated worker processes where possible: one bad file must not stop the rest.
+
+## Failure modes & pitfalls
+
+- **Scans indexed as empty text.** Symptom: whole contracts never appear in answers. Fix: empty-text rate per source; OCR for pages without text.
+- **Columns interleaved.** Symptom: quoted sentences that exist nowhere. Fix: layout analysis; reading-order checks in the sample.
+- **Tables flattened.** Symptom: a price without its product or currency. Fix: table structure recognition; TEDS on a sample.
+- **A scanner's bad text layer trusted.** Symptom: garbage characters in chunks. Fix: score layer quality, not presence.
+- **Invented text from a VLM.** Symptom: fluent sentences not on the page. Fix: anchor on text extracted from the file; compare with classic OCR on a sample.
+- **An upgrade that re-parses everything.** Symptom: 3,944 GPU-hours for a fix that touched OCR. Fix: parser version and tier on every element.
+
+## Interview framework
+
+How to answer "Design the parsing stage for 10 million mixed documents":
+
+1. **Profile the corpus:** formats, pages, the share without a text layer (7.2M of 42.6M).
+2. **Define the output:** typed elements with page, box and reading order.
+3. **Route per page:** type from content, text-layer check, then text extraction, layout model or OCR.
+4. **Size it aloud:** 667 GPU-hours (3.5 days on 8 GPUs) routed, against 3,944 (20.5 days).
+5. **Measure and operate:** per-source signals, a labelled sample, TEDS; content-hash keys, time limits, a dead-letter queue, parser versions, duplicates as aliases.
+
+**What interviewers listen for:** per-page routing, numbers, a plan for scans and tables. **Red flags:** one parser for everything, OCR on every page, no way to know a parse was wrong.
+
+## Further reading
+
+- [Docling Technical Report (Auer et al., 2024)](https://arxiv.org/abs/2408.09869) · [Docling GPU guide](https://docling-project.github.io/docling/usage/gpu/)
+- [DocLayNet (Pfitzmann et al., 2022)](https://arxiv.org/abs/2206.01062)
+- [Image-based Table Recognition: Data, Model, and Evaluation (Zhong et al., 2019)](https://arxiv.org/abs/1911.10683)
+- [olmOCR (Poznanski et al., 2025)](https://arxiv.org/abs/2502.18443) · [PaddleOCR-VL](https://huggingface.co/PaddlePaddle/PaddleOCR-VL)
+- [Apache Tika](https://tika.apache.org/) · [Unstructured open source](https://docs.unstructured.io/open-source/introduction/overview) · [LlamaParse](https://developers.llamaindex.ai/python/cloud/llamaparse/overview) · [Tesseract](https://github.com/tesseract-ocr/tesseract)
+- [On the Resemblance and Containment of Documents (Broder, 1997)](https://doi.org/10.1109/SEQUEN.1997.666900) · [Similarity Estimation Techniques from Rounding Algorithms (Charikar, 2002)](https://doi.org/10.1145/509907.509965) · [Detecting Near-Duplicates for Web Crawling (Manku et al., 2007)](https://research.google/pubs/detecting-near-duplicates-for-web-crawling/)
+- [OCR at the Internet Archive](https://archive.org/developers/ocr.html) · [Enhanced Agentic-RAG (Uber Engineering, 2025)](https://www.uber.com/blog/enhanced-agentic-rag/)
+
+<InterviewQuestions>
+  <InterviewQuestion question="Why does a RAG system need typed elements from its parser rather than plain text?" category="Concepts" level="Junior">
+    - Plain text loses what kind of block each sentence was in and where it sat on the page.
+    - With types the chunker can start a chunk at a heading, keep a table or list whole, and drop running headers and footers instead of embedding them thousands of times.
+    - With page numbers and positions an answer can cite the exact page and box, so a reader can check it quickly.
+  </InterviewQuestion>
+  <InterviewQuestion question="Why does a naive PDF text dump fail on a two-column page, and how do you fix it?" category="Concepts" level="Mid">
+    - A PDF stores where glyphs are drawn, not which sentence they belong to, so reading one printed line at a time joins half a sentence from the left column to half from the right.
+    - Layout analysis fixes it: a model boxes and labels each block, orders the blocks column by column, and marks headers, footers and footnotes.
+    - I would run it only on pages that look complex and check reading order on a labelled sample from each source.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do you decide which pages of a 10-million-document archive need OCR?" category="Architecture" level="Mid">
+    - I detect each file's type from its bytes, then check every PDF page, not every file, for a text layer.
+    - A page with almost no extractable characters goes to OCR, and so does a page whose text layer is mostly garbage, because scanners often add a poor invisible OCR layer.
+    - Everything else is read from its text layer on CPU, with a layout model only for pages with columns or tables.
+    - In the example that sends 7.2 million of 42.6 million pages to OCR: 667 GPU-hours instead of 3,944.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do you extract tables from scanned documents so that retrieval can answer questions about them?" category="Architecture" level="Mid">
+    - OCR alone gives the words but not which header each number belongs to, so I add table structure recognition that finds rows, columns, header cells and merged cells.
+    - The parser hands the chunker one table element, as HTML or Markdown with its header cells and page number, and each row keeps its full header path.
+    - I measure it with TEDS against a hand-labelled sample, which penalises misplaced cells as well as misread text.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do you know your parser is working when nobody can read ten million documents?" category="Failure modes" level="Senior">
+    - I compute cheap signals for every file and track them per source and parser version: empty-text rate, characters per page, garbage-character rate, tables per page, detected language and OCR confidence.
+    - A labelled sample of pages from each source turns the signals into accuracy numbers, with TEDS for tables.
+    - When a signal moves for one source I re-parse only that source with a stronger tier, instead of re-parsing the archive.
+  </InterviewQuestion>
+  <InterviewQuestion question="Should you use a vision-language model for all document parsing?" category="Trade-offs" level="Senior">
+    - No. A VLM reads hard layouts and tables well, but it costs GPU time on every page and can write fluent text that is not on the page.
+    - Most pages of a business archive have a usable text layer that a CPU reads far faster and without invented words.
+    - I would use a VLM only for pages that need it, give it text extracted from the file as an anchor, which the olmOCR authors found reduces hallucinations, and compare it against classic OCR on a sample.
+  </InterviewQuestion>
+  <InterviewQuestion question="Your archive holds many copies and versions of the same contracts. How do you handle duplicates during ingestion?" category="Trade-offs" level="Senior">
+    - Exact copies share a content hash, so I parse and embed one and record the others as aliases.
+    - Near-duplicates, such as the same contract with a different signature page, I find with MinHash over word shingles or SimHash fingerprints, and decide by a resemblance threshold whether they are one document or two versions.
+    - I never delete the aliases' access records: each copy keeps its own path and permissions, so a user who may read only one copy still gets an answer and a citation they can open.
+  </InterviewQuestion>
+</InterviewQuestions>
