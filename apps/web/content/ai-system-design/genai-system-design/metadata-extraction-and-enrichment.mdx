@@ -90,7 +90,7 @@ The figure shows why matching a question against questions works. The scores are
 
 - Help centre: 3,600 chunks + 3 × 3,600 questions = **14,400** vectors, about 88 MB as float32. Nothing to plan.
 - Archive: 64,000,000 + 192,000,000 = **256,000,000** vectors, 4 times as many.
-- Each extra vector in memory: 1,024 B (INT8) + 128 B (graph links) + 200 B (filter fields, because a question vector must pass the same filters) = 1,352 B. 192M × 1,352 B = **259.6 GB** more per replica: 371.7 GB, **12 shards instead of 4**.
+- Each extra vector in memory: 1,024 B (INT8) + 128 B (graph links) + 200 B (filter fields, because a question vector must pass the same filters) = 1,352 B. 192M × 1,352 B = **259.6 GB** more per replica: 371.7 GB, **12 shards instead of 4**. [Scaling Vector Search](/ai-system-design/genai-system-design/vector-search-at-scale) covers what that does to shards and replicas.
 
 <Callout tone="red" title="What breaks">
   Question vectors stored without their chunk's filter fields slip past the permission filter: a match on one returns a restricted contract chunk to a user who may not read it. Fix: every extra vector carries the same access and filter fields as its chunk, copied from the chunk's row, never written by the model.

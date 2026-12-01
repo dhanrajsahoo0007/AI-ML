@@ -1,0 +1,17 @@
+title: The relational system of record beside the vector index
+alt: >-
+  An architecture diagram in four steps. Step 1: ingestion writes 10 million documents, 64 million chunk rows and their
+  access lists into a relational database in one transaction; the database is the system of record. Step 2: after the
+  database commits, a change log feeds an indexer that embeds and upserts each chunk into a vector index, with its
+  filter fields beside the vector, and into a keyword index under the same chunk ids; both
+  indexes sit in a zone marked as derived and rebuildable from the database. Step 3: a user's question reaches a
+  search service that takes the filter from the session and sends the vector and the filter to the vector index and
+  the terms and the filter to the keyword index; for narrow filters it can instead fetch an id list from the
+  database. Step 4: a rebuild job scans all 64 million rows from the database, builds a new vector index beside the
+  live one and swaps to it.
+caption: >-
+  The database is the truth and the indexes are copies: writes land in the database first, filters come from it, and
+  a lost or broken index is rebuilt from it.
+tags: [rag, vector-search, databases, architecture, genai]
+source: original
+created: 2026-12-01

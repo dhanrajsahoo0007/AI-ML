@@ -1,0 +1,15 @@
+title: Two-stage vector search with rescoring
+alt: >-
+  A layout figure in four steps on one shard of the archive. First, a question is searched against 16.0 million INT8
+  vectors and their graph in RAM, 16.4 GB, which returns 400 candidates in approximate order, four times the 100 the
+  next stage needs, drawn as eight cells of 50. Second, the full float32 vectors of those 400 candidates are read from
+  the shard's 65.5 GB copy on SSD, one 4 KB read each, 1.6 MB in all. Third, the candidates are scored exactly with
+  the full vectors and change order, and the first two cells, the top 100, go on to the merge. Fourth, the cost at
+  peak: 4 shards times 400 is 1,600 SSD reads a query, and each copy of a shard serves 13.5 queries a second, 5,400
+  reads a second or 22.1 MB/s, about 1% of the 500,000 random reads a second an SSD can serve.
+caption: >-
+  The compressed copy in RAM only has to find the right 400; the full vectors on SSD decide the order, for 400 reads a
+  query on each shard.
+tags: [rag, vector-search, quantization, scaling, genai]
+source: original
+created: 2026-12-01

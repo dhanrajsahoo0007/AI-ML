@@ -1,0 +1,377 @@
+---
+title: "Scaling Vector Search"
+description: "How to hold and serve 64 million to 6.4 billion vectors: compression with rescoring, graph tuning, disk-based indexes, shards, replicas and rebuilds."
+---
+
+[Vector Databases](/ai-system-design/genai-system-design/vector-databases) explains how HNSW, IVF and product quantisation find neighbours among 3,600 vectors. This page sizes and runs the same indexes for Brightpost's document archive: 64 million vectors today, 256 million with question vectors, 6.4 billion at the top rung.
+
+## Overview
+
+- Three targets set the design: a **recall target** (how many true neighbours a search must find), a **memory budget** per machine and a **traffic target**, 40.5 searches a second at peak.
+- At 64 million vectors float32 needs **262.1 GB**, so RAM holds compressed vectors and the full copy on SSD **rescores** a short candidate list.
+- One replica of the archive's index holds **112.1 GB**, so it is cut into **4 shards of 28.0 GB** and each is copied **3 times**: 12 nodes. Every query visits every shard.
+- At **6.4 billion** vectors even INT8 needs 6.6 TB of RAM. A **disk-based index** keeps only small codes in memory.
+- The vectors are derived data. A **relational database** holds documents, chunks and access lists, and every index can be rebuilt from it.
+
+<KeyIdea>Size a vector index by the number of vectors and the bytes each one keeps in RAM; every later choice (format, index type, shard count, disk or memory) follows from that product and a recall target measured on your own data.</KeyIdea>
+
+## Mental model
+
+- A national archive keeps a card index in the reading room and the books in a depository, with several reading rooms holding the same cards.
+- The card is the compressed vector, good enough to pick a shortlist; the book is the full vector, fetched only for the shortlist; the reading rooms are replicas.
+
+The ladder shows the same pipeline at four corpus sizes. Watch the vector size and scan time.
+
+<AnimatedDiagram
+  spec="animated/rag/scale-ladder"
+  stepper
+  caption="Each hundredfold step in documents breaks a different part of the pipeline, and the vector size grows in step with it."
+/>
+
+**How to read it:**
+
+- Rows are the help centre, a department of 100,000 documents, the archive of 10 million and a web-scale corpus of 1 billion.
+- "Exact scan" compares the question with every float32 vector at 10 GB/s of memory bandwidth (illustrative).
+
+**The numbers:**
+
+- Help centre: 3,600 vectors, **22 MB**, a **2 ms** scan. Nothing to design.
+- Department: 640,000 vectors × 4,096 B = **2.6 GB**, a **0.26 s** scan. One 64 GB machine holds it with an HNSW graph; exact search is too slow at 40.5 searches a second.
+- Archive: 64,000,000 × 4,096 B = **262.1 GB**, a **26 s** scan. Four times a 64 GB node, so compression and shards.
+- Web scale: 6,400,000,000 × 4,096 B = **26,214 GB (26.2 TB)**, a **44-minute** scan. RAM itself is the problem.
+
+## Core concepts
+
+### Size by vectors, not documents
+
+- The index stores **vectors**: 17 for a contract, 2 for a chat export, 6.4 a document on average.
+- Each one keeps bytes in RAM: the vector in some format, its graph links (128 B at M = 16) and its filter fields (about 200 B). Shards = vectors × those bytes ÷ the 32 GB index budget of a node.
+
+### Vector formats in memory
+
+One 1,024-number vector in four formats, then what one replica keeps in memory.
+
+<AnimatedDiagram
+  spec="animated/rag/scale-index-memory"
+  stepper
+  caption="Compression decides how much fits in memory; the shard budget decides how many machines hold it."
+/>
+
+**How to read it:**
+
+- **float32** keeps 4 bytes a number; **INT8** (scalar quantisation) maps each number to one byte; **binary** keeps one bit, its sign; **product quantisation (PQ)** replaces each 16-number piece with a one-byte code. How each works is on [Vector Databases](/ai-system-design/genai-system-design/vector-databases).
+- Step 3 stacks one replica: INT8 vectors, HNSW links, metadata and keyword postings. Step 4 cuts it into shards.
+
+**The numbers:**
+
+- Per vector: 4,096, 1,024, 128 and 64 B. For 64M vectors: **262.1, 65.5, 8.2 and 4.1 GB**.
+- One replica: 65.5 + 8.2 + 12.8 + 25.6 = **112.1 GB**; ceil(112.1 ÷ 32) = **4 shards of 28.0 GB**, × 3 replicas = **12 nodes**.
+- With float32 in RAM instead of INT8, one replica would be 262.1 + 8.2 + 12.8 + 25.6 = 308.7 GB, ceil(308.7 ÷ 32) = 10 shards.
+
+### Two-stage search: search compressed, rescore full
+
+Compression makes close neighbours swap places. So search the compressed copy for more candidates than you need, then reorder them with the full vectors. Follow one shard.
+
+<AnimatedDiagram
+  spec="animated/rag/vscale-two-stage"
+  stepper
+  caption="The compressed copy in RAM only has to find the right 400; the full vectors on SSD decide the order, for 400 reads a query on each shard."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Search INT8 vectors in RAM for 4 × 100 = 400 candidates">
+    The graph search over this shard's 16.0M INT8 vectors asks for 4 times the 100 the reranker needs. That factor is the **oversampling** (a rescore multiplier in the Hugging Face post).
+  </StepCard>
+  <StepCard n={2} title="Read the 400 full vectors from SSD: 1.6 MB">
+    The shard's float32 copy, 65.5 GB, sits on SSD. Each candidate is one 4 KB read: 400 random reads, not a scan.
+  </StepCard>
+  <StepCard n={3} title="Rescore with full vectors and keep the top 100">
+    Exact distances reorder the list; a candidate from the third block can move to first. The top 100 leave for the merge.
+  </StepCard>
+  <StepCard n={4} title="At peak: 5,400 SSD reads a second for each copy of a shard">
+    Oversampling buys recall with reads: doubling it doubles both, so tune it against measured recall.
+  </StepCard>
+</StepCards>
+
+**The numbers:**
+
+- Per query: 4 shards × 400 = **1,600 SSD reads**, 6.6 MB.
+- Per copy of a shard: 40.5 ÷ 3 = 13.5 queries a second × 400 = **5,400 reads a second**, 22.1 MB/s.
+- The DiskANN paper says NAND-flash SSDs "can serve 500K+ random reads per second", at the cost of higher latency when the queues are full. 5,400 is about **1%** of that ceiling.
+
+How much rescoring recovers, with each source's conditions:
+
+- **Hugging Face (Shakir, Aarsen and Lee, 2024),** on the MTEB retrieval tasks with mxbai-embed-large-v1 (1,024 dimensions): binary kept roughly 92.5% of retrieval performance without rescoring and up to about 96% with it; INT8 kept 99% with a rescore multiplier of 4 to 5.
+- **Qdrant** pre-selects limit × oversampling candidates (2.4 × 100 = 240 in its example); rescoring is on by default only for binary quantisation and TurboQuant at 1, 1.5 and 2 bits.
+- **Elasticsearch** keeps raw vectors on disk "including when quantization is enabled". Its default index type for float vectors is `bbq_hnsw` (binary quantisation) for 384 or more dimensions and `int8_hnsw` below that in versions 9.1 to 9.3; from 9.4 it is the disk-based `bbq_disk` when the licence allows.
+
+<Callout tone="red" title="What breaks">
+  If the float32 copy lives on network storage or a cold disk, 400 random reads turn into 400 slow round trips and p99 latency jumps, with recall unchanged. Fix: keep the rescoring copy on local SSD, measure read latency under peak load, and lower oversampling only as far as recall@100 allows.
+</Callout>
+
+## Architecture
+
+### Shards and replicas
+
+A **shard** is one slice of the vectors; a **replica** is a full copy of a shard on another node. Follow one query through 4 shards × 3 replicas.
+
+<AnimatedDiagram
+  spec="animated/rag/vscale-shard-fanout"
+  stepper
+  caption="Every query visits every shard, so the slowest shard sets the latency, and a lost replica pushes its share onto the copies that are left."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="One query goes to all 4 shards, one replica each">
+    Chunks are spread by a hash of their id, so any shard can hold the best match. The coordinator sends the vector and filter to one replica of every shard.
+  </StepCard>
+  <StepCard n={2} title="The coordinator merges 4 × 100 = 400 into the top 100">
+    Each shard returns its top 100; the global top 100 must be among them. Qdrant describes a node that "fans out the query to the relevant shards, merges the partial results".
+  </StepCard>
+  <StepCard n={3} title="The slowest shard sets the latency: 95 ms, not 12">
+    The merge waits for the last answer, so a cold cache or a segment merge on one node slows every query. The timings are illustrative.
+  </StepCard>
+  <StepCard n={4} title="A replica fails: the other 2 copies serve 20.3 q/s each">
+    Traffic moves to the two survivors. Size each shard so two copies carry the peak while the third recovers.
+  </StepCard>
+</StepCards>
+
+**The numbers:**
+
+- Every retrieval visits all 4 shards: 40.5 × 4 = **162 shard searches a second**, spread over 12 nodes = **13.5** each.
+- One copy down: 40.5 ÷ 2 = **20.3** a second on each survivor, 50% more than normal. Two copies down: all **40.5** on one node.
+
+<Callout tone="red" title="What breaks">
+  Tail latency grows with fan-out: if each shard is slow 1% of the time, a query that waits for 4 shards is slow about 4% of the time, and at 12 shards about 11% (illustrative rate). Fix: keep shards equal in size, warm caches before a node takes traffic, and send a hedged copy of a late shard request to another replica.
+</Callout>
+
+### The relational system of record
+
+The vector index is not where the data lives. Step through the write, filter and rebuild paths.
+
+<AnimatedDiagram
+  spec="animated/rag/vscale-system-of-record"
+  stepper
+  caption="The database is the truth and the indexes are copies: writes land in the database first, filters come from it, and a lost or broken index is rebuilt from it."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="System of record: 10M documents, 64M chunk rows, access lists">
+    Ingestion writes a document row, its chunk rows (text, hash, metadata, embedding) and its access list in one transaction. A stored embedding means a rebuild never embeds again.
+  </StepCard>
+  <StepCard n={2} title="Write path: the database commits first, then the indexes follow">
+    A change log written in the same transaction (an outbox) feeds an indexer that upserts each vector with its filter fields, and the text into the keyword index. If it falls behind, search is stale but nothing is lost.
+  </StepCard>
+  <StepCard n={3} title="Filter path: fields beside each vector, or an id list from SQL">
+    The filter comes from the user's session. Usually the engine filters during the search on fields copied beside each vector; for a very narrow filter it can take matching chunk ids from SQL instead.
+  </StepCard>
+  <StepCard n={4} title="Rebuild path: a new index from all 64M rows, then a swap">
+    A job scans every chunk row, builds a new index beside the live one, checks its recall and moves an alias to it.
+  </StepCard>
+</StepCards>
+
+**The numbers:** filter fields beside the vectors take 64M × 200 B = **12.8 GB** a replica. An id list suits only narrow filters: at the scale example's 2% it is 1,280,000 ids a query. Which strategy fits which share is on [Metadata Extraction & Enrichment](/ai-system-design/genai-system-design/metadata-extraction-and-enrichment), and who may read what on [Access Control & Multi-Tenancy in RAG](/ai-system-design/genai-system-design/rag-access-control-multi-tenancy).
+
+<Callout tone="red" title="What breaks">
+  Writing to the index first and the database second leaves vectors that point at rows that never committed, and a permission revoked in the database stays live in the index until the next sync. Fix: commit to the database first, index from its change log, and compare row and vector counts per source every day.
+</Callout>
+
+### One store or two
+
+- **pgvector** puts vectors in PostgreSQL beside the rows they belong to, so a filter is a `WHERE` clause and a write is one transaction. Its README lists the limits: HNSW and IVFFlat indexes take `vector` up to 2,000 dimensions and `halfvec` up to 4,000; it suggests binary quantisation with re-ranking "to keep indexes in-memory at scale"; it scales "horizontally with replicas, or use Citus, PgDog, or another approach for sharding".
+- **A dedicated engine** such as Qdrant or Elasticsearch brings sharding, replication and quantisation with rescoring built in, at the price of a second system to keep in step.
+- 1,024 dimensions fit pgvector's limit. The question is whether 12 nodes of index belong inside the database that takes every write; this design runs the index beside PostgreSQL so each scales and fails on its own.
+
+## Technical mechanics
+
+### Tuning a graph index
+
+HNSW has three knobs:
+
+- **M**, links per node. The FAISS guidelines give HNSW memory as (d × 4 + M × 2 × 4) bytes a vector, so links cost M × 8 B: **128 B and 8.2 GB** at M = 16, 256 B and 16.4 GB at M = 32. More links help recall on hard data and slow the build.
+- **efConstruction**, the candidate list while building. Larger builds a better graph, more slowly, at no memory cost.
+- **efSearch**, the candidate list per query: the main recall-latency knob, changeable without a rebuild.
+
+Defaults differ: pgvector uses `m` 16, `ef_construction` 64 and `hnsw.ef_search` 40; Elasticsearch `m` 16 and `ef_construction` 100. To pick efSearch, compute the exact top 100 for a sample of real questions, sweep efSearch, and keep the smallest value that meets the recall@100 and p99 targets on every shard.
+
+### IVF and IVF-PQ at 64M
+
+An inverted-file (IVF) index clusters the vectors and searches only the nearest few clusters (nprobe).
+
+- **The FAISS guidelines** suggest `IVF262144_HNSW32` for 10M to 100M vectors: 262,144 centroids, found through a small HNSW graph. They warn that "training is going to be slow" at this size and offer GPU training or two-level clustering.
+- **pgvector** suggests `lists` = sqrt(rows) over 1M rows and `probes` = sqrt(lists) as starting points: sqrt(64,000,000) = **8,000 lists**, about **89 probes**. Its README says IVFFlat "has faster build times and uses less memory than HNSW, but has lower query performance".
+- **When IVF wins:** no graph links (IVF-PQ keeps 64 B codes, 4.1 GB for 64M), a faster build, and deletes, since FAISS notes HNSW "does not support removing vectors from the index". The price: recall rests on nprobe, and centroids age as the data drifts.
+
+### On-disk indexes: DiskANN and SPANN
+
+At 6.4 billion vectors the question changes from "which format" to "what must be in RAM at all".
+
+<AnimatedDiagram
+  spec="animated/rag/vscale-ram-vs-ssd"
+  stepper
+  caption="At 6.4 billion vectors even INT8 needs terabytes of RAM; a disk-based index keeps only the codes that steer the search in memory and reads the rest from SSD."
+/>
+
+**How to read it:**
+
+- The top band is a graph index kept in RAM, INT8 vectors and links, with float32 on SSD for rescoring. The bottom band is the DiskANN layout.
+- DiskANN keeps "the compressed vectors of all the data points in memory" (PQ codes) and stores "the graph along with the full-precision vectors on the SSD". Each node's full vector sits on the same disk sector as its neighbour list, so the search gets rescoring data with no extra reads.
+- SPANN clusters instead: it "stores the centroid points of the posting lists in the memory and the large posting lists in the disk".
+
+**The numbers:**
+
+- Graph in RAM: 6,554 + 819 = **7,373 GB**; ceil(7,373 ÷ 32) = 231 shards × 3 = **693 nodes**.
+- Disk-based: 6.4B × 64 B = **410 GB** of codes; 13 shards × 3 = **39 nodes**, each with **2.1 TB** of SSD (both: vectors and links only).
+- DiskANN served a billion points from one 16-core machine with 64 GB of RAM at over 5,000 queries a second, under 3 ms mean latency and 95%+ 1-recall@1. SPANN reports 90% recall@1 and recall@10 in about a millisecond with 32 GB of memory, twice as fast as DiskANN at the same 90% recall and memory, on three billion-scale datasets.
+
+At 64M the graph still fits 12 nodes; disk-based indexes become the answer at the 6.4B rung.
+
+### Sharding by hash, tenant or time
+
+- **Hash:** even shards; every query visits every shard.
+- **Tenant:** Qdrant's user-defined sharding routes points by a shard key, so a query touches one shard, but a large tenant makes a hot shard; Qdrant advises low key cardinality.
+- **Time:** a date filter skips old shards, which can move to disk.
+
+Plan the count ahead: in self-hosted Qdrant `shard_number` cannot be changed without recreating the collection (resharding is a Qdrant Cloud feature as of v1.13.0), so it recommends 12 shards, which expand across 1, 2, 3, 6 or 12 nodes without re-sharding.
+
+### Replicas while they recover
+
+A recovering replica copies its shard from a healthy one (as of 1.9.0 Qdrant uses `wal_delta` for the automatic replication that recovers dead shards, falling back to `stream_records` if a delta cannot be resolved). Until then the shard runs on 2 copies at 20.3 queries a second each. Route traffic to the new copy only once it is warm and its recall matches the others.
+
+### When the vector count multiplies
+
+- **Question vectors:** 3 a chunk add 192M vectors at 1,352 B each, **259.6 GB**, so **371.7 GB** and **12 shards** instead of 4.
+- **Multi-vector models** such as ColBERT store a vector per token; ColBERTv2's authors say this "inflates the space footprint ... by an order of magnitude", and their compression cuts it 6 to 10 times.
+- **Smaller chunks**: 200 tokens instead of 400 roughly doubles the vectors (illustrative).
+
+### Building and rebuilding
+
+- **Build time** must be measured: build one shard and multiply. For scale, DiskANN's one-shot billion-point index took about 2 days with peak memory near 1,100 GB; its merged build from 40 overlapping shards about 5 days in under 64 GB.
+- **Build beside and swap** an alias (see [Index Freshness & Updates](/ai-system-design/genai-system-design/index-freshness-and-updates)).
+- **Deletes are tombstones.** In Qdrant, "deleted points are initially only marked as deleted" and a vacuum optimiser rebuilds the segment once a threshold is crossed; until then they still take space.
+- **Segments.** Elasticsearch builds one HNSW graph per segment, and "kNN search can be up to several times faster if there are fewer segments".
+
+### Recall monitoring
+
+- Keep a sample of real questions with their exact top 100, by brute force over the float32 copy.
+- Record recall@100 per build, shard and parameter change; alert below target.
+- Re-sample so the set follows what users ask. See [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation).
+
+### A second region
+
+- **Replicate the system of record** (database replication) and **ship index snapshots**. Qdrant snapshots are per node: "you must create snapshots for each node separately".
+- **Rebuild from the database:** no snapshot to manage, but hours or days of build before the region serves.
+- Recovery point: database replication loses seconds; a snapshot loses everything since it was taken, replayed from the change log. See [Multi-Region & Edge Deployment](/ai-system-design/genai-system-design/multi-region-edge-deployment).
+
+## Trade-offs
+
+<Compare caption="Four choices for the archive's index, with the scale example's numbers.">
+
+| Decision | Option A | Option B | Guidance |
+| --- | --- | --- | --- |
+| Format in RAM | float32: 308.7 GB a replica, 10 shards | INT8 + rescore from SSD: 112.1 GB, 4 shards | Quantise and rescore; check recall@100 against exact search |
+| Index type | HNSW: best recall and latency, links in RAM, slow build | IVF-PQ: 4.1 GB of codes, fast build, deletes, lower recall | HNSW while RAM allows; IVF-PQ or disk-based beyond |
+| Shard key | Hash: even, every query visits every shard | Tenant or time: one shard a query, hot spots | Hash by default; tenant when queries never cross tenants |
+| Where vectors live | pgvector: one system, one transaction | Dedicated engine beside PostgreSQL | One database while the index fits it; a dedicated engine at 12 nodes |
+
+</Compare>
+
+The decision by rung, vectors and links only:
+
+| Rung | Vectors | Index | Format in RAM | Machines |
+| --- | --- | --- | --- | --- |
+| Help centre | 3,600 | Exact scan or HNSW | float32, 22 MB | One, beside the app |
+| Department | 640,000 | HNSW | float32, 2.6 GB | One node, plus a replica |
+| Archive | 64M | HNSW, sharded | INT8, rescore from SSD | 4 shards × 3 replicas = 12 |
+| Web scale | 6.4B | DiskANN or SPANN style | PQ codes, 410 GB | 13 shards × 3 = 39, SSD-heavy |
+
+## Production systems
+
+Each checked at its source on 1 and 2 December 2026:
+
+- **DiskANN (Microsoft Research, NeurIPS 2019)** and **SPANN (2021)**: the two disk-based designs above.
+- **pgvector**: HNSW and IVFFlat inside PostgreSQL, `halfvec` and binary quantisation with re-ranking.
+- **Qdrant**: scalar, binary, product and TurboQuant quantisation with oversampling and rescoring; shards, shard keys, replicas and per-node snapshots.
+- **Elasticsearch**: quantised HNSW by default for float vectors, raw vectors always on disk, one graph per segment.
+
+## Failure modes & pitfalls
+
+- **Recall drift after a rebuild or parameter change.** Symptom: vaguer answers, normal latency. Fix: recall@100 on a fixed sample for every build and shard.
+- **Rescoring from slow storage.** Symptom: p99 jumps while recall holds. Fix: local SSD; measure reads at peak.
+- **One slow shard.** Symptom: every query slow, one node busy. Fix: equal shards, warm caches, hedged requests.
+- **Index ahead of the database.** Symptom: results point at rows that do not exist, or revoked access still works. Fix: database first, index from its change log, daily count checks.
+- **Sizing by documents.** Symptom: question vectors triple the memory bill. Fix: size by vectors × bytes in RAM.
+
+## Interview framework
+
+How to answer "Serve vector search over 64 million chunks for a million users":
+
+1. **Size by vectors:** 64M × 4,096 B = 262.1 GB float32; 112.1 GB a replica with INT8.
+2. **Pick the format:** INT8 in RAM, float32 on SSD, oversample 4 and rescore.
+3. **Shard and replicate:** 4 × 3 = 12 nodes; fan-out, merge, the slowest shard.
+4. **Keep the truth in a database:** write path, filter path, rebuild path.
+5. **Measure recall:** exact top 100 on a sample, every build, every shard.
+6. **Name the next rung:** question vectors (12 shards), then disk-based indexes at billions.
+
+**What interviewers listen for:** bytes per vector, rescoring, fan-out latency, the index as derived data.
+
+**Red flags:** float32 in RAM at any size, no recall measurement, the vector store as the only copy of the data.
+
+## Further reading
+
+- [Efficient and Robust Approximate Nearest Neighbor Search Using HNSW (Malkov and Yashunin, 2016)](https://arxiv.org/abs/1603.09320)
+- [Guidelines to choose an index (FAISS wiki)](https://github.com/facebookresearch/faiss/wiki/Guidelines-to-choose-an-index)
+- [DiskANN: Fast Accurate Billion-point Nearest Neighbor Search on a Single Node (Subramanya et al., 2019)](https://papers.nips.cc/paper/2019/hash/09853c7fb1d3f8ee67a61b6bf4a7f8e6-Abstract.html)
+- [SPANN: Highly-efficient Billion-scale Approximate Nearest Neighbor Search (Chen et al., 2021)](https://arxiv.org/abs/2111.08566)
+- [Binary and Scalar Embedding Quantization (Hugging Face, 2024)](https://huggingface.co/blog/embedding-quantization)
+- [ColBERTv2: Effective and Efficient Retrieval via Lightweight Late Interaction (Santhanam et al., 2021)](https://arxiv.org/abs/2112.01488)
+- [pgvector (GitHub)](https://github.com/pgvector/pgvector)
+- [Qdrant: quantization](https://qdrant.tech/documentation/guides/quantization/) · [distributed deployment](https://qdrant.tech/documentation/scaling/distributed_deployment/) · [optimizer](https://qdrant.tech/documentation/ops-optimization/optimizer/) · [snapshots](https://qdrant.tech/documentation/snapshots/)
+- [Elasticsearch: dense vector field](https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/dense-vector) · [Tune approximate kNN search](https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/approximate-knn-search)
+
+<InterviewQuestions>
+  <InterviewQuestion question="Why size a vector index by vectors rather than documents?" category="Concepts" level="Junior">
+    - The index stores one vector per chunk, and extra vectors such as generated questions or per-token vectors, so the document count hides most of the size.
+    - In the example 10 million documents become 64 million chunk vectors, and three questions a chunk make 256 million.
+    - Memory is vectors times the bytes each keeps in RAM: the vector in its format, the graph links and the filter fields.
+  </InterviewQuestion>
+  <InterviewQuestion question="Explain search with quantised vectors and rescoring." category="Concepts" level="Mid">
+    - The index keeps a compressed copy of every vector in RAM, such as INT8 at a quarter of the size or binary at a thirty-second, and searches it for more candidates than needed, for example 4 times the top 100.
+    - It then reads the full float32 vectors of those candidates from SSD and reorders them by exact distance.
+    - Published results show most of the lost quality comes back: in one benchmark binary kept about 92.5% of retrieval performance alone and up to about 96% with rescoring.
+    - The cost is one SSD read per candidate, so oversampling is tuned against measured recall.
+  </InterviewQuestion>
+  <InterviewQuestion question="Estimate the machines for 64 million 1,024-dimension vectors with hybrid search." category="Architecture" level="Mid">
+    - float32 would be about 262 GB, so I keep INT8 in RAM, about 65.5 GB, with the float32 copy on SSD.
+    - Graph links add about 8.2 GB, filter fields about 12.8 GB and keyword postings about 25.6 GB, about 112 GB a replica.
+    - At 32 GB of index on a 64 GB node that is 4 shards, and 3 replicas each make 12 nodes, so two copies of a shard can fail or rebuild.
+  </InterviewQuestion>
+  <InterviewQuestion question="Every query fans out to all shards. What does that do to latency and how do you control it?" category="Trade-offs" level="Senior">
+    - The coordinator merges the shards' top lists only after the last one answers, so the slowest shard sets the latency, and more shards means more chances that one is slow.
+    - I keep shards equal in size, warm caches before a node takes traffic, watch per-shard p99, and send a hedged request to another replica when a shard is late.
+    - Sharding by tenant or time lets a query visit one shard, at the cost of hot spots.
+  </InterviewQuestion>
+  <InterviewQuestion question="Why keep a relational database beside the vector index?" category="Architecture" level="Senior">
+    - Documents, chunks, access lists and their history need transactions, joins and backups; the indexes are derived data built from them.
+    - Writes go to the database first and reach the indexes through a change log, so a failed index update leaves search stale but loses nothing.
+    - Filters come from the database: fields copied beside each vector for filtering during the search, or an id list from SQL for very narrow filters.
+    - Any index can be rebuilt from the database, beside the live one, then swapped in.
+  </InterviewQuestion>
+  <InterviewQuestion question="When would you use a disk-based index such as DiskANN or SPANN?" category="Trade-offs" level="Senior">
+    - When even compressed vectors and graph links no longer fit in RAM at an acceptable cost, as at billions of vectors where INT8 alone is terabytes.
+    - DiskANN keeps compressed codes in RAM and full vectors with the graph on SSD; SPANN keeps cluster centres in RAM and posting lists on SSD.
+    - At 6.4 billion vectors that is about 410 GB of codes on 39 nodes instead of about 7.4 TB of RAM on 693.
+    - The cost is SSD reads per query and more care with SSD latency under load.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do you know an index still finds the right neighbours after a rebuild?" category="Evaluation" level="Mid">
+    - I keep a fixed sample of real questions with their exact top 100, computed by brute force over the full vectors.
+    - After every build, parameter change and replica recovery I measure recall@100 per shard and block the swap if it falls below target.
+    - I re-sample the questions regularly so the set follows real traffic.
+  </InterviewQuestion>
+</InterviewQuestions>

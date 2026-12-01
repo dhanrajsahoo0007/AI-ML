@@ -1,0 +1,15 @@
+title: Fan-out and merge across shards and replicas
+alt: >-
+  An architecture diagram in four steps. A question, 40.5 a second at peak, reaches a coordinator. Below it are four
+  shard columns of 28.0 GB each, every shard held by three replicas that each serve 13.5 queries a second. Step 1: the
+  coordinator sends the query to replica 1 of every shard. Step 2: each shard returns its own top 100 and the
+  coordinator merges the 400 candidates into one top 100 for the reranker. Step 3: shard 3 answers in 95 ms while the
+  others answer in 12 to 14 ms, and a red note says the whole query waits for shard 3, whose cache is cold. Step 4: replica 1 of shard 2
+  fails, shown by a red note, and the coordinator routes that shard's queries to replicas 2 and 3, which now serve
+  20.3 queries a second each.
+caption: >-
+  Every query visits every shard, so the slowest shard sets the latency, and a lost replica pushes its share onto the
+  copies that are left.
+tags: [rag, vector-search, sharding, replication, scaling, genai]
+source: original
+created: 2026-12-01

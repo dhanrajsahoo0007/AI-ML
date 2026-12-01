@@ -107,7 +107,7 @@ Here is one Brightpost vector going through PQ, byte by byte.
   PQ distances are estimates, so the true nearest chunk can rank below a near miss. It also costs memory of its own: 96 codebooks × 256 centroids × 16 numbers × 4 bytes = 1,572,864 bytes, about 1.6 MB, which is more than Brightpost's 0.35 MB of codes. Fix: use PQ only when raw vectors no longer fit in memory (millions of vectors, not thousands), and re-rank the top candidates with their full vectors.
 </Callout>
 
-7. **Disk-based indexes.** Designs such as DiskANN keep most data on SSD to cut memory costs for very large collections.
+7. **Disk-based indexes.** Designs such as DiskANN keep most data on SSD to cut memory costs for very large collections. [Scaling Vector Search](/ai-system-design/genai-system-design/vector-search-at-scale) sizes them, with quantisation, shards and replicas, for 64 million vectors and beyond.
 
 8. **Filtering.** Restricting results by metadata (tenant, permissions, date). Pre-filtering can break graph search when few vectors match; post-filtering can return too few results. Good engines integrate filters into the search.
 

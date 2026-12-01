@@ -1,0 +1,14 @@
+title: RAM and SSD for 6.4 billion vectors
+alt: >-
+  A layout figure in three steps with every bar on one scale. First, a graph index for 6.4 billion vectors keeps
+  6,554 GB of INT8 vectors and 819 GB of graph links in RAM, 7,373 GB in all, while a 26,214 GB float32 copy sits on
+  SSD for rescoring. Second, a disk-based index in the DiskANN layout keeps only 410 GB of product-quantisation codes
+  in RAM, a sliver of a bar, and puts the full vectors, each stored beside its neighbour list, on SSD: 27,034 GB.
+  Third, at 32 GB of index a node with 3 replicas, the graph index needs 231 shards and 693 nodes, the disk-based
+  index 13 shards and 39 nodes with 2.1 TB of SSD each.
+caption: >-
+  At 6.4 billion vectors even INT8 needs terabytes of RAM; a disk-based index keeps only the codes that steer the
+  search in memory and reads the rest from SSD.
+tags: [rag, vector-search, diskann, scaling, genai]
+source: original
+created: 2026-12-01

@@ -201,7 +201,7 @@ Parent and child is one of a family: index a small unit that matches sharply, re
 | Sentence window | One sentence per node; its neighbours kept in metadata | The sentence plus 3 sentences each side (the default) | Answers are a sentence or two inside long prose |
 | Auto-merging | The leaves of a 2,048 / 512 / 128-token hierarchy (the defaults) | A parent in place of its children when enough of them match | Answer length varies by question |
 
-`SentenceWindowNodeParser` keeps the window out of the embedding, and `MetadataReplacementPostProcessor` swaps it in at query time. `HierarchicalNodeParser` builds the hierarchy, and `AutoMergingRetriever` returns a parent when more than half of its children are retrieved (threshold 0.5 by default). Each indexes units smaller than a 400-token chunk, so it multiplies vectors: trivial at 3,600 chunks, a memory budget item at 64 million.
+`SentenceWindowNodeParser` keeps the window out of the embedding, and `MetadataReplacementPostProcessor` swaps it in at query time. `HierarchicalNodeParser` builds the hierarchy, and `AutoMergingRetriever` returns a parent when more than half of its children are retrieved (threshold 0.5 by default). Each indexes units smaller than a 400-token chunk, so it multiplies vectors: trivial at 3,600 chunks, a memory budget item at 64 million (see [Scaling Vector Search](/ai-system-design/genai-system-design/vector-search-at-scale)).
 
 ### Contextual chunks
 
