@@ -1,0 +1,16 @@
+title: Late chunking versus chunk-then-embed
+alt: >-
+  Three bands, one per step. In step 1 the 1,100-token help article "Recover two-factor access" is cut into three
+  chunks (tokens 0 to 400, 350 to 750 and 700 to 1,100), and each chunk goes through its own embedder pass to give
+  one vector, so chunk 3 never sees the article's title. In step 2 the whole article goes through a long-context
+  embedder in one pass, producing a strip of token vectors; brackets mark the same three chunk spans on that strip,
+  and each chunk vector is the mean of the token vectors in its span, which were computed with the whole article in
+  view. In step 3 a 6,000-token contract from the archive fits in one pass of an
+  8,192-token embedder and gives 17 chunk vectors; a note says documents longer than the window are encoded as
+  overlapping macro chunks.
+caption: >-
+  Same chunks, same number of vectors: late chunking only moves the cut to after the embedder, so every chunk vector
+  has seen the whole document.
+tags: [rag, chunking, embeddings]
+source: original
+created: 2026-12-01

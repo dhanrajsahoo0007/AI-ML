@@ -12,6 +12,7 @@ Before a RAG system can retrieve anything, every document must be parsed and cut
 - Four common strategies: **fixed size** with overlap, **by structure** (headings, paragraphs), **semantic** (cut where meaning shifts) and **parent and child** (search small, return big).
 - Chunk size trades **precision against context**. Start around 300 to 800 tokens and measure recall on your own questions.
 - **Contextual chunks** (a line of document context before each chunk) cut retrieval misses by about a third in Anthropic's tests.
+- **At 64 million chunks** each source needs its own cut rules, and a chunk-size change means re-embedding everything.
 
 ## Mental model
 
@@ -26,9 +27,11 @@ The running example is Brightpost's help centre of **1,200 articles** (about 1,1
 
 ### Parsing: from page to elements
 
-- **HTML:** Benefits from DOM-aware extraction that strips boilerplate and keeps headings as metadata.
-- **Markdown:** Carries explicit hierarchy you can use directly for section-aware splits.
-- **PDFs:** Pose the hardest challenge—multi-column layouts, running headers, and footers need layout-aware parsers or OCR when text is stored as images, and you should preserve page numbers and bounding boxes when citations must point to a page.
+The chunker needs three things from the parser, whatever the format:
+
+- **Clean text:** No menus, footers or cookie banners. For HTML that means DOM-aware extraction that strips boilerplate.
+- **Typed elements:** Headings, lists and tables marked as such, so cuts can follow them. Markdown carries this hierarchy already; PDFs need layout-aware parsers, or OCR when text is stored as images.
+- **Positions:** Page numbers and bounding boxes when citations must point to a page.
 
 Here is one help article going through a parser.
 
@@ -74,6 +77,50 @@ The same article, cut four ways:
 
 - **Parent section:** The "Lost your phone" section spans `620 − 180 = 440 tokens`.
 - **Child splits:** Divided into 4 children of 110 tokens each—search runs over the children while the prompt receives the 440-token parent.
+
+### Tables as atomic units
+
+A row means nothing without its header: "ID check | 2 days" answers no question once "Option | Time" sits in another chunk. Three rules:
+
+- **Keep a table in one chunk,** even when that chunk runs over the size limit.
+- **Split a far-too-large table by rows,** repeating the caption and header row in every piece.
+- **Serialise it as markdown or HTML** so rows and columns stay apart, or as one sentence per row ("A backup code takes 2 minutes") when rows are separate facts. Test both on your own questions.
+
+Here is one table cut three ways.
+
+<AnimatedDiagram
+  spec="animated/rag/chunk-table-atomic"
+  stepper
+  caption="A row is only useful next to its header: keep a table in one chunk, and when it is too long, repeat the header in every piece."
+/>
+
+**How to read it:**
+
+- **Step 1 (Fixed window):** The cut at token 400 lands in row 3, so chunk 2 opens with "1 day" and "ID check | 2 days": numbers with no header.
+- **Step 2 (Kept whole):** The cut moves to the table's first token, so one chunk holds caption, header and all four rows.
+- **Step 3 (Split by rows):** Each piece of the error-code table repeats "Code | Meaning", so "What does error E1234 mean?" finds piece 2 with its header.
+
+**The numbers:**
+
+- **Whole table (illustrative):** 120 rows × 12 tokens = 1,440 tokens, too big for one chunk.
+- **One piece:** 20 tokens of caption and header + 30 rows × 12 tokens = 380 tokens, under the 400-token limit.
+
+### Heading breadcrumb
+
+A chunk from deep inside an article loses the headings above it. Write the section path into the chunk's text, not only its metadata: the embedding and the keyword index see only the text. Before:
+
+```text
+Use one of your backup codes. Each code works once.
+```
+
+After:
+
+```text
+Account › Two-factor › Recover two-factor access › Lost your phone
+Use one of your backup codes. Each code works once.
+```
+
+The second matches "two-factor" and "lost phone" in the question. Count the breadcrumb (about 15 tokens, illustrative) inside the chunk size.
 
 ### Overlap
 
@@ -144,6 +191,18 @@ Size trades precision against context.
 
 ## Technical mechanics
 
+### Search small, return big
+
+Parent and child is one of a family: index a small unit that matches sharply, return a larger one that holds the answer. LlamaIndex ships two more examples:
+
+| Variant | What is indexed | What the model receives | Wins when |
+| --- | --- | --- | --- |
+| Parent and child | Small child chunks | The fixed parent section | Sections are the answer unit |
+| Sentence window | One sentence per node; its neighbours kept in metadata | The sentence plus 3 sentences each side (the default) | Answers are a sentence or two inside long prose |
+| Auto-merging | The leaves of a 2,048 / 512 / 128-token hierarchy (the defaults) | A parent in place of its children when enough of them match | Answer length varies by question |
+
+`SentenceWindowNodeParser` keeps the window out of the embedding, and `MetadataReplacementPostProcessor` swaps it in at query time. `HierarchicalNodeParser` builds the hierarchy, and `AutoMergingRetriever` returns a parent when more than half of its children are retrieved (threshold 0.5 by default). Each indexes units smaller than a 400-token chunk, so it multiplies vectors: trivial at 3,600 chunks, a memory budget item at 64 million.
+
 ### Contextual chunks
 
 - A chunk that says "use one of your backup codes" does not say which product or which account.
@@ -170,10 +229,65 @@ Size trades precision against context.
   The context is generated text, so it can be wrong. A context that names the wrong product sends the chunk to the wrong questions. Generate it from the document itself, keep it short, and spot-check a sample.
 </Callout>
 
+### Late chunking
+
+Late chunking (Günther et al., 2024) puts the document's context into the vector, with no LLM. A long-context embedding model reads the whole document once; only then is each chunk vector taken as the mean of the token vectors in its span, which were computed with attention over the whole document.
+
+The same article, chunked before and after the embedder:
+
+<AnimatedDiagram
+  spec="animated/rag/chunk-late-chunking"
+  stepper
+  caption="Same chunks, same number of vectors: late chunking only moves the cut to after the embedder, so every chunk vector has seen the whole document."
+/>
+
+**How to read it:**
+
+- **Step 1 (Chunk, then embed):** Chunk 3 (tokens 700 to 1,100) is embedded alone and never sees the title "Recover two-factor access".
+- **Step 2 (Embed, then chunk):** One pass over all 1,100 tokens; chunk 3's vector is pooled from token vectors that saw the title.
+- **Step 3 (At the archive):** A 6,000-token contract fits one pass of an 8,192-token embedder (the paper's example model). Longer documents need overlapping macro chunks.
+
+The paper reports gains with no extra training, largest at small chunk sizes; on some reading-comprehension tasks naive chunking did better with large chunks. Compared with contextual chunks:
+
+- **Contextual chunks change the text:** one LLM call per chunk, the context helps BM25 too, and it can be wrong.
+- **Late chunking changes the vector:** no LLM, but it needs a long-context embedder that uses mean pooling, keyword search gains nothing, and an edit anywhere re-embeds the whole document.
+
+**The numbers:**
+
+- **Contextual chunks over the archive:** 21.3 billion tokens × 1.02 US dollars per million (Anthropic's figure, which assumed 800-token chunks and 8,000-token documents) is about 21,700 US dollars, once.
+- **Late chunking over the archive:** the embedder reads those 21.3 billion tokens once, against 25.6 billion for overlapping chunks.
+
 ### Deduplication and boilerplate
 
 - **Repeated closing blocks:** Help centres repeat themselves—the same "contact support" paragraph often closes hundreds of articles and can fill the top 5 with identical chunks.
 - **Ingestion dedup:** Hash normalised chunk text at ingestion and keep one copy, or strip repeated blocks before chunking.
+
+### Chunking at scale
+
+One chunker setting fits the help centre's single format. Brightpost's archive (see [RAG at Scale](/ai-system-design/genai-system-design/rag-at-scale)) has five sources; the same chunker gives:
+
+| Source | Documents | Tokens each | Chunks each | Chunks |
+| --- | --- | --- | --- | --- |
+| Contracts and reports (PDF) | 2.0M | 6,000 | 17 | 34M |
+| Wiki pages and office documents | 3.0M | 1,500 | 5 | 15M |
+| Spreadsheets | 1.0M | 2,000 | 6 | 6M |
+| Chat exports | 3.0M | 600 | 2 | 6M |
+| Tickets and email | 1.0M | 1,000 | 3 | 3M |
+| **All** | **10.0M** | | **6.4** | **64M** |
+
+The counts add up, but the cuts fall in the wrong places, because each source has its own unit of meaning:
+
+- **Chat exports:** a thread is one unit; two windows split a question from its reply.
+- **Contracts:** cut by clause, with the clause heading as the breadcrumb.
+- **Spreadsheets:** cut by table, header repeated.
+
+Changing the chunk size means re-embedding every chunk.
+
+**The numbers:**
+
+- **Help centre:** 3,600 × 400 = 1.44 million tokens, about 29 seconds on one GPU at 50,000 tokens a second (illustrative rate).
+- **Archive:** 64 million × 400 = 25.6 billion tokens, 142 GPU-hours, 17.8 hours on 8 GPUs, about 356 US dollars.
+- **The larger cost:** a second index beside the first and a recall test on both, so put the chunker version in every chunk id.
 
 ## Trade-offs
 
@@ -184,6 +298,10 @@ Size trades precision against context.
 | Overlap vs none | Sentences survive cuts | Less storage, fewer duplicates | A common start is 10% to 15% overlap with fixed-size cuts |
 | Semantic vs recursive splitting | Coherent units | No extra model pass | Semantic only if evaluation shows a gain |
 | Contextual chunks vs plain | About a third fewer misses (Anthropic) | No LLM cost at ingestion | Worth it for large corpora of similar documents |
+| Table whole vs fixed window | Every row keeps its header | Uniform chunk sizes | Keep tables whole; split long ones by rows, header repeated |
+| Sentence window vs auto-merging | Simple fixed window | Returns as much as the question needs | Auto-merging when answer length varies |
+| Late chunking vs contextual chunks | No LLM cost | Context also helps BM25 | Measure both; late chunking when an LLM pass per chunk is too costly |
+| One chunker vs one per source | One setting to tune | Cuts follow threads, clauses and tables | One per source once formats differ |
 
 ## Production systems
 
@@ -199,6 +317,9 @@ Size trades precision against context.
 - Choosing a chunk size from a blog post instead of measuring recall on your own questions.
 - Unstable chunk ids, so every re-ingest rewrites the whole index.
 - Dropping metadata, so retrieval cannot filter by permission, product or date.
+- Splitting a long table without repeating its header.
+- Keeping the heading path only in metadata, where the embedding never sees it.
+- Changing chunk size in place on a large index, with no chunker version in the ids and no side-by-side recall test.
 
 ## Interview framework
 
@@ -216,6 +337,9 @@ Size trades precision against context.
 
 - [Introducing Contextual Retrieval (Anthropic, 2024)](https://www.anthropic.com/news/contextual-retrieval)
 - [Lost in the Middle: How Language Models Use Long Contexts (Liu et al., 2023)](https://arxiv.org/abs/2307.03172)
+- [Late Chunking: Contextual Chunk Embeddings Using Long-Context Embedding Models (Günther et al., 2024)](https://arxiv.org/abs/2409.04701)
+- [LlamaIndex node parser modules (sentence window and hierarchical parsers)](https://developers.llamaindex.ai/python/framework/module_guides/loading/node_parsers/modules/) and [the auto-merging retriever example](https://developers.llamaindex.ai/python/examples/retrievers/auto_merging_retriever/)
+- [RAG at Scale](/ai-system-design/genai-system-design/rag-at-scale) for the archive's numbers
 - [RAG Fundamentals](/ai-system-design/genai-system-design/rag-fundamentals) and [Embedding Generation Pipeline](/ai-system-design/genai-system-design/embedding-generation-pipeline)
 
 <InterviewQuestions>
@@ -233,5 +357,16 @@ Size trades precision against context.
     - Start from embedding model context limits and reranker budgets, then run offline experiments with labeled question-chunk relevance pairs or LLM judges on a held-out query set.
     - Measure nDCG or recall at k across chunk sizes and overlaps, and inspect failure modes such as merged topics or over-split procedures.
     - Balance index size and cost: larger overlap improves recall at boundaries but multiplies vectors and can add noisy duplicates unless you deduplicate or down-weight them.
+  </InterviewQuestion>
+  <InterviewQuestion question="How would you chunk documents that contain large tables?" category="RAG" level="Mid">
+    - A row is useless without its header, so a table is one unit: it stays in one chunk even over the size limit.
+    - A far larger table is split by rows, with the caption and header repeated in every piece.
+    - Serialise tables as markdown or HTML, and test retrieval on single-cell questions such as an error code.
+  </InterviewQuestion>
+  <InterviewQuestion question="Compare late chunking with contextual chunks." category="Trade-offs" level="Senior">
+    - Both give a chunk its document's context.
+    - Contextual chunks change the text: an LLM writes a short context per chunk, which helps keyword search too but costs one call per chunk and can be wrong.
+    - Late chunking changes the vector: each chunk vector is pooled from token vectors computed over the whole document.
+    - It needs no LLM, but needs a mean-pooling long-context embedder, does nothing for BM25, and re-embeds the whole document on any edit.
   </InterviewQuestion>
 </InterviewQuestions>
