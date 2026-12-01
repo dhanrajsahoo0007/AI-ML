@@ -194,13 +194,13 @@ The bars compare one-off bills for the whole archive, then the weekly bill after
 
 **The numbers:**
 
-- Per chunk: 32.0B input × 0.10 + 3.84B output × 0.50 USD a million = **5,120 USD**; as a batch **2,560 USD**. Anthropic's Message Batches API documents a 50 percent cut and up to 100,000 requests a batch: 64M chunks are **640 batches**.
+- Per chunk: 32.0B input × 0.10 + 3.84B output × 0.50 USD a million = **5,120 USD**; as a batch **2,560 USD**. Anthropic's Message Batches API documents a 50 percent cut and a limit of 100,000 requests or 256 MB a batch, whichever comes first: 64M chunks are at least **640 batches**.
 - Per document: 10M calls, 22.3B input tokens: **2,530 USD** list, **1,265 USD** as a batch, but no questions for each of a contract's 17 chunks.
 - Upkeep: if 1% of chunks change a week (illustrative), the hash cache sends 640,000: **25.6 USD** a week.
 
 Three more levers:
 
-- **Cache the document prefix.** Per-chunk enrichment that shows the model the whole document re-reads it for every chunk. With prompt caching a 6,000-token contract is written once at 1.25 times the input price and read 16 times at 0.1 times: 6,000 × (1.25 + 1.6) = 17,100 token-prices instead of 17 × 6,000 = 102,000, **83% less**. Anthropic documents that batch and caching discounts stack.
+- **Cache the document prefix.** Per-chunk enrichment that shows the model the whole document re-reads it for every chunk. With prompt caching a 6,000-token contract is written once at 1.25 times the input price (5-minute cache) and read 16 times at 0.1 times (the standard read rate; some newer models read for less): 6,000 × (1.25 + 1.6) = 17,100 token-prices instead of 17 × 6,000 = 102,000, **83% less**. Anthropic documents that batch and caching discounts stack.
 - **Enrich only sources that need it.** Contracts and reports are 34M of the 64M chunks: 34 ÷ 64 × 2,560 = **1,360 USD**. Chat exports and tickets are short and already read like questions and answers.
 - **Use a small model.** A mid-size model at 2.00 USD a million input tokens costs 20 times as much on input.
 
@@ -250,7 +250,7 @@ Adding a field to 64M chunks is a backfill. A rule-based field is a CPU pass; a 
 
 Each checked at its source on 1 December 2026:
 
-- **Uber's Genie (2025)** put document summaries (one per document, on all its chunks), FAQs and keywords (per chunk) in chunk metadata, and ran a BM25 retriever over them beside vector search. With its other changes Uber reports a relative 27% rise in acceptable answers and a 60% fall in incorrect advice on 100+ expert-written queries.
+- **Uber's Genie (2025)** put document summaries (one per document, on all its chunks), FAQs and keywords (per chunk) in chunk metadata, and ran a BM25 retriever over them beside vector search. With its other changes Uber reports a relative 27% rise in acceptable answers and a 60% fall in incorrect advice on a golden set of 100+ test queries curated by its subject-matter experts.
 - **Anthropic's contextual retrieval (2024)** has Claude 3 Haiku write 50 to 100 tokens of context per chunk from the whole document, for a one-off 1.02 US dollars per million document tokens with prompt caching.
 - **docTTTTTquery** (Apache 2.0) sampled 80 queries per MS MARCO passage with T5 and appended the first 40 before BM25 indexing; all 80 gave only a tiny further gain.
 - **LlamaIndex** ships the three enrichments as ingestion-pipeline extractors: `SummaryExtractor`, `KeywordExtractor`, `QuestionsAnsweredExtractor` (which writes `questions_this_excerpt_can_answer`), with `TitleExtractor` and an `EntityExtractor`.
