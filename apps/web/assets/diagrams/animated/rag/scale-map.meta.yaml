@@ -1,0 +1,18 @@
+title: RAG at scale, from the prototype to nine systems
+alt: >-
+  An architecture diagram in three bands, built in four steps. Step 1 is the prototype: documents (1,200 growing to
+  10 million) are split and embedded by one pink embedding model into a violet vector index (3,600 vectors growing to
+  64 million, drawn as the accent), and a user's question goes to a green LLM that answers with its sources. Step 2
+  fills the ingestion band with three blue systems between the documents and the embedder: a parser that runs OCR
+  only on scans, a chunker that splits by structure into 64 million chunks, and an enrichment step that adds metadata
+  and keywords. Step 3 fills the storage and retrieval band: a relational database applies filters and permissions
+  and lets 2% of chunks through, a keyword index finds exact tokens and is fused with the vector index, and a
+  reranker cuts 100 candidates to 5 before the LLM. Step 4 fills the routing and safety band: a router sends only the
+  questions that need search to retrieval, as 30% skip it; a check step returns the answer or sends low-confidence
+  answers back to search again, and asks a human when needed; and an evaluation system receives traces for red
+  teaming and metrics.
+caption: >-
+  Each group exists because the prototype breaks in a specific place at 10 million documents and 1 million users.
+tags: [rag, scaling, architecture, genai]
+source: original
+created: 2026-12-01
