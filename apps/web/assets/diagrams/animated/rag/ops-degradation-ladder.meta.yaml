@@ -1,0 +1,18 @@
+title: The degradation ladder of a RAG path
+alt: >-
+  A table of seven rungs read from top to bottom, with an arrow down the left side, and columns for the trigger, what
+  the user loses and what it saves. Full service, in green, answers in 592 milliseconds to the first token for 0.00846
+  US dollars a question. Rung 1 skips the reranker when it runs over 250 milliseconds or its GPUs are full, losing the
+  reranked order and saving 120 milliseconds and 4,051 pairs a second at peak. Rung 2 sends 3 chunks instead of 5 when
+  input tokens near the provider's limit, saving 800 prompt tokens or 0.0016 US dollars a question at the cost of
+  recall. Rung 3 falls back to a smaller or second model, the small model costing 0.00037 instead of 0.00743 US dollars.
+  Rung 4 serves a cached answer marked as cached, rung 5 returns search results without a written answer in 192
+  milliseconds, and rung 6, in red, refuses with a retry time of 30 seconds. A note says to shed low-priority work,
+  such as batch jobs, the judged sample and anonymous traffic, before any rung users feel. Timeouts and the retry time
+  are illustrative.
+caption: >-
+  Each rung gives up something the user can see to keep something more important, and the order is decided before the
+  incident, not during it.
+tags: [rag, reliability, degradation, operations, genai]
+source: original
+created: 2026-12-01

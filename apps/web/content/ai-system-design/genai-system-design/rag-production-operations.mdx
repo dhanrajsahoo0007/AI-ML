@@ -1,0 +1,321 @@
+---
+title: "RAG in Production: Latency, Cost & Reliability"
+description: "Running RAG for a million users: a latency budget per stage, cost per question, cache layers, a degradation ladder, tracing, alerts and a review loop."
+---
+
+The other pages of this track size the corpus. This one runs the system for Brightpost's archive (10 million documents, 1 million users): where one question's milliseconds and money go, what to cache, what to drop when a stage is slow, and what to watch.
+
+## Overview
+
+- A searched question reaches its **first token in 592 ms** at the median. The model is **400 ms of that (68%)**, so [streaming](/ai-system-design/genai-system-design/streaming-and-time-to-first-token) and the model's speed matter more than shaving the search.
+- Stage p95s do not add. The sum, **1,260 ms**, is an upper bound; with independent tails the p95 to the first token is about **1,101 ms**.
+- A searched question costs **0.00846 USD**; the answer model is **88%** of it. A day of 1 million messages costs about **6,349 USD**, so the cost levers are tokens.
+- Five caches can sit on the path. Every key must include **what the user may read**, and every entry must die when a **source document changes**.
+- When a stage is slow or down, drop work **in a planned order**, from skipping the reranker to refusing with a retry time.
+- One **trace per question** turns "the answer was wrong" into "the filter left 3 chunks".
+
+<KeyIdea>A RAG system in production is run by two budgets, milliseconds and dollars per question, and by a written order of what to give up first when either runs out.</KeyIdea>
+
+## Mental model
+
+- A railway runs to a timetable. Each leg has a scheduled time and a little slack; a connection waits for the latest train, so one late leg delays everyone on it.
+- When a line closes, the railway runs replacement buses: slower, but the passenger still arrives, and the board says so.
+- A RAG request is the same: stages with budgets, a fallback for each, and a control room that sees which leg was late.
+
+Here is the timetable for one searched question. Compare the search with the model.
+
+<AnimatedDiagram
+  spec="animated/rag/ops-latency-budget"
+  stepper
+  caption="The model is two thirds of the time to the first token, and stage p95s do not add, because the stages are rarely all slow on the same question."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Six stages before the model: 192 ms at the median">
+    Router, cache lookup, embedding the question, filter and hybrid search over 4 shards, reranking 100 pairs, building the prompt. The reranker is the largest of them.
+  </StepCard>
+  <StepCard n={2} title="The first token takes 400 ms: 68% of 592 ms">
+    Everything before the model together is 192 ms. Halving the search saves 20 ms; a model that starts 100 ms sooner saves five times that.
+  </StepCard>
+  <StepCard n={3} title="Each stage's p95: the model's tail is the longest">
+    The pale extensions run to each stage's 95th percentile. The model's 500 ms tail dwarfs the others, so it sets the slow questions too.
+  </StepCard>
+  <StepCard n={4} title="p95 to the first token: 1,101 ms with independent tails, 1,260 ms at most">
+    Adding every p95 assumes every stage is slow on the same question. The real p95 lies between the two; measure it end to end.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (stage times illustrative, from the scale example)
+
+- p50: 5 + 5 + 20 + 40 + 120 + 2 + 400 = **592 ms**; the model is 400 ÷ 592 = **68%**.
+- p95 upper bound: 10 + 15 + 40 + 90 + 200 + 5 + 900 = **1,260 ms**.
+- Independent tails: 592 + √(5² + 10² + 20² + 50² + 80² + 3² + 500²) = 592 + 509 = **1,101 ms**.
+- The full answer at the median: 192 ms before the model + 1,500 ms of generation = **1,692 ms**. On the help centre the same path is 20 + 15 + 2 + 400 = 437 ms to the first token: no router, no cache, no shards, no reranker.
+
+## Core concepts
+
+### The request path, stage by stage
+
+Each stage has a budget, a dependency that can fail, and a fallback. Times are the scale example's, illustrative.
+
+| Stage | p50 / p95 | Depends on | When it is slow or down |
+| --- | --- | --- | --- |
+| Router | 5 / 10 ms | A classifier or a label in the condense call | Retrieve: a false retrieve only wastes time |
+| Cache lookup | 5 / 15 ms | A key-value store, a vector index for the semantic cache | Treat as a miss |
+| Embed the question | 20 / 40 ms | The embedding service | Keyword search alone |
+| Filter + hybrid search | 40 / 90 ms | The permission store, 4 index shards | Partial results from the shards that answered, flagged |
+| Rerank 100 pairs | 120 / 200 ms | Reranker GPUs | Skip it; keep the fused order |
+| Build the prompt | 2 / 5 ms | The prompt registry | Last known good version |
+| First token | 400 / 900 ms | The model provider | Second model or provider |
+| Rest of the answer | 1,100 ms more | The same stream | Stop at a length cap |
+| Answer check | 400 ms (illustrative) | A small model | Ship with a "not verified" flag, or hold |
+
+- The search fans out to all **4 shards**, so the slowest shard sets its time ([Scaling Vector Search](/ai-system-design/genai-system-design/vector-search-at-scale)). In "The Tail at Scale" (Dean and Barroso, 2013), servers that take 10 ms typically and one second at their 99th percentile make **63%** of requests slower than a second once each request collects from 100 of them.
+- **Budget each stage and enforce it with a timeout** a little above its p95 (illustrative: 150 ms for the search, 250 ms for the reranker), each with a fallback.
+- The answer check needs the finished draft: hold the answer until it passes (about 400 ms more), or stream it and flag it after. [Agentic RAG](/ai-system-design/genai-system-design/agentic-rag) sizes the check as a gate.
+
+### Where the money goes
+
+The same question in dollars. Look for the one bar that is not small.
+
+<AnimatedDiagram
+  spec="animated/rag/ops-cost-per-question"
+  stepper
+  caption="Nearly nine tenths of a searched question is the answer model's tokens, so the levers that move the bill are tokens: shorter context, a cheaper model where it is good enough, and caching."
+/>
+
+**How to read it:**
+
+- Step 1 splits the answer model into prompt tokens and answer tokens. Step 2 adds the three other parts on the same axis: the answer check, reranker GPUs and index nodes.
+- Step 3 stacks one question and adds a message that skips retrieval. Step 4 is a day.
+
+**The numbers:** (prices and volumes are the scale example's: mid-size model 2.00 USD a million input tokens and 10.00 output, small model 0.10 and 0.50, GPUs 2.50 USD an hour, index nodes 1.20)
+
+- Answer: 2,215 × 2.00 + 300 × 10.00 per million = 0.00443 + 0.00300 = **0.00743 USD**.
+- Check 0.00028, reranker 180 USD a day ÷ 700,000 = 0.00026, index 345.60 ÷ 700,000 = 0.00049: total **0.00846 USD**, the model **88%**.
+- A day: 700,000 × 0.00846 + 300,000 × 0.00143 = 5,920 + 429 = **6,349 USD**, 0.00635 USD a message.
+
+So the levers are tokens. Sending 3 chunks instead of 5 (illustrative) removes 800 prompt tokens, 0.0016 USD a question, about 1,120 USD a day. The small model writes the same answer for 2,215 × 0.10 + 300 × 0.50 per million = 0.00037 USD, a twentieth, where evaluation shows it is good enough ([Multi-Model Routing & Fallbacks](/ai-system-design/genai-system-design/multi-model-routing-fallbacks)). Halving the reranker's cost saves 90 USD a day, 1.4% of the bill ([Hybrid Search & Re-ranking](/ai-system-design/genai-system-design/hybrid-search-and-reranking) has its levers); the router's saving is on [Query Understanding & Rewriting](/ai-system-design/genai-system-design/query-understanding-and-rewriting), and the general levers on [Cost and Latency Optimization](/ai-system-design/genai-system-design/cost-latency-optimization).
+
+<Callout tone="red" title="What breaks">
+  Counting a prompt-caching saving this prompt cannot get. Its shared prefix is 200 tokens of instructions, and on the Claude API Anthropic sets a minimum cacheable prompt length of 512 to 4,096 tokens depending on the model ("shorter prompts cannot be cached"); the chunks change every question. Fix: put long shared parts first and read cached tokens from the usage fields ([Prompt Caching](/ai-system-design/genai-system-design/prompt-caching)).
+</Callout>
+
+### Cache layers on a RAG path
+
+Five caches can sit on the path. The higher the layer, the more it saves and the more it can leak.
+
+| Layer | Key | Invalidated by | The permission trap |
+| --- | --- | --- | --- |
+| Exact answer cache | Normalised question + the user's access scope + prompt and index version | A new version of any cited document; a TTL | An answer quoting a contract served to someone who may not read it |
+| Semantic cache | Question embedding, searched only inside one access scope | Same, plus a similarity threshold | The same, plus false hits on look-alike questions |
+| Retrieval-result cache | Query + filter (with the access scope) + index version → chunk ids | A new index version; changed documents | Small if it stores ids and re-checks access on read |
+| Embedding cache | Question text + embedding model version → vector | A new embedding model only | None: it holds no document text |
+| Prompt caching (provider) | The exact token prefix | Any change in the prefix; Anthropic's default lifetime is 5 minutes, refreshed on each use | None if the prefix holds only shared instructions |
+
+- The **access scope** is a hash of the groups and filters that decide what this user may retrieve. Different scopes never share an entry.
+- **Invalidation follows document versions.** Store the chunk ids and versions behind each cached answer; when ingestion writes a new version, delete every entry citing the old one. A TTL alone serves a corrected document until it expires.
+- Every 10% of messages answered from cache removes 5.8 of the 57.9 messages a second at peak from the whole path. How a semantic cache decides a hit, and how it fails, is on [Semantic Caching](/ai-system-design/genai-system-design/semantic-caching).
+
+<Callout tone="red" title="What breaks">
+  A cache keyed on the question alone: a manager asks about a reorganisation, the answer is cached with quotes from a restricted memo, and the next employee with the same question gets it in 5 ms, past every filter. Fix: put the access scope in every key above the embedding cache, and test the cache with two users of different access. [RAG Security & Red Teaming](/ai-system-design/genai-system-design/rag-security-and-red-teaming) covers the other ways text leaks around the filter.
+</Callout>
+
+## Architecture
+
+### Capacity for 1 million users
+
+- 1 million questions a day is **57.9 messages a second** at peak; the router leaves **40.5 retrievals** and **89,728 prompt tokens a second** for searched questions, 5.38 million a minute. Each answer streams for 1.5 s, so about **87 answers** are being written at once.
+- Anthropic's Messages API limits requests, input tokens and output tokens per minute for each model class, answers a breach with a 429, and its default input-token limits count only uncached input tokens. Its Scale tier lists 10,000,000 input tokens a minute for several models: this peak would use about **54%**. [Capacity Planning & Cost Estimation](/ai-system-design/genai-system-design/capacity-planning-and-cost-estimation) plans for about 60% at peak.
+- Spikes hurt twice. Anthropic's **ramp limits** mean that after a sharp increase requests "can return a 429 error even while you're under your ITPM and OTPM rate limits", and self-hosted parts (the reranker GPUs, the embedder) take minutes to add a replica ([Load Balancing & Auto-Scaling](/ai-system-design/genai-system-design/load-balancing-autoscaling)). The ladder below carries the gap.
+- Split the provider limit per feature at a gateway, so batch work cannot starve live users ([Rate Limiting & Throttling](/ai-system-design/genai-system-design/rate-limiting-throttling)).
+
+### Reliability targets
+
+- Keep **three objectives, not one**: availability (questions that get an answer or a marked fallback), latency (p95 to the first token, here about 1.1 s), and answer quality (the pass rate of a graded sample). A system can meet the first two while serving wrong answers.
+- **One shard down:** 3 replicas make it rare. When no copy of a shard answers in time, search the 3 that do, about three quarters of the chunks, and flag the answer as partial instead of failing it ([Scaling Vector Search](/ai-system-design/genai-system-design/vector-search-at-scale)).
+- **A second model provider** behind the gateway, with prompts evaluated on both before an outage needs them.
+- **A second region** needs the system of record replicated, index snapshots or a rebuild, a model endpoint in the region, and its own caches: a cache shared across regions brings back the latency it saved ([Multi-Region / Edge Deployment](/ai-system-design/genai-system-design/multi-region-edge-deployment)).
+
+## Technical mechanics
+
+### The degradation ladder
+
+Write the order down before the incident. Each rung below gives up something visible to keep something more important.
+
+<AnimatedDiagram
+  spec="animated/rag/ops-degradation-ladder"
+  stepper
+  caption="Each rung gives up something the user can see to keep something more important, and the order is decided before the incident, not during it."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Full service: 592 ms to the first token, 0.00846 USD a question">
+    Every stage inside its budget; the other rows are measured against it.
+  </StepCard>
+  <StepCard n={2} title="Cheaper retrieval and context">
+    Skipping the reranker frees 120 ms and the GPUs; three chunks instead of five cut 800 prompt tokens. Answers get vaguer, not wrong.
+  </StepCard>
+  <StepCard n={3} title="A smaller model, or a second provider">
+    A breaker that sees 429s or errors switches models. Quality drops on hard questions, so the check matters more.
+  </StepCard>
+  <StepCard n={4} title="No new generation">
+    A cached answer labelled with its date, or the search results alone. The user reads sources but is not refused.
+  </StepCard>
+  <StepCard n={5} title="Refuse with a retry time">
+    A retry-after time stops clients retrying in a storm. Before any rung, shed batch work and anonymous traffic.
+  </StepCard>
+</StepCards>
+
+Three mechanisms move the system down the ladder:
+
+- **Timeouts with fallbacks** on every stage. A late stage takes the next rung instead of an error.
+- **Hedged requests** for the cheap, repeatable stages: shard searches and embeddings. "The Tail at Scale" sends the copy only after the first request has been outstanding longer than the 95th-percentile expected latency, which limits extra load to about 5%; in a Google benchmark reading 1,000 keys spread over 100 BigTable servers, a hedge sent after 10 ms cut the 99.9th-percentile latency for all 1,000 values from 1,800 ms to 74 ms with 2% more requests. Hedge a model call only when it is short and cheap: a second copy of the answer doubles its tokens.
+- **Circuit breakers** on each provider, so a failing dependency costs one check, not a timeout per question ([Multi-Model Routing & Fallbacks](/ai-system-design/genai-system-design/multi-model-routing-fallbacks)).
+
+<Callout tone="red" title="What breaks">
+  A cached answer served without a label during an outage: the user acts on a price that changed last week. Fix: rung 4 always shows the answer's date and says it was not freshly generated, and cached entries still obey version invalidation.
+</Callout>
+
+### Tracing one question
+
+A user reports a vague answer. Find the span where it went wrong.
+
+<AnimatedDiagram
+  spec="animated/rag/ops-trace"
+  caption="A weak answer shows up in the last span, but the trace shows its cause four spans earlier: the permission filter left fewer chunks than the prompt needs."
+/>
+
+**How to read it:**
+
+- One trace id, one span per stage, attributes on the right; red marks what went wrong.
+- The filter left 3 chunks for a user who may read little, fewer than k = 5. The reranker had nothing better to rank, and the check found the draft weakly supported.
+- `gen_ai.*` attributes come from the OpenTelemetry generative-AI semantic conventions; `app.*` attributes are the application's own.
+
+**The numbers:** (illustrative) 200 instruction + 3 × 400 chunk + 15 question = **1,415 prompt tokens** instead of 2,215; the trace runs 1,692 ms to the end of the answer plus 400 ms of checking.
+
+The conventions now live in their own repository, with attributes marked `stability: development`, so pin a version. They define attributes such as `gen_ai.request.model`, `gen_ai.usage.input_tokens` and `gen_ai.response.time_to_first_chunk`, and a `retrieval` operation for the search step; check the current registry for the retrieval attributes and for which content attributes are opt-in. Filter survivors, reranker scores, cache hits and index versions are yours to name. Redaction and tail sampling are on [Tracing & Logging](/ai-system-design/genai-system-design/tracing-logging).
+
+### The dashboard and its alerts
+
+| Row | Watch | Usually means |
+| --- | --- | --- |
+| Retrieval | Empty-result rate; filter survivors below k; top-score drift | A broken filter or index, an access-list sync, a new embedding model |
+| Generation | Groundedness on the graded sample; abstention rate; cost per question; p95 to the first token | A prompt or model change, a provider slowdown, longer contexts |
+| Ingestion | Freshness lag (document change to searchable); dead-letter queue depth | A stuck backfill, a parser failing on a new format |
+
+Three of these page someone, because users feel them within minutes: the share of questions that get no answer or a refusal, p95 to the first token over budget, and a jump in the empty-result or abstention rate, the first sign of a broken index or filter. The rest open tickets. Burn rates and windows are on [Alerting & Dashboards](/ai-system-design/genai-system-design/alerting-dashboards).
+
+### Continuous evaluation and the review loop
+
+- **Judge a sample every day:** 1% of 1 million is **10,000 answers**, about **65 USD** a day with the mid-size model at list price. Anthropic's Message Batches API advertises a 50% discount, with most batches finishing within an hour, so the nightly sample costs about 33 USD ([Online / Production Evaluation](/ai-system-design/genai-system-design/online-production-evaluation)).
+- **A review queue** collects abstentions (28,000 a day at the 4% rate [Agentic RAG](/ai-system-design/genai-system-design/agentic-rag) works out), low-confidence answers and thumbs-down. Reviewers sample it.
+- **Labels feed four places:** the golden set ([RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation)), a content-gap list for document owners, the router's threshold and the answer gate's threshold ([Human Evaluation & Feedback Collection](/ai-system-design/genai-system-design/human-evaluation-and-feedback)).
+
+### Changing a running system
+
+- **Version everything** an answer depends on (index, embedding model, reranker, prompt, model) and put the versions on every span ([LLMOps and Observability](/ai-system-design/genai-system-design/llmops-observability)).
+- **Shadow first:** copy live questions to the new index or prompt, compare recall, groundedness, latency and cost, show users nothing. **Then canary** a few percent, with the release gate the old version passed.
+- **Rollback is a pointer switch:** keep the old index serving until the new one has passed, and move an alias back if the canary fails ([Rollback & Blue-Green Deployment](/ai-system-design/genai-system-design/rollback-blue-green-deployment)). A re-embedded index cannot be rolled back by editing it in place.
+
+## Trade-offs
+
+<Compare caption="Five operating choices for the archive, with the scale example's numbers.">
+
+| Decision | Option A | Option B | Guidance |
+| --- | --- | --- | --- |
+| Answer check | Hold the answer until it passes: about 400 ms more | Stream, then flag or retract | Hold where a wrong answer is costly; stream where speed sells |
+| Context size | 5 chunks: best recall | 3 chunks: 0.0016 USD and some prefill less a question | 5 by default; 3 as a ladder rung, or where evaluation shows no loss |
+| Answer cache | Exact match: few hits, no false hits | Semantic: more hits, false hits | Exact first; semantic per access scope with a strict threshold |
+| Fallback model | Same provider, smaller model | A second provider | Both: the small model for load, the second provider for outages |
+| Evaluation sample | 1%: 10,000 answers, 65 USD a day | 0.1%: 6.50 USD, wider error bars | 1% overall, oversampling new features and low scores |
+
+</Compare>
+
+## Production systems
+
+Each checked at its source on 2 December 2026:
+
+- **LinkedIn (2024).** Time to first token and time between tokens "increase with utilization"; the team streamed every request and at first bounded only time to first token, then found time between tokens needed tight bounds too, and its linguist team could evaluate up to 500 conversations a day.
+- **Uber's Genie (2024).** An on-call assistant (over 70,000 questions answered) passes a UUID through to its model gateway to track costs, and streams Resolved, Helpful, Not Helpful and Not Relevant clicks into a Hive table, later shown on a dashboard.
+- **Dropbox Dash (2025).** Its release budgets (source F1 at least 0.85, p95 latency at most 5 s) block deploying any change that affects the test and misses them; live traffic is continuously sampled and scored like the offline suites, and low-rated traces become hard negatives in the next dataset.
+- **ElevenLabs (2025).** Query rewriting took over 80% of RAG latency, so each query goes to several models at once, the first valid response wins, and if none answers within one second the raw message is used. Median RAG latency fell from 326 ms to 155 ms, p95 from 629 ms to 426 ms.
+
+## Failure modes & pitfalls
+
+- **Cached answers across access scopes.** Symptom: restricted text in an answer to someone without access. Fix: the scope in every key.
+- **Timeouts without fallbacks.** Symptom: a slow reranker becomes an error page. Fix: a rung for every timeout.
+- **Unversioned changes.** Symptom: quality drops and nobody knows what changed. Fix: versions on every span, shadow and canary.
+- **Cost nobody owns.** Symptom: the bill jumps 30% overnight. Fix: tokens and cost per span, tagged by feature ([Cost Tracking & Attribution](/ai-system-design/genai-system-design/cost-tracking-attribution)).
+
+## Interview framework
+
+How to answer "Run this RAG system for 1 million users":
+
+1. **Budget the latency:** stage p50s to 592 ms, the model 68%; p95 about 1.1 s; a timeout and a fallback per stage.
+2. **Price a question:** 0.00846 USD, 88% model tokens; 6,349 USD a day; levers are tokens.
+3. **Size the peak:** 57.9 messages and 89,728 prompt tokens a second against provider limits, with headroom.
+4. **Cache with permissions:** scope in the key, versions for invalidation.
+5. **Write the ladder:** skip rerank, fewer chunks, fallback model, marked cache, results only, refuse.
+6. **Observe:** one trace per question, three pages, a judged 1% sample, a review queue.
+
+**What interviewers listen for:** stage budgets, tails that do not add, cost per question, a planned degradation order.
+
+**Red flags:** one end-to-end timeout, a cache keyed on the question alone, quality measured only offline.
+
+## Further reading
+
+- [The Tail at Scale (Dean and Barroso, CACM 2013)](https://research.google/pubs/the-tail-at-scale/)
+- [OpenTelemetry semantic conventions for generative AI (GitHub)](https://github.com/open-telemetry/semantic-conventions-genai)
+- [Rate limits (Anthropic documentation)](https://platform.claude.com/docs/en/api/rate-limits) · [Prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) · [Batch processing](https://platform.claude.com/docs/en/build-with-claude/batch-processing)
+- [Musings on building a Generative AI product (LinkedIn Engineering, 2024)](https://www.linkedin.com/blog/engineering/generative-ai/musings-on-building-a-generative-ai-product)
+- [Genie: Uber's Gen AI On-Call Copilot (Uber Engineering, 2024)](https://www.uber.com/blog/genie-ubers-gen-ai-on-call-copilot/)
+- [A practical blueprint for evaluating conversational AI at scale (Dropbox, 2025)](https://dropbox.tech/machine-learning/practical-blueprint-evaluating-conversational-ai-at-scale-dash)
+- [How we engineered RAG to be 50% faster (ElevenLabs, 2025)](https://elevenlabs.io/blog/engineering-rag)
+
+<InterviewQuestions>
+  <InterviewQuestion question="Where does the time go in one RAG question, and what would you optimise first?" category="Concepts" level="Junior">
+    - I would list the stages with their medians: router, cache lookup, embedding the question, filtered hybrid search, reranking, building the prompt and the model's first token.
+    - In the example the stages before the model take about 192 ms and the first token 400 ms, so the model is about two thirds of the 592 ms to the first token.
+    - So I would stream the answer and look at the model and prompt length first; shaving the search saves tens of milliseconds at most.
+  </InterviewQuestion>
+  <InterviewQuestion question="Why can you not add the p95 of each stage to get the p95 of the whole request?" category="Concepts" level="Mid">
+    - Adding p95s assumes every stage is slow on the same request, which is rare when the stages are independent, so the sum is an upper bound.
+    - If the tails are independent, the extra time over the median combines roughly as the square root of the sum of squares: in the example 1,101 ms instead of 1,260 ms.
+    - The real value depends on how correlated the stages are, for example a busy host slowing several of them, so I measure the end-to-end p95 directly and use the arithmetic only for budgets.
+    - Fan-out works the other way: a request that waits for every shard is as slow as its slowest one.
+  </InterviewQuestion>
+  <InterviewQuestion question="What does one RAG question cost, and which levers move the bill?" category="Trade-offs" level="Mid">
+    - I split the cost into the answer model's tokens, the answer check, reranker GPUs and index nodes per question.
+    - In the example the answer model is about 88% of 0.0085 US dollars, so infrastructure tuning barely moves the bill.
+    - The levers are tokens: fewer or shorter chunks in the prompt, a smaller model for questions it handles well, caching answers within an access scope, and a router that skips retrieval.
+    - Each lever is checked on the evaluation set, because a cheaper answer that is wrong more often is not a saving.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do you cache answers in a RAG system where users have different permissions?" category="Architecture" level="Senior">
+    - Every cache above the embedding cache keys on the user's access scope as well as the question, so two users who may read different documents never share an entry.
+    - Each entry stores the ids and versions of the chunks behind it, and ingestion deletes entries that cite a changed or removed document; a TTL is only a backstop.
+    - A retrieval-result cache that stores chunk ids can re-check permissions on read, and the embedding cache holds no document text, so those two are the safest layers.
+    - I test the cache with two users of different access asking the same question.
+  </InterviewQuestion>
+  <InterviewQuestion question="The model provider is returning 429s at peak. What does your system do?" category="Failure modes" level="Senior">
+    - First it obeys retry-after with jitter and a retry cap, so the errors do not turn into a retry storm.
+    - Then it walks down a planned ladder: skip the reranker, send fewer chunks to cut input tokens, move traffic to a smaller model or a second provider through a circuit breaker, serve a cached answer marked as such, return search results without an answer, and only then refuse with a retry time.
+    - Low-priority work such as batch jobs and evaluation runs is shed before users feel anything.
+    - Afterwards I compare peak tokens a minute with the provider's limits and keep headroom, because ramp limits can reject a sharp increase even below the limit.
+  </InterviewQuestion>
+  <InterviewQuestion question="A user says an answer was vague. How do you find out why?" category="Failure modes" level="Mid">
+    - I open the question's trace: one span per stage with its milliseconds, tokens and versions.
+    - I read it from the start: did the cache hit, how many chunks survived the permission filter, how many candidates the reranker saw and its top score, what the prompt and index versions were, and what the answer check scored.
+    - A common cause is a filter that left fewer chunks than the prompt needs, which shows up in the last span as a weak answer.
+    - Then the question goes into the review queue, and its label feeds the golden set or the content-gap list.
+  </InterviewQuestion>
+  <InterviewQuestion question="Which RAG metrics would page an engineer at night, and which would not?" category="Architecture" level="Senior">
+    - I page on symptoms users feel within minutes: the share of questions with no answer or a refusal, p95 time to the first token over budget, and a jump in the empty-result or abstention rate, which usually means a broken index or filter.
+    - Groundedness on a judged sample, cost per question, score drift, freshness lag and dead-letter queue depth go on the dashboard and open tickets, because they move slowly or need a sample to be trusted.
+    - Every page links the trace view and the last change to the index, prompt or model.
+  </InterviewQuestion>
+</InterviewQuestions>

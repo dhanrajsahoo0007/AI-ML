@@ -816,3 +816,133 @@
   category: rag
   subcategory: rag-evaluation
   related: /ai-system-design/genai-system-design/rag-fundamentals
+- id: how-do-you-estimate-the-memory-and-machines-for-a-vector-ind
+  q: "How do you estimate the memory and machines for a vector index over 10 million documents?"
+  a: |
+    Size by vectors, not documents. Ten million mixed documents chunked at 400 tokens give about 64 million chunks. At 1,024 dimensions a float32 vector is 4,096 bytes, so 262 GB raw; as INT8 it is 1,024 bytes, about 65.5 GB.
+
+    Add what each vector keeps in RAM beside it: graph links (about 128 bytes at M = 16), filter fields (about 200 bytes) and the keyword index. That comes to about 112 GB a replica, so four shards of about 28 GB on 64 GB nodes, times three replicas for availability: 12 nodes. Keep the float32 copy on SSD to rescore candidates.
+  level: Mid
+  category: rag
+  subcategory: vector-search
+  related: /ai-system-design/genai-system-design/vector-search-at-scale
+- id: why-does-a-large-vector-index-search-compressed-vectors-and
+  q: "Why does a large vector index search compressed vectors and then rescore, and what does that cost?"
+  a: |
+    Compressed vectors (INT8, binary or product quantisation) fit in RAM but blur close neighbours, so the search asks the compressed index for more candidates than it needs, for example 4 × 100 = 400, then reads those candidates' full vectors from SSD and reorders them exactly.
+
+    The cost is random reads: 400 a query on each shard, about 5,400 a second for each shard copy at 13.5 queries a second, far below what a local SSD serves. Rescoring recovers most of the lost quality; a Hugging Face benchmark kept up to about 96% with binary vectors and about 99% with INT8 after rescoring. Tune the oversampling against measured recall.
+  level: Mid
+  category: rag
+  subcategory: vector-search
+  related: /ai-system-design/genai-system-design/vector-search-at-scale
+- id: your-ingestion-pipeline-must-parse-10-million-mixed-document
+  q: "Your ingestion pipeline must parse 10 million mixed documents, 7 million pages of them scans. How do you design it?"
+  a: |
+    Detect each file's type from its bytes and route per page, not per file: pages with a usable text layer go to fast CPU extraction, complex layouts to a layout model, and only pages without text (or with a garbage text layer) to OCR. In the example that sends 7.2 million of 42.6 million pages to OCR, about 667 GPU-hours instead of about 3,944.
+
+    Parsers return typed elements with page numbers and reading order, not one string. Every job is keyed by content hash so restarts resume, each page has a time limit, failures go to a dead-letter queue, and the parser version is stored on every element so an upgrade re-parses only what it changes. Track empty-text rate and characters per page per source to catch silent failures.
+  level: Senior
+  category: rag
+  subcategory: chunking-ingestion
+  related: /ai-system-design/genai-system-design/document-parsing-and-layout
+- id: when-would-you-enrich-chunks-with-llm-generated-summaries-ke
+  q: "When would you enrich chunks with LLM-generated summaries, keywords or questions, and what does it cost at scale?"
+  a: |
+    Enrichment fixes misses similarity alone cannot: a summary line gives a chunk its document's context, keywords add words the text never uses, and hypothetical questions let a user's question match questions instead of prose (the doc2query idea).
+
+    It is paid once at ingest. For 64 million 400-token chunks with a small model it is about 5,120 USD at list price, about 2,560 USD through a batch interface, and a content-hash cache means unchanged chunks are never paid for again. The hidden cost is storage: three question vectors a chunk quadruple the vector count. Keep generated fields apart from source fields, and never let a model write an access field.
+  level: Mid
+  category: rag
+  subcategory: chunking-ingestion
+  related: /ai-system-design/genai-system-design/metadata-extraction-and-enrichment
+- id: a-permission-filter-keeps-2-of-a-64-million-chunk-index-how
+  q: "A permission filter keeps 2% of a 64-million-chunk index. How should the search apply it?"
+  a: |
+    Not after the search: a top 100 filtered afterwards keeps about 2 results, silently. Not by exact scan either: 1.28 million float32 vectors is about 5 GB, half a second a query.
+
+    The filter belongs inside the approximate search, using a filter-aware graph or iterative scans that keep walking until enough results pass, with the filter built on the server from the user's identity. Estimate selectivity per query, switch to an exact scan when only a few thousand pass, and alert when fewer than k results survive.
+  level: Senior
+  category: rag
+  subcategory: vector-search
+  related: /ai-system-design/genai-system-design/metadata-extraction-and-enrichment
+- id: should-you-run-hybrid-search-in-one-engine-or-in-a-search-en
+  q: "Should you run hybrid search in one engine or in a search engine plus a separate vector database?"
+  a: |
+    Two systems let each leg use its best store, but every chunk is indexed twice, the permission filter is translated into two query languages, and the two copies update at different times, so the legs can disagree about what a user may read.
+
+    One engine that runs keyword and vector search under one filter and fuses natively removes that class of bug. I would default to one engine and split only when a leg needs a capability the engine lacks, feeding both from one change stream with one version number.
+  level: Senior
+  category: rag
+  subcategory: advanced-rag
+  related: /ai-system-design/genai-system-design/hybrid-search-and-reranking
+- id: how-do-you-size-and-cut-the-cost-of-a-reranker-at-peak-traff
+  q: "How do you size and cut the cost of a reranker at peak traffic?"
+  a: |
+    Size it by retrievals a second, not corpus size: 40.5 retrievals a second with 100 candidates each is about 4,050 query-chunk pairs a second, a few GPUs for a small cross-encoder (measure on your own chunk length).
+
+    Three levers cut the load: rerank fewer candidates, skip reranking when the top fused scores already have a clear winner, and cache scores by query. Together they can cut the pairs by roughly four times; check that recall after reranking holds.
+  level: Mid
+  category: rag
+  subcategory: advanced-rag
+  related: /ai-system-design/genai-system-design/hybrid-search-and-reranking
+- id: is-a-router-that-skips-retrieval-worth-running-and-how-do-yo
+  q: "Is a router that skips retrieval worth running, and how do you set its threshold?"
+  a: |
+    It runs on every message but saves only on the share it skips, so its cost per message must be below that share times the cost of one retrieval, in tokens and in latency. A small classifier usually passes; a separate LLM call can add more latency than it saves, so fold the label into an existing call.
+
+    The errors are not equal: a false skip gives an answer with no evidence, which users see; a false retrieve wastes one search, which nobody sees. So when unsure, retrieve, and gate releases on the false-skip rate measured on labelled messages.
+  level: Senior
+  category: rag
+  subcategory: agentic-rag
+  related: /ai-system-design/genai-system-design/query-understanding-and-rewriting
+- id: lay-out-the-latency-budget-of-one-rag-question-and-say-where
+  q: "Lay out the latency budget of one RAG question and say where to spend effort."
+  a: |
+    Budget each stage: router, cache lookup, query embedding, filtered hybrid search across shards, reranking, prompt build, first token, then the rest of the answer. In the scale example the median time to first token is about 592 ms, and the model's first token is about 400 ms of it.
+
+    Stage p95s do not simply add, because tails rarely line up, but fan-out makes the slowest shard set the search time. Since the model dominates, streaming and time to first token matter more than shaving the search; enforce each stage's budget with a timeout and a fallback.
+  level: Mid
+  category: rag
+  subcategory: rag-fundamentals
+  related: /ai-system-design/genai-system-design/rag-production-operations
+- id: what-does-one-rag-question-cost-and-which-levers-move-the-bi
+  q: "What does one RAG question cost, and which levers move the bill?"
+  a: |
+    Split it by part. In the scale example a searched question costs about 0.0085 USD: the answer model's input and output tokens are about 88% of it, the answer check, reranker GPUs and index nodes the rest. At a million messages a day that is roughly 6,300 USD.
+
+    So the levers are tokens: fewer or shorter chunks in the prompt, a smaller model where it is good enough, prompt and answer caching keyed by what the user may read, and a router that skips retrieval for messages that need none.
+  level: Mid
+  category: rag
+  subcategory: rag-fundamentals
+  related: /ai-system-design/genai-system-design/rag-production-operations
+- id: a-retrieval-or-model-dependency-is-slow-during-a-traffic-spi
+  q: "A retrieval or model dependency is slow during a traffic spike. What does your RAG system do?"
+  a: |
+    Degrade in a planned order, each rung trading a little quality for time or load: skip the reranker, send fewer chunks, fall back to a smaller or second-provider model, serve a cached answer marked as cached, return search results without a generated answer, and finally refuse with a retry time.
+
+    Each stage has a timeout and a circuit breaker, slow shard requests can be hedged to another replica, low-priority traffic is shed first, and answers built from partial results say so. Separate objectives for availability, latency and answer quality tell you which rung you are on.
+  level: Senior
+  category: rag
+  subcategory: rag-fundamentals
+  related: /ai-system-design/genai-system-design/rag-production-operations
+- id: what-is-corpus-poisoning-in-rag-and-why-do-content-filters-f
+  q: "What is corpus poisoning in RAG, and why do content filters fail against it?"
+  a: |
+    An attacker plants a few passages written to be retrieved for one target question and to steer its answer; they need contain no instruction. PoisonedRAG reported about 90% attack success with five planted texts per target question in databases of millions of texts, and found paraphrasing and perplexity filtering insufficient.
+
+    So defend on provenance rather than content: write permissions with named owners, author and trust tier on every chunk, a cap on chunks per author in the prompt, reviewed sources ranked above unreviewed ones, and monitoring for new chunks that suddenly reach the top results for many unrelated questions.
+  level: Senior
+  category: rag
+  subcategory: advanced-rag
+  related: /ai-system-design/genai-system-design/rag-security-and-red-teaming
+- id: how-do-you-run-evaluation-continuously-once-a-rag-system-ser
+  q: "How do you run evaluation continuously once a RAG system serves a million questions a day?"
+  a: |
+    Keep two loops. The offline loop runs a golden set on every change and gates the release on quality, latency and cost per question together. The online loop judges a sample of live traffic, for example a random 1% (10,000 answers a day, tens of dollars of judge calls) plus every abstention and thumbs-down.
+
+    Alert when a slice falls below the shipped baseline, send the lowest scores to people, calibrate the judge against their labels, and turn reviewed failures into golden questions. Report per source and per route, and remember that a one-point change on 200 questions is inside the margin of error.
+  level: Senior
+  category: rag
+  subcategory: rag-evaluation
+  related: /ai-system-design/genai-system-design/rag-evaluation

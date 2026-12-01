@@ -1,0 +1,15 @@
+title: The latency budget of one searched question
+alt: >-
+  Horizontal bars on one millisecond axis, one row per stage of a searched question at the median: router 5 ms, cache
+  lookup 5 ms, embedding the question 20 ms, filter and hybrid search 40 ms, reranking 100 pairs 120 ms, building the
+  prompt 2 ms, together 192 ms before the model, then the first token at 400 ms, the longest bar. A total row splits the
+  592 ms to the first token into 192 ms before the model and 400 ms for the model, highlighted as 68%. Paler extensions
+  then show each stage's p95, with the model's 900 ms by far the longest. Two last rows compare the p95 to the first
+  token: 1,101 ms when the stage tails are treated as independent, and 1,260 ms as the upper bound from adding every
+  stage's p95.
+caption: >-
+  The model is two thirds of the time to the first token, and stage p95s do not add, because the stages are rarely all
+  slow on the same question.
+tags: [rag, latency, scaling, operations, genai]
+source: original
+created: 2026-12-01

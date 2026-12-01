@@ -146,7 +146,7 @@ A **shard** is one slice of the vectors; a **replica** is a full copy of a shard
 - One copy down: 40.5 ÷ 2 = **20.3** a second on each survivor, 50% more than normal. Two copies down: all **40.5** on one node.
 
 <Callout tone="red" title="What breaks">
-  Tail latency grows with fan-out: if each shard is slow 1% of the time, a query that waits for 4 shards is slow about 4% of the time, and at 12 shards about 11% (illustrative rate). Fix: keep shards equal in size, warm caches before a node takes traffic, and send a hedged copy of a late shard request to another replica.
+  Tail latency grows with fan-out: if each shard is slow 1% of the time, a query that waits for 4 shards is slow about 4% of the time, and at 12 shards about 11% (illustrative rate). Fix: keep shards equal in size, warm caches before a node takes traffic, and send a hedged copy of a late shard request to another replica ([RAG in Production](/ai-system-design/genai-system-design/rag-production-operations) covers hedging and timeouts).
 </Callout>
 
 ### The relational system of record
