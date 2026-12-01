@@ -1,0 +1,17 @@
+title: A question matches a question better than a clause
+alt: >-
+  At the top, an orange box holds a user's question: "Can we end the Acme contract early?". In step 1 a dashed lime
+  arrow goes to a blue chunk on the left, clause 14.2 of a contract, "either party may end this agreement on 90 days'
+  written notice", labelled cosine 0.58. In step 2 a second lime arrow goes to a highlighted green box on the right,
+  a question an LLM wrote for that chunk at ingest, "How much notice do we need to terminate the contract?",
+  labelled cosine 0.84. Both similarities are illustrative. In step 3 a green arrow from the generated question to
+  the chunk says it points to chunk 9, and a line says search matches the generated question but the prompt gets the
+  chunk, never the question. In step 4 three lines give the scale: the help centre's 3,600 chunks become 14,400
+  vectors; the archive's 64 million chunks plus 192 million question vectors make 256 million; 192 million times
+  1,352 bytes (INT8 vector, graph links, filter fields) is 259.6 GB more memory, 12 shards instead of 4; as
+  keyword-index text the same questions take at most 4.6 GB.
+caption: >-
+  Questions written at ingest meet users in their own phrasing, but as vectors they quadruple the index.
+tags: [rag, metadata, enrichment, doc2query, scaling]
+source: original
+created: 2026-12-01

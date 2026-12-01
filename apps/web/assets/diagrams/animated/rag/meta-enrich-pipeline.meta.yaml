@@ -1,0 +1,17 @@
+title: Metadata extraction and enrichment, from one chunk to three stores
+alt: >-
+  An architecture diagram built in four steps, with three violet stores in a column on the right: a relational
+  database for filterable fields, a keyword index and the vector index, which is the accent and grows from 64 million
+  to 256 million vectors. Step 1, free metadata: a neutral source system sends ids, dates and access lists straight to
+  the relational database, and a blue chunk (one of 64 million, 400 tokens) sends its text to the keyword index and,
+  through a pink embedder, to the vector index. Step 2, extracted metadata: a neutral box of extractors (rules and
+  small models) reads the source fields and the chunk and adds dates, parties and document type to the relational
+  database. Step 3, generated metadata: inside an LLM enrichment zone, a hash check skips unchanged chunks and sends
+  changed ones to a green LLM, a small model run as a batch, 2,560 USD for the whole archive. Step 4: the LLM's summary
+  and flags go to the relational database, its keywords to the keyword index, and 3 questions a chunk to the embedder,
+  which adds them to the vector index as extra vectors, 256 million in all.
+caption: >-
+  Free and extracted fields cost almost nothing; the LLM's outputs each land in the store that uses them, and question vectors quadruple the index.
+tags: [rag, metadata, enrichment, ingestion, architecture, scaling]
+source: original
+created: 2026-12-01

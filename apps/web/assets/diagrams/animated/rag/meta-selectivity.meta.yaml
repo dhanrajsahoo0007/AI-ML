@@ -1,0 +1,16 @@
+title: Filter selectivity decides the search strategy
+alt: >-
+  Three columns, one per step, each with a teal filter, a bar showing the share of the 64 million chunks that pass,
+  and a violet search strategy underneath. Left: "Not archived" keeps 90%, 57,600,000 chunks pass, and the strategy
+  is search, then filter: fetch 100 divided by 0.9 = 112 candidates and keep the 100 that pass. Middle: "My groups,
+  finance, since 2024" keeps 2%, 1,280,000 chunks pass; the highlighted strategy is to filter during the search with
+  a filterable HNSW graph or an iterative scan, because an exact scan of 1.28 million chunks takes 0.52 seconds; a
+  red cell warns that filtering after a top-100 search leaves 100 times 2% = 2 results. Right: "One client matter"
+  keeps 0.005%, 3,200 chunks pass, and the strategy is exact search on the survivors only: 3,200 times 4,096 bytes is
+  13.1 MB, scanned in 1.3 ms. A closing line says engines estimate how many chunks pass before they search and pick an
+  exact scan, a filtered graph walk or a normal search; shares other than 2% are illustrative.
+caption: >-
+  The share a filter keeps picks the strategy; the 2% case is the one where filtering after the search quietly fails.
+tags: [rag, metadata, filtering, vector-search, scaling]
+source: original
+created: 2026-12-01

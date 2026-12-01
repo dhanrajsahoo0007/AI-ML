@@ -1,0 +1,338 @@
+---
+title: "Metadata Extraction & Enrichment"
+description: "Which fields every chunk carries, which are free, extracted or LLM-written, how filters use them at 64 million chunks, and what enrichment costs."
+---
+
+Every chunk in a RAG index carries a few hundred bytes beside its vector: where it came from, when it was written, who may read it, and sometimes a summary or questions a model wrote for it. This page designs those fields for 64 million chunks.
+
+## Overview
+
+- **Metadata** is everything stored about a chunk except its text and vector: about **200 B** a chunk, **12.8 GB** for the archive.
+- It comes from three places: **free** (the source system knows it), **extracted** (rules or a small model find it) and **generated** (an LLM writes it).
+- **Hard filters** cut the archive before ranking. The share a filter keeps, its **selectivity**, decides how the engine must search.
+- **LLM enrichment** adds a summary line, keywords and questions each chunk answers, paid once at ingest: **5,120 USD** for 64 million chunks at list price, **2,560 USD** as a batch.
+- As extra vectors, 3 questions a chunk turn 64 million vectors into **256 million**; as keyword text they cost a few gigabytes.
+
+<KeyIdea>At 64 million chunks similarity finds many chunks that read alike; metadata, mostly free and only partly written by a model, is what tells the right one from its look-alikes, before and after the search.</KeyIdea>
+
+## Mental model
+
+- A records office keeps millions of files. Every folder has a cover sheet: client, matter, date signed, who may open it. A clerk adds index cards for popular files: a one-line summary, search terms, "questions this file answers".
+- A request for "the Acme termination terms from 2025" is answered from the cover sheets first, then by reading the few folders left.
+
+### Why similarity alone stops working
+
+On the help centre, 3,600 chunks cover different topics, so the 5 nearest chunks are mostly the right ones. The archive is different in kind:
+
+- **2 million contracts and reports** share standard wording. If 40% carry a termination clause (illustrative), about **800,000 chunks** say nearly the same thing.
+- They differ in client, year, version and readers, which barely moves the embedding, so a top 100 by similarity is an arbitrary 100 of the 800,000.
+- A filter on party and date before the search, and a check on version and permission after it, turn "any termination clause" into "this client's current one".
+
+## Core concepts
+
+### Free, extracted and generated
+
+- **Free metadata** is what the source system or the parser already knows: document id, path, created and modified times, author, page, access list. It costs a copy.
+- **Extracted metadata** is found in the text by rules or small models: dates, the parties to a contract, document type, language. Regular expressions and small classifiers run on CPU, cheap even at 64 million chunks.
+- **Generated metadata** is written by an LLM: a summary line, keywords, questions the chunk answers. It covers what rules cannot, and it can be wrong.
+
+Take each field from the cheapest source. A signing date from the e-signature system is free and exact; extracted from the text it is cheap and usually right; asked of an LLM it is paid for and sometimes invented.
+
+### A schema in five groups
+
+The figure takes one contract chunk and lays out its metadata. Watch the colour of each field: most are grey or teal, and only one row needs an LLM.
+
+<AnimatedDiagram
+  spec="animated/rag/meta-schema"
+  stepper
+  caption="Most metadata is free or extracted by rules; only the enrichment row needs an LLM, and access is never one of its fields."
+/>
+
+**How to read it:**
+
+- **Identity** lets an update replace the right chunks and a citation name the right version; the hash shows whether the text changed.
+- **Structure** and **time** feed filters, citations and freshness rules.
+- **Access** is copied from the source system and is the permission filter, never generated; see [Access Control & Multi-Tenancy in RAG](/ai-system-design/genai-system-design/rag-access-control-multi-tenancy).
+- **Enrichment** holds entity ids for filtering, and the LLM's summary, keywords and questions for search.
+
+**The numbers:**
+
+- Beside each vector: 52 + 14 + 24 + 68 + 42 = **200 B** (the split is illustrative; the 200 B budget is the scale example's).
+- Help centre: 3,600 × 200 B = **0.72 MB**. Archive: 64,000,000 × 200 B = **12.8 GB**, about a ninth of the 112.1 GB each index replica holds in memory.
+
+The text of the summary, keywords and questions, 60 tokens a chunk, does not belong in those 200 bytes. Where it goes is a design choice with a large price difference, covered under Technical mechanics.
+
+### Three kinds of LLM enrichment
+
+Each kind fixes a different miss:
+
+- **A summary line** gives the chunk the context of its document. "Either party may end this agreement on 90 days' notice" does not say which agreement; "Master services agreement between Brightpost and Acme, 2025" does. Prepending such a line before embedding and keyword indexing is Anthropic's contextual retrieval, explained on [Document Processing & Chunking Strategies](/ai-system-design/genai-system-design/document-processing-chunking).
+- **Keywords** feed the keyword index words the text never uses: "terminate", "cancellation", "exit" for a clause that only says "end this agreement".
+- **Hypothetical questions** are questions the chunk answers, written at ingest. A user's question is then compared with questions, which are phrased the way people ask, instead of with contract prose.
+
+The idea predates LLMs. **doc2query** (Nogueira et al., 2019) trained a sequence-to-sequence model to predict queries a document would be asked and expanded the document with them. **HyDE** (Gao et al., 2022) works from the other end: at query time an LLM writes a hypothetical answer and the search uses its embedding. Both close the gap between how people ask and how documents are written, but enrichment pays once per chunk at ingest while HyDE pays on every question: 1 million generations a day at the scale example's traffic.
+
+The figure shows why matching a question against questions works. The scores are illustrative.
+
+<AnimatedDiagram
+  spec="animated/rag/meta-question-match"
+  stepper
+  caption="Questions written at ingest meet users in their own phrasing, but as vectors they quadruple the index."
+/>
+
+**How to read it:**
+
+- Step 1 compares the user's question with the clause as written: different words, different form, a weak match.
+- Step 2 compares it with a question an LLM wrote for the clause: same form and intent, a strong match.
+- Step 3 is the part teams forget: the question vector stores the chunk id, and search returns the chunk. The generated question never reaches the prompt as evidence.
+
+**The numbers:**
+
+- Help centre: 3,600 chunks + 3 × 3,600 questions = **14,400** vectors, about 88 MB as float32. Nothing to plan.
+- Archive: 64,000,000 + 192,000,000 = **256,000,000** vectors, 4 times as many.
+- Each extra vector in memory: 1,024 B (INT8) + 128 B (graph links) + 200 B (filter fields, because a question vector must pass the same filters) = 1,352 B. 192M × 1,352 B = **259.6 GB** more per replica: 371.7 GB, **12 shards instead of 4**.
+
+<Callout tone="red" title="What breaks">
+  Question vectors stored without their chunk's filter fields slip past the permission filter: a match on one returns a restricted contract chunk to a user who may not read it. Fix: every extra vector carries the same access and filter fields as its chunk, copied from the chunk's row, never written by the model.
+</Callout>
+
+## Architecture
+
+Metadata is produced in three passes of increasing cost, and each output goes to the store that reads it. Step through and watch which arrows reach the vector index.
+
+<AnimatedDiagram
+  spec="animated/rag/meta-enrich-pipeline"
+  stepper
+  caption="Free and extracted fields cost almost nothing; the LLM's outputs each land in the store that uses them, and question vectors quadruple the index."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Free: the source already knows ids, dates and readers of all 64M chunks">
+    The connector copies ids, timestamps and access lists into the relational database, the system of record. The chunk text goes to the keyword index and, embedded, to the vector index. Filters can use source, date and permission, but nothing knows a contract's parties yet.
+  </StepCard>
+  <StepCard n={2} title="Extracted: rules and small models add dates, parties, type, language">
+    Date patterns, a list of known customers, a document-type classifier and a language detector run on CPU in the chunking pass. Left open: a clause that never names its agreement or the words people search with.
+  </StepCard>
+  <StepCard n={3} title="Generated: an LLM reads changed chunks only, 2,560 USD as one batch">
+    A hash check skips chunks whose content hash matches the one stored at their last enrichment. The rest go to a small model through a batch interface. Its outputs have nowhere to go yet.
+  </StepCard>
+  <StepCard n={4} title="Each output lands where it is used: 3 questions a chunk make 256M vectors">
+    The summary and quality flags go to the relational database as generated columns, keywords to the keyword index, and questions, embedded, to the vector index as extra vectors pointing at their chunk, each carrying the chunk's filter fields.
+  </StepCard>
+</StepCards>
+
+**The numbers:** the enrichment input is 64,000,000 × (400 chunk + 100 instruction tokens) = **32.0B tokens**, the output 64,000,000 × 60 = **3.84B tokens**; at list price **5,120 USD**, as a batch **2,560 USD**. Vectors grow from **64M** to **256M**.
+
+<Callout tone="red" title="What breaks">
+  An enrichment job that writes straight over source fields destroys the evidence: once a model's "effective date" replaces the date from the contract system, nobody can tell which is right. Fix: generated fields live in their own columns, tagged with model and prompt version, and a source-of-truth field always wins when both exist.
+</Callout>
+
+## Technical mechanics
+
+### Selectivity decides the search strategy
+
+A hard filter keeps a share of the corpus. That share, not the filter's meaning, decides how the engine should search. Compare the three columns.
+
+<AnimatedDiagram
+  spec="animated/rag/meta-selectivity"
+  stepper
+  caption="The share a filter keeps picks the strategy; the 2% case is the one where filtering after the search quietly fails."
+/>
+
+**How to read it:**
+
+- **Most pass:** search as usual, ask for a few extra candidates, drop failures afterwards (post-filtering).
+- **A small share passes:** filter inside the approximate search; the graph walk skips failing chunks until it has enough.
+- **A handful pass:** skip the index and compare the question with every survivor exactly, faster than a walk that rejects almost every node.
+
+**The numbers:**
+
+- 90% (illustrative): ask for 100 ÷ 0.9 = **112** candidates to keep 100.
+- 2% (the scale example's filter): 64,000,000 × 2% = **1,280,000** pass. A top 100 filtered afterwards keeps 100 × 2% = **2**. An exact scan of the survivors reads 1.28M × 4,096 B = 5.24 GB, **0.52 s** at 10 GB/s: too slow, so filter inside the search.
+- 0.005% (illustrative): **3,200** chunks, 13.1 MB, an exact scan of **1.3 ms**, fewer chunks than the whole help centre.
+
+<Callout tone="red" title="What breaks">
+  A post-filter returns fewer results with no error, and only for some users: those with narrow access or narrow questions. Fix: log how many results survive the filter per query, alert when it falls below k, and switch strategy by estimated selectivity.
+</Callout>
+
+### How engines implement filtered search
+
+Checked in each project's documentation on 1 December 2026:
+
+- **pgvector** applies a filter after the index is scanned. Its README's example: with HNSW's default candidate list of 40 and a condition matching 10% of rows, about 4 rows match on average (at the archive's 2%, 0.8). Since 0.8.0, **iterative index scans** (`hnsw.iterative_scan`) keep scanning until enough rows pass, up to `hnsw.max_scan_tuples` (20,000 by default). It notes that exact indexes suit conditions matching a low percentage of rows.
+- **Qdrant** estimates from its payload index how many points a filter matches. Below `full_scan_threshold` the query planner runs a full scan; above it, a **filterable HNSW** graph with extra edges built from indexed payload values keeps the walk working under the filter. The payload indexes must exist before the graph is built.
+- **Weaviate** pre-filters with an allow-list from its inverted index. Since v1.34 its default filter strategy is **ACORN**, and below `flatSearchCutoff` (40,000 by default) it runs a flat search over the matches.
+
+All three make the figure's choice: estimate how many pass, then scan exactly, walk a filtered graph or post-filter.
+
+### Where enrichment is stored
+
+Each output can go to one or more of three places:
+
+- **Filterable fields** in the relational store and beside the vector: entity ids, document type, a quality flag. Small and exact; never free text.
+- **Extra text in the keyword index,** appended to the chunk's indexed text, as docTTTTTquery did for BM25. All 3.84B output tokens at the scale example's postings rate (4 B a token, 30%) add at most **4.6 GB**.
+- **Extra vectors pointing at the chunk,** one per question: best for phrasing, and **259.6 GB** more memory per replica.
+
+A common split: the summary prepended before embedding (no new vectors), keywords and questions in the keyword index, question vectors only for sources people query in natural language.
+
+### What enrichment costs
+
+The bars compare one-off bills for the whole archive, then the weekly bill after it.
+
+<AnimatedDiagram
+  spec="animated/rag/meta-enrich-cost"
+  stepper
+  caption="The backfill is a one-off bill in the low thousands; with a content-hash cache the weekly cost is tens of dollars."
+/>
+
+**How to read it:**
+
+- The first two bars are one call per chunk, at list price and through a batch interface. The next two are one call per document.
+- The last bar is the steady state: only chunks whose content hash changed are sent again.
+
+**The numbers:**
+
+- Per chunk: 32.0B input × 0.10 + 3.84B output × 0.50 USD a million = **5,120 USD**; as a batch **2,560 USD**. Anthropic's Message Batches API documents a 50 percent cut and up to 100,000 requests a batch: 64M chunks are **640 batches**.
+- Per document: 10M calls, 22.3B input tokens: **2,530 USD** list, **1,265 USD** as a batch, but no questions for each of a contract's 17 chunks.
+- Upkeep: if 1% of chunks change a week (illustrative), the hash cache sends 640,000: **25.6 USD** a week.
+
+Three more levers:
+
+- **Cache the document prefix.** Per-chunk enrichment that shows the model the whole document re-reads it for every chunk. With prompt caching a 6,000-token contract is written once at 1.25 times the input price and read 16 times at 0.1 times: 6,000 × (1.25 + 1.6) = 17,100 token-prices instead of 17 × 6,000 = 102,000, **83% less**. Anthropic documents that batch and caching discounts stack.
+- **Enrich only sources that need it.** Contracts and reports are 34M of the 64M chunks: 34 ÷ 64 × 2,560 = **1,360 USD**. Chat exports and tickets are short and already read like questions and answers.
+- **Use a small model.** A mid-size model at 2.00 USD a million input tokens costs 20 times as much on input.
+
+### Self-querying retrieval
+
+A question often holds a filter in words: "Which Acme contracts after 2024 let us end early?". **Self-querying retrieval** asks an LLM to split it into a filter and a search string: `parties contains "Acme Ltd" AND doc_type = "contract" AND effective_date >= 2025-01-01`, and "end the contract early". LangChain's `SelfQueryRetriever`, now in its `langchain-classic` package, takes a description of each field (`AttributeInfo`: name, description, type) and lets the model write the structured query.
+
+What goes wrong, and the constraint for each:
+
+- **Invented values.** The model writes "Acme Inc." and matches nothing. Give it the enumerated values, or resolve names against the entity table.
+- **The wrong field.** "After 2024" lands on the creation date. Describe each field in one plain sentence; keep the schema small.
+- **Over-filtering.** Three filters on a vague question leave zero chunks. Validate the query against the schema; below k results, retry with fewer filters or none, and show the user the filters applied.
+- **Permissions stay out of it.** The access filter comes from the user's session, never from the model.
+
+### Quality control of generated metadata
+
+Generated fields can be wrong: a summary names the wrong party, a question asks something the chunk does not answer. Doc2Query-- (Gospodinov et al., 2023) showed that doc2query's generated queries include hallucinations that hurt retrieval; filtering them with a relevance model improved effectiveness by up to 16% and cut the index by 33%.
+
+- **Sample and judge** each enrichment version per source, for example 200 chunks from each of the 5 sources (illustrative): is the summary faithful, does the chunk answer each question? See [LLM-as-a-Judge Evaluation](/ai-system-design/genai-system-design/llm-as-judge-evaluation).
+- **Filter at ingest:** score each question against its chunk and drop weak ones before they become vectors.
+- **Keep generated and source fields apart,** with model and prompt version on each row. Never generate an access field.
+
+### Changing the schema later
+
+Adding a field to 64M chunks is a backfill. A rule-based field is a CPU pass; a generated one is another enrichment job and, for questions, new vectors.
+
+- **Version the enrichment.** Write `enrich_v2` beside `enrich_v1`, track coverage per field, switch the read path at 100%, and switch back to roll back.
+- **Eager backfill** is one batch job: 2,560 USD and up to a day for a generated field.
+- **Lazy backfill** enriches a chunk when it next changes: free up front, but at 1% a week coverage after 10 weeks is 1 − 0.99¹⁰ = **9.6%** (illustrative rate).
+- **Define missing.** A filter `governing_law = "England"` silently excludes every chunk without a value. Until coverage is complete, treat missing as "unknown and allowed", or keep the filter off.
+
+## Trade-offs
+
+<Compare caption="Five metadata decisions at 64 million chunks, with the scale example's numbers.">
+
+| Decision | Option A | Option B | Guidance |
+| --- | --- | --- | --- |
+| Source of a field | Source system or rules: free or cheap, exact | LLM: covers anything, can be wrong | LLM only for what rules cannot find |
+| Enrichment unit | Per chunk: 2,560 USD batch, questions per chunk | Per document: 1,265 USD batch, one summary | Per document for context; per chunk for questions, on the sources that need them |
+| Where questions go | Keyword-index text: at most 4.6 GB | Extra vectors: 259.6 GB more RAM, 12 shards | Text first; vectors where measured recall gains pay for 8 more shards |
+| Ingest or query time | Enrichment: paid once per chunk | HyDE: one generation per question, 1M a day | Enrich stable corpora; HyDE for short, vague questions |
+| Backfill of a new field | Eager: one batch, full coverage in a day | Lazy: free, 9.6% coverage after 10 weeks | Eager for any field a filter will use |
+
+</Compare>
+
+## Production systems
+
+Each checked at its source on 1 December 2026:
+
+- **Uber's Genie (2025)** put document summaries (one per document, on all its chunks), FAQs and keywords (per chunk) in chunk metadata, and ran a BM25 retriever over them beside vector search. With its other changes Uber reports a relative 27% rise in acceptable answers and a 60% fall in incorrect advice on 100+ expert-written queries.
+- **Anthropic's contextual retrieval (2024)** has Claude 3 Haiku write 50 to 100 tokens of context per chunk from the whole document, for a one-off 1.02 US dollars per million document tokens with prompt caching.
+- **docTTTTTquery** (Apache 2.0) sampled 80 queries per MS MARCO passage with T5 and appended the first 40 before BM25 indexing; all 80 gave only a tiny further gain.
+- **LlamaIndex** ships the three enrichments as ingestion-pipeline extractors: `SummaryExtractor`, `KeywordExtractor`, `QuestionsAnsweredExtractor` (which writes `questions_this_excerpt_can_answer`), with `TitleExtractor` and an `EntityExtractor`.
+
+## Failure modes & pitfalls
+
+- **Post-filter on a narrow filter.** Symptom: some users get 2 results instead of 100. Fix: filter inside the search; alert when survivors fall below k.
+- **Generated value in a filter field.** Symptom: an invented party name hides real contracts. Fix: filters use free or rule-extracted fields; generated text goes to search.
+- **Missing field treated as "no".** Symptom: a new filter hides 90% of the archive during a lazy backfill. Fix: treat missing as "unknown", or enable the filter at full coverage.
+- **Re-enriching unchanged text.** Symptom: every re-ingest bills the full 2,560 USD. Fix: key outputs by content hash and prompt version, so a re-run after a crash or a re-chunk costs nothing.
+- **Summaries that drift from the source.** Symptom: answers cite a party the contract never names. Fix: sample and judge each version; the source field wins.
+
+## Interview framework
+
+How to answer "Design the metadata for a RAG index of 64 million chunks":
+
+1. **Say why:** at this size similarity returns look-alikes from the wrong client, year or version.
+2. **List the schema in groups:** identity, structure, time, access, enrichment; say where each comes from and about 200 B beside each vector, 12.8 GB in all.
+3. **Free before extracted before generated;** access never generated.
+4. **Filters by selectivity:** post-filter when most pass, filter inside the search at 2%, exact scan for a handful.
+5. **Enrichment:** summary, keywords, questions; where each is stored; 2,560 USD as a batch; hash cache for upkeep.
+6. **Quality and change:** sample and judge, versioned fields, eager backfill for filter fields.
+
+**What interviewers listen for:** selectivity, the cost of question vectors, separating generated from source-of-truth fields.
+
+**Red flags:** an LLM writing permissions, filtering after the search at any selectivity, enrichment with no cost estimate.
+
+## Further reading
+
+- [Document Expansion by Query Prediction, doc2query (Nogueira et al., 2019)](https://arxiv.org/abs/1904.08375)
+- [docTTTTTquery (GitHub)](https://github.com/castorini/docTTTTTquery)
+- [Doc2Query--: When Less is More (Gospodinov et al., 2023)](https://arxiv.org/abs/2301.03266)
+- [Precise Zero-Shot Dense Retrieval without Relevance Labels, HyDE (Gao et al., 2022)](https://arxiv.org/abs/2212.10496)
+- [Introducing Contextual Retrieval (Anthropic, 2024)](https://www.anthropic.com/news/contextual-retrieval)
+- [Enhanced Agentic-RAG (Uber Engineering, 2025)](https://www.uber.com/blog/enhanced-agentic-rag/)
+- [Metadata extraction (LlamaIndex documentation)](https://developers.llamaindex.ai/python/framework/module_guides/indexing/metadata_extraction/)
+- [SelfQueryRetriever (LangChain reference)](https://reference.langchain.com/python/langchain-classic/retrievers/self_query/base/SelfQueryRetriever)
+- [pgvector: filtering and iterative index scans (GitHub)](https://github.com/pgvector/pgvector)
+- [Qdrant: indexing and filterable HNSW](https://qdrant.tech/documentation/concepts/indexing/) · [Weaviate: filtering](https://docs.weaviate.io/weaviate/concepts/filtering)
+- [Message Batches API](https://platform.claude.com/docs/en/build-with-claude/batch-processing) · [Prompt caching (Anthropic documentation)](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)
+
+<InterviewQuestions>
+  <InterviewQuestion question="Why does a large RAG index need metadata when it already has embeddings?" category="Concepts" level="Junior">
+    - Embeddings capture what a chunk is about, not which client, year, version or audience it belongs to.
+    - In a large archive many chunks say nearly the same thing, such as a standard clause in thousands of contracts, so the nearest neighbours are look-alikes from the wrong documents.
+    - Metadata lets the system filter by party, date and permission before the search and check version after it, so the right chunk wins.
+  </InterviewQuestion>
+  <InterviewQuestion question="Which metadata fields would you store for each chunk, and where does each come from?" category="Architecture" level="Mid">
+    - Identity: document id, chunk id, version and a content hash, all from the pipeline, used for updates, deduplication and citations.
+    - Structure and time: source, document type, section path, page, language, created, modified and effective dates, mostly from the source system or the parser, a few extracted by rules.
+    - Access: tenant and allowed groups, copied from the source system and never generated.
+    - Enrichment: extracted entity ids for filters, and an LLM's summary, keywords and questions for search.
+    - About 200 bytes beside each vector, which is about 12.8 GB at 64 million chunks.
+  </InterviewQuestion>
+  <InterviewQuestion question="A filter keeps 2% of 64 million chunks. How should the search apply it?" category="Architecture" level="Senior">
+    - Filtering after a top-100 search would leave about 2 results, so post-filtering is wrong at this selectivity.
+    - An exact scan of the 1.28 million survivors takes about half a second, which is too slow per question.
+    - So the filter goes inside the approximate search: a filter-aware graph such as Qdrant's filterable HNSW or Weaviate's ACORN, or pgvector's iterative index scans, which keep searching until enough results pass.
+    - I would estimate selectivity per query, use an exact scan when only a few thousand pass, and alert when fewer than k results survive.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do hypothetical questions generated at ingest differ from HyDE?" category="Concepts" level="Mid">
+    - Both close the gap between how people ask and how documents are written.
+    - Ingest-time questions, in the doc2query tradition, are written once per chunk and stored as keyword text or as extra vectors that point at the chunk; the cost is paid once.
+    - HyDE writes a hypothetical answer for every incoming question and searches with its embedding, so the cost and latency recur on every query.
+    - Enrichment suits a stable corpus with heavy traffic; HyDE suits short or vague questions when the corpus cannot be enriched.
+  </InterviewQuestion>
+  <InterviewQuestion question="Estimate the cost of enriching 64 million chunks with an LLM and how to reduce it." category="Trade-offs" level="Senior">
+    - With 400-token chunks, a 100-token instruction and 60 output tokens on a small model at 0.10 and 0.50 USD per million tokens, it is about 5,120 USD at list price.
+    - A batch interface at half price brings it to about 2,560 USD; one call per document instead of per chunk costs about 2,530 USD at list price.
+    - Prompt caching cuts the cost of showing the whole document for each chunk, enriching only the sources that need it cuts the volume, and a content-hash cache means unchanged chunks are never paid for again.
+    - The larger cost is often storage: three question vectors per chunk quadruple the vector count.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do you keep LLM-generated metadata from causing harm?" category="Failure modes" level="Senior">
+    - Treat it as model output: sample each version per source and judge whether summaries are faithful and questions are answerable by the chunk, and drop weak questions before indexing.
+    - Store generated fields in their own columns with model and prompt versions, and let source-of-truth fields win.
+    - Never let a model write an access field or a field used as a hard filter without validation against known values.
+    - For self-querying, validate the model's filter against the schema and fall back to fewer filters when it returns too little.
+  </InterviewQuestion>
+  <InterviewQuestion question="You need to add a new filterable field to 64 million existing chunks. How do you roll it out?" category="Implementation" level="Mid">
+    - It is a backfill: write the new field as a versioned column beside the old ones and track coverage.
+    - A rule-based field is a cheap CPU pass; a generated field is a batch job of a few thousand dollars, plus new vectors if it adds questions.
+    - Backfill eagerly for any field a filter will use, because a lazy backfill leaves most chunks without a value for weeks.
+    - Until coverage is complete, treat a missing value as unknown rather than as a mismatch, or keep the filter switched off.
+  </InterviewQuestion>
+</InterviewQuestions>
