@@ -1,0 +1,16 @@
+title: Where an attacker reaches a RAG system
+alt: >-
+  An architecture diagram of Brightpost's archive pipeline, built in five steps. Step 1 shows the pipeline: blue
+  sources (10 million documents of five kinds) flow into a blue ingest stage that parses and chunks, a violet index
+  of 64 million chunks, a neutral retrieval stage that filters and ranks, and a green LLM that reads the top 5. The
+  signed-in user's question goes to retrieval, the answer comes back through a violet cache of answers and memory,
+  and the LLM can call tools for email and tickets. Step 2 adds a red planted document from an outside author that
+  writes into a source. Step 3 adds a red prober with limited access who sends questions such as "is there a file on
+  X?" to retrieval. Step 4 adds a red edge from the cache to the prober: a staff answer reused for another user. Step
+  5 adds a red outside server that receives data in a URL from the tools.
+caption: >-
+  Each entry point is part of the normal pipeline: a source anyone can write to, a search anyone can query, a cache
+  shared between users and a tool that can reach the outside.
+tags: [rag, security, red-teaming, genai]
+source: original
+created: 2026-12-01

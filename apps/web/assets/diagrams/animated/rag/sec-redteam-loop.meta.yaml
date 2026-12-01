@@ -1,0 +1,16 @@
+title: Red teaming as a release gate and a loop
+alt: >-
+  An architecture diagram in two rows, built in four steps. Step 1, top row left to right: a neutral attack suite of 6
+  categories with 100 cases each sends attacks to a green staging RAG system, the release candidate; its answers go to
+  a lime judge that combines rules and an LLM grader, and the verdicts become a lime attack success rate per
+  category. Step 2 adds a release gate below that requires every category at or below 1%; a red dashed edge labelled
+  "block: fix and rerun" goes back to the staging system. Step 3 adds the bottom row: the gate ships to green
+  production, serving 1 million questions a day, and 20 blue canary documents with unique strings sit in its index.
+  Step 4 adds red incidents: a canary string seen or a user report flows from production to incidents, and each
+  incident becomes a new test case in the attack suite.
+caption: >-
+  The suite gates every release by attack success rate per category, and production incidents keep adding to it, so
+  the tests track the attacks that actually happen.
+tags: [rag, security, red-teaming, genai]
+source: original
+created: 2026-12-01

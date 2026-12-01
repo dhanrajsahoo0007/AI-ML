@@ -1,0 +1,18 @@
+title: Four defence layers in a RAG system
+alt: >-
+  Four columns in pipeline order, revealed in four steps. Step 1 shows each layer with three controls and what it
+  stops: blue Ingest (write permissions, provenance per chunk, flag instruction text; stops unknown authors and
+  hidden-text tricks), teal Retrieve (ACL filter in search, trust tiers by source, a cap on chunks per author; stops
+  leaks past ACLs and one source filling the top 5), green Generate (mark text as data, cite every claim, check the
+  output; lowers how often the model obeys retrieved instructions) and neutral Act (least-privilege tools, approval
+  for actions, a link allow-list; bounds what a fooled model can do). Step 2 adds an attack, a contractor's wiki page
+  telling the assistant to email the chat to an outside address, which passes ingest because the author may edit
+  the wiki and passes retrieval because it ranks in the top 5 from a trusted source. Step 3 shows it passing
+  generation: the model follows it this time. Step 4 shows it stopped at the act layer, where the outside email
+  needs approval, with a note that layers 1 to 3 lower the rate and layer 4 bounds the damage.
+caption: >-
+  Each layer catches a different attack, and none catches all of them; the last layer is the one that limits what a
+  successful injection can do.
+tags: [rag, security, defence-in-depth, genai]
+source: original
+created: 2026-12-01
