@@ -1,0 +1,20 @@
+title: The answer check as a gate with three exits
+alt: >-
+  A stepped figure of a confidence gate around a RAG answer. A green draft answer, written from 5 chunks, goes to a
+  neutral answer check that asks whether it is supported. Below the draft, four lime cells list what the check reads:
+  reranker scores (cheap, but scales differ by model), the gap between the top scores (cheap, relative rather than
+  absolute), a groundedness judge that checks the draft against the chunks (a model call), and the model's stated
+  confidence (to be calibrated on your own data). Three exits leave the check. At the top, supported: the answer goes
+  out with citations, 90% of answers, 2.1 seconds end to end. In the middle, weak: an orange retry box rewrites the
+  query or switches strategy, a violet cell searches again in 155 ms, and a green cell redrafts and checks again; a
+  dashed arrow returns to the check, labelled at most 1 retry. 10% of answers retry, which adds 2.5 seconds, so a
+  retried answer takes 4.5 seconds. At the bottom, still weak at the cap: the system abstains, 4% of answers or 1.6 a
+  second at peak, or hands the question to a person with the trace attached. The last step shows the budget at peak:
+  40.5 answers a second times 10% weak is 4.05 retries a second, so searches rise from 40.5 to 44.6 a second, model
+  calls rise by 12.2 a second (rewrite, redraft and check per retry), and a second retry would make a retried answer
+  take 7.0 seconds. Shares and timings are illustrative.
+caption: >-
+  Every answer pays for the check; only weak ones pay for a retry, and the cap bounds the worst case.
+tags: [rag, agents, agentic-rag, evaluation, scaling, genai]
+source: original
+created: 2026-12-01

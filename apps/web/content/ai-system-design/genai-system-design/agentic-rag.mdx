@@ -81,6 +81,8 @@ In basic RAG, the application decides everything: one query, top 5, one prompt. 
 - "Which team owns the service that failed in last week's incident?" needs two hops: search the incidents and find that INC-311 hit checkout-api; then search for the owner of checkout-api and find the Payments team.
 - No single query can name checkout-api before the first search has found it.
 
+One published method does this explicitly:
+
 - IRCoT (Trivedi et al., 2022) interleaves retrieval with chain-of-thought reasoning: after each reasoning sentence it retrieves again using that sentence.
 - With GPT-3 on four multi-hop datasets (HotpotQA, 2WikiMultihopQA, MuSiQue and IIRC) it improved retrieval by up to 21 points and question answering by up to 15 points over retrieving once.
 - When the hops follow known relations, a [knowledge graph](/ai-system-design/genai-system-design/knowledge-graph-systems) walk does the same job without a model call per hop.
@@ -118,6 +120,51 @@ The model decides when to stop, but it decides badly at both ends: it stops afte
 
 Log the stop reason (answered, budget, no progress) for every run. A rising share of "budget" stops means a content gap or a broken tool.
 
+### The answer check as a gate
+
+At the archive's peak of **40.5 searched answers a second** ([RAG at Scale](/ai-system-design/genai-system-design/rag-at-scale)), a check between the draft and the customer turns the stopping rule into a gate with three exits:
+
+- **Supported:** the answer goes out with its citations.
+- **Weak:** rewrite the query or change the strategy (keyword search, another source), search and check again, up to a small cap.
+- **Still weak at the cap:** say the system does not know, or hand the question to a person.
+
+Corrective RAG publishes one version: its retrieval evaluator scores the retrieved documents, and an upper and a lower threshold on those scores pick one of three actions it calls Correct, Incorrect and Ambiguous.
+
+<AnimatedDiagram
+  spec="animated/rag/agentic-confidence-gate"
+  stepper
+  caption="Every answer pays for the check; only weak ones pay for a retry, and the cap bounds the worst case."
+/>
+
+**How to read it:**
+
+- Step 1: the check reads the draft, its chunks and four signals.
+- Steps 2 to 4: the three exits; the dashed loop runs at most once. Step 5: the cost at peak.
+
+**The numbers:** (illustrative: 10% of first checks weak, 60% of retries then pass)
+
+- First pass: 155 ms retrieval + 2 ms prompt + 1,500 ms answer + 400 ms check = 2,057 ms ≈ 2.1 s.
+- A retry: 400 ms rewrite + 155 + 2 + 1,500 + 400 = 2,457 ms more, so 4,514 ms ≈ 4.5 s; a second retry, 7.0 s.
+- Load: 40.5 × 10% = 4.05 retries a second; searches rise from 40.5 to 44.6 a second, model calls by 12.2.
+- Abstentions: 10% × 40% = 4%, so 700,000 searched questions a day × 4% = 28,000 a day.
+
+So keep the cap at one or two, and hand to a person only questions a person can act on (an account problem, a refund). The signals differ in cost and trust:
+
+- **Retrieval and reranker scores** are free, but each model has its own scale, so a threshold dies with a model swap.
+- **The gap between the top scores** is free and survives a scale change better.
+- **A groundedness judge** checks each claim against the chunks: a model call on every answer, and the signal that catches unsupported claims (see [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation)).
+- **Stated confidence** needs care. Testing five LLMs including GPT-4 and LLaMA 2 Chat on datasets such as commonsense and arithmetic reasoning, Xiong et al. (2023) found that LLMs verbalising their confidence tend to be overconfident. For RLHF models (ChatGPT, GPT-4, Claude) on TriviaQA, SciQ and TruthfulQA, Tian et al. (2023) found it typically better calibrated than the model's conditional probabilities. Neither tested your corpus: calibrate on your own labelled questions first.
+
+<Callout tone="red" title="What breaks">
+  A threshold kept through a reranker upgrade: the new model scores everything higher, weak answers pass, and wrong answers rise unseen. Fix: re-fit thresholds on a labelled set whenever a model in the path changes.
+</Callout>
+
+### Abstention, actions and planners
+
+- A good "I could not find this" says what was searched and what to try next. Track the abstention rate beside the wrong-answer rate: a stricter gate lowers one and raises the other.
+- When the loop can send, pay or delete, reversible cheap actions run automatically and irreversible ones wait for approval, with an audit record ([Human-in-the-Loop & Approvals](/ai-system-design/genai-system-design/human-in-the-loop-and-approvals), [Compliance & Audit Logging](/ai-system-design/genai-system-design/compliance-audit-logging)).
+- A multi-step request ("find my last order, check its return window, start a return") goes to a planner that calls tools in order ([Agent Architectures](/ai-system-design/genai-system-design/agent-architectures)). Parallel specialists earn their roughly 15 times a chat's tokens (below) only on research-style questions ([Multi-Agent Systems](/ai-system-design/genai-system-design/multi-agent-systems)).
+
 ### Deep research pipelines
 
 - Deep research is agentic RAG at a larger budget: a lead agent plans, starts subagents that each search one thread in parallel, and writes a long report with citations.
@@ -146,6 +193,8 @@ Every round adds a model call and makes the next call read more. Here is the pri
 - Basic: 20 + 15 ms to search, 2 ms to build the prompt, 1,500 ms to answer = 1,537 ms ≈ 1.5 s, and 2,215 input tokens.
 - Agent: 3 × (400 + 35) + 2 + 1,500 = 2,807 ms ≈ 2.8 s, and 215 + 2,215 + 4,215 + 6,215 = 12,860 input tokens, 5.8 times as many.
 
+What that means for the bill:
+
 - For Brightpost, most questions are answered by one or two articles.
 - Running every one through the agent would multiply the model bill by about six for questions basic RAG already answers.
 - The agent earns its cost on the minority that need it: multi-hop questions, questions that span help articles and order data, and questions where the first search fails.
@@ -165,6 +214,7 @@ Every round adds a model call and makes the next call read more. Here is the pri
 | Many small tools vs one search tool    | Model can pick the right source | Fewer wrong tool choices              | Few tools with clear "use when" descriptions                                                   |
 | Tight vs loose budget                  | Fast, cheap, may stop early     | Better answers on hard questions      | Set the budget per question type and measure answer quality at each cap                        |
 | Single agent vs multi-agent            | Simpler, fewer tokens           | Parallel research threads             | Multi-agent only for research-style tasks worth about 15 times the tokens                      |
+| Strict vs loose answer gate | Fewer wrong answers | Fewer abstentions | Set per question type on a labelled set; cap retries at one or two |
 
 ## Production systems
 
@@ -179,6 +229,8 @@ Every round adds a model call and makes the next call read more. Here is the pri
 - Tool results that dump full chunks every round, so the context grows faster than the evidence.
 - Letting the model choose filters that should be enforced, such as tenant or permission.
 - Evaluating only the final answer, so a run that found the answer by luck after eight searches scores the same as one that needed two.
+- Gating on raw reranker scores or the model's stated confidence without calibrating them on your own labelled questions.
+- Tracking the wrong-answer rate without the abstention rate, so a gate that refuses more looks like an improvement.
 
 ## Interview framework
 
@@ -198,6 +250,8 @@ Every round adds a model call and makes the next call read more. Here is the pri
 - [Interleaving Retrieval with Chain-of-Thought Reasoning for Knowledge-Intensive Multi-Step Questions, IRCoT (Trivedi et al., 2022)](https://arxiv.org/abs/2212.10509)
 - [Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection (Asai et al., 2023)](https://arxiv.org/abs/2310.11511)
 - [Corrective Retrieval Augmented Generation (Yan et al., 2024)](https://arxiv.org/abs/2401.15884)
+- [Can LLMs Express Their Uncertainty? An Empirical Evaluation of Confidence Elicitation in LLMs (Xiong et al., 2023)](https://arxiv.org/abs/2306.13063)
+- [Just Ask for Calibration: Strategies for Eliciting Calibrated Confidence Scores from Language Models Fine-Tuned with Human Feedback (Tian et al., 2023)](https://arxiv.org/abs/2305.14975)
 - [How we built our multi-agent research system (Anthropic, 2025)](https://www.anthropic.com/engineering/multi-agent-research-system)
 - On this site: [Advanced RAG](/ai-system-design/genai-system-design/advanced-rag), [GraphRAG](/ai-system-design/genai-system-design/graphrag) and [Agent Architectures](/ai-system-design/genai-system-design/agent-architectures).
 
@@ -230,5 +284,10 @@ Every round adds a model call and makes the next call read more. Here is the pri
     - For the answer: correctness, faithfulness to the retrieved sources and citation accuracy on a labelled question set that includes multi-hop and unanswerable questions.
     - For the path: how many searches and tokens each run used, whether the queries were sensible, whether it stopped for the right reason, and how often it hit the budget.
     - I would compare against a fixed pipeline on the same questions, so I know which question types justify the extra cost.
+  </InterviewQuestion>
+  <InterviewQuestion question="How would you decide when a RAG system should retry, abstain or hand off?" category="Architecture" level="Senior">
+    - A check between the draft and the user with three exits: supported answers go out, weak ones retry with a rewritten query once or twice, and the rest get an honest "not found" or go to a person who can act.
+    - The check combines cheap score signals with a groundedness judge; stated confidence is calibrated on my own labelled questions first.
+    - I would size the retry load at peak and track abstentions beside wrong answers.
   </InterviewQuestion>
 </InterviewQuestions>

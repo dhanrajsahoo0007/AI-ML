@@ -1,0 +1,18 @@
+title: The router as a cost gate
+alt: >-
+  A stepped figure of 100 messages meeting a router. An orange box of 100 messages feeds a neutral router box that
+  asks skip or retrieve. On the upper path, 30 of 100 messages skip retrieval: no search, 0 ms and 0 context tokens,
+  and the LLM replies from the chat alone. On the lower path, 70 of 100 retrieve: embed 20 ms, search 15 ms and rerank
+  120 ms, 155 ms and 100 reranker pairs a message, and the LLM reads 2,000 more tokens of context. Underneath, at 57.9
+  messages a second at peak, skipping 30% saves 17.4 retrievals a second (57.9 to 40.5 searches a second), 1,736
+  reranker pairs a second and 34,722 context tokens a second. The router's own cost follows: a small classifier takes
+  5 ms and no tokens; an LLM router takes 400 ms and 305 tokens on every message, 17,650 tokens a second at peak and
+  32.5 USD a day. The break-even is 30% of 0.004 USD of context, 0.0012 USD a message; skipping saves 1,200 USD a day,
+  but an LLM router adds 400 ms to every message to save 46.5 ms on average. Last, two misroutes in 100: 2 false skips,
+  in red, answered with no evidence, which the customer sees; 3 false retrieves, a wasted search of 155 ms and 2,000
+  tokens that nobody sees. All numbers are illustrative.
+caption: >-
+  The router saves on 30% of messages but runs on 100%, and a false skip costs more than a false retrieve.
+tags: [rag, routing, query-understanding, cost, scaling, genai]
+source: original
+created: 2026-12-01

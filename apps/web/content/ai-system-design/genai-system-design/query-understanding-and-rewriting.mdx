@@ -151,6 +151,47 @@ A customer types what they would say to a person, not what a search engine needs
 - Ask at most once per turn, and only when the candidate routes would give different answers.
 - Log the labels: a growing share of "unclear" shows where the help centre or the label set has a gap.
 
+### The router as a cost gate
+
+- At the archive's peak of **57.9 messages a second** ([RAG at Scale](/ai-system-design/genai-system-design/rag-at-scale)), a skipped retrieval saves the query embedding (20 ms), the search (15 ms), the reranker (120 ms) and about **2,000 tokens** of chunks in the prompt.
+- The router runs on every message: a small classifier costs a few milliseconds and no tokens; an LLM label costs a model call.
+
+The figure sets the saving beside the router's own price.
+
+<AnimatedDiagram
+  spec="animated/rag/router-cost-gate"
+  stepper
+  caption="The router saves on 30% of messages but runs on 100%, and a false skip costs more than a false retrieve."
+/>
+
+**How to read it:**
+
+- Steps 1 to 3: 30 of 100 messages reach the LLM with the chat alone; 70 pay 155 ms and 2,000 context tokens each.
+- Steps 4 to 6: the saving at peak, the router's price, the two misroutes.
+
+**The numbers:** (illustrative)
+
+- Skipped at peak: 57.9 × 30% = 17.4 a second; retrievals fall from 57.9 to 40.5 a second.
+- Reranker pairs saved: 17.4 × 100 = 1,736 a second.
+- Context saved: 17.4 × 2,000 = 34,722 tokens a second; a day, 300,000 × 2,000 = 600M tokens, 1,200 USD at 2.00 USD a million input tokens.
+- An LLM router reading 300 tokens and writing a 5-token label: 57.9 × 305 = 17,650 tokens a second, 32.5 USD a day at the small model's 0.10 and 0.50 USD a million.
+
+The router pays for itself when its cost per message is below the skip share times the cost of one retrieval. In money: 30% × 0.004 USD = 0.0012 USD; the LLM router costs 0.0000325 USD. In time: 30% × 155 = 46.5 ms; a classifier takes about 5 ms, a separate LLM call about 400 ms. So fold the label into the condense call, or route by embedding similarity (Semantic Router, MIT licence).
+
+The two wrong routes are not equal:
+
+- A **false skip** answers from memory, without evidence: a quality failure the customer sees. One point of false skips is 10,000 ungrounded answers a day.
+- A **false retrieve** wastes 155 ms and 2,000 tokens: a cost nobody sees. So when unsure, retrieve.
+
+Measure on labelled real messages per route, including follow-ups that look like small talk:
+
+- **Precision and recall of "skip":** 28 of 30 skips were right (0.93); 28 of 31 no-evidence messages were skipped (0.90).
+- **False-skip rate:** 2 of the 69 messages that needed retrieval, 2.9%. Make it the release gate.
+
+<Callout tone="red" title="What breaks">
+  Someone lowers the skip threshold to cut cost; false skips rise unseen, because an ungrounded answer looks like an answer. Fix: gate releases on the false-skip rate and grade logged skips.
+</Callout>
+
 ### Measuring the gain from each step
 
 - Each step must earn its call. Build a set of real questions, including follow-ups, with the chunks that answer them, and measure recall@k for the original question, then with each step turned on one at a time: condense, rewrite, multi-query, HyDE, decomposition.
@@ -167,6 +208,7 @@ A customer types what they would say to a person, not what a search engine needs
 | HyDE | Short or vague questions | A full generation before search | Confidently wrong guesses steering search |
 | Decomposition | Multi-part and multi-hop questions | One search per sub-question | Too many sub-questions for simple asks |
 | Routing | Several sources or tools | A classifier or LLM call | Misroutes, especially to "no retrieval" |
+| Classifier vs LLM router | High traffic; LLM label only inside the condense call | 5 ms and no tokens, or 400 ms and 305 tokens a message | An LLM call slower than the skips it buys |
 
 ## Production systems
 
@@ -182,6 +224,7 @@ A customer types what they would say to a person, not what a search engine needs
 - Using HyDE on exact-match questions (codes, names, IDs), where a guess can only add noise.
 - A router with no "unclear" label, so ambiguous questions are forced into a confident wrong route.
 - Stacking rewrite, HyDE and decomposition without measuring each, so latency grows and nobody knows which step helps.
+- Tuning the router for savings with no false-skip gate, so cheaper traffic hides ungrounded answers.
 
 ## Interview framework
 
@@ -201,6 +244,7 @@ A customer types what they would say to a person, not what a search engine needs
 - [Query Rewriting for Retrieval-Augmented Large Language Models (Ma et al., 2023)](https://arxiv.org/abs/2305.14283)
 - [Measuring and Narrowing the Compositionality Gap in Language Models, self-ask (Press et al., 2022)](https://arxiv.org/abs/2210.03350)
 - [Adaptive-RAG: Learning to Adapt Retrieval-Augmented LLMs through Question Complexity (Jeong et al., 2024)](https://arxiv.org/abs/2403.14403)
+- [Semantic Router (aurelio-labs, GitHub)](https://github.com/aurelio-labs/semantic-router)
 - [Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning Methods (Cormack, Clarke and Büttcher, 2009)](https://doi.org/10.1145/1571941.1572114)
 
 <InterviewQuestions>
@@ -231,5 +275,9 @@ A customer types what they would say to a person, not what a search engine needs
     - Measure recall at k and answer correctness for the original question, then enable each step on its own: condense, multi-query, HyDE, decomposition.
     - Keep a step only if its gain is larger than run-to-run noise and worth its added latency and cost, and re-check when the embedding model or corpus changes.
     - In production, sample rewrites and compare them with the original questions to catch drift.
+  </InterviewQuestion>
+  <InterviewQuestion question="Your router skips retrieval for 30% of messages. Is it worth running, and where do you set its threshold?" category="Trade-offs" level="Senior">
+    - It runs on every message and saves only on the skipped share, so its cost per message must be below the skip share times one retrieval's cost, in tokens and in latency. An LLM label call can lose on latency, so I would use a classifier or fold the label into the condense call.
+    - A false skip gives an answer with no evidence; a false retrieve wastes one search. So when unsure, retrieve, and gate releases on the false-skip rate.
   </InterviewQuestion>
 </InterviewQuestions>
