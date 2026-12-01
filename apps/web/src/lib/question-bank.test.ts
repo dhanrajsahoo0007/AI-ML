@@ -31,13 +31,14 @@ describe("the question library (real content)", () => {
     expect(validateLibrary()).toEqual([]);
   });
 
-  it("splits system design into four categories of the system-design track, each with its subsections", () => {
+  it("splits system design into five categories of the system-design track, each with its subsections", () => {
     const sd = getCategories().filter((c) => c.track === "design");
     expect(sd.map((c) => c.slug)).toEqual([
       "system-design-questions",
       "system-design-fundamentals",
       "system-design-databases",
       "system-design-patterns",
+      "system-design-deep-dives",
     ]);
     const subs = (slug: string) => sd.find((c) => c.slug === slug)!.subsections.map((s) => s.slug);
     expect(subs("system-design-fundamentals")).toEqual([

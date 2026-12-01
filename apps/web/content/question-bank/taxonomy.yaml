@@ -492,6 +492,59 @@
         description: "Feature stores, pipelines, versioning and reproducibility.",
       }
 
+- slug: ai-systems-at-scale
+  title: AI Systems at Scale
+  group: System Design
+  track: ai
+  icon: siren
+  description: "Incident-style questions on LLM, RAG, agent and ML systems under load: what fails first, the fix you would pick, what it costs and how you would detect it."
+  subsections:
+    - {
+        slug: serving-capacity,
+        title: "Serving Capacity and GPU Queues",
+        description: "Queues behind long generations, slow GPU scale-up, memory limits and tenants that crowd each other out.",
+      }
+    - {
+        slug: provider-failures,
+        title: "Provider Failures, Retries and Streaming",
+        description: "Rate limits and outages at a model provider, retry storms, cut streams and deadlines across steps.",
+      }
+    - {
+        slug: llm-cache-failures,
+        title: "Prompt and Semantic Cache Failures",
+        description: "Hit rates that collapse, wrong answers served from cache, cold starts and caches shared across tenants.",
+      }
+    - {
+        slug: rag-index-scale,
+        title: "RAG Index Freshness, Migration and Skew",
+        description: "Stale or revoked documents, index drift, embedding model swaps, hot tenants and ingestion backlogs.",
+      }
+    - {
+        slug: agent-failures,
+        title: "Agent Loops, Side Effects and Durability",
+        description: "Duplicate actions after retries, failures mid-plan, crash recovery and many agents sharing one memory.",
+      }
+    - {
+        slug: quality-regressions,
+        title: "Silent Quality Regressions",
+        description: "Model changes nobody announced, prompt rollouts, judge drift and answer quality that drops without an error.",
+      }
+    - {
+        slug: cost-blowups,
+        title: "Cost Blow-ups",
+        description: "Bills that grow with flat traffic, context bloat, per-tenant attribution and routers that trade quality for cost.",
+      }
+    - {
+        slug: ml-pipelines-scale,
+        title: "Feature and Model Pipelines at Scale",
+        description: "Training-serving skew, stale features, backfills, duplicate events and model rollbacks.",
+      }
+    - {
+        slug: privacy-deletion,
+        title: "Privacy, Tenancy and Deletion",
+        description: "Personal data in logs and training sets, tenant isolation and deletion across indexes, caches and weights.",
+      }
+
 - slug: system-design-questions
   title: System Design Questions
   group: System Design
@@ -650,6 +703,64 @@
         slug: specialised-structures,
         title: Specialised Structures,
         description: "Purpose-built techniques that recur across case studies.",
+      }
+
+- slug: system-design-deep-dives
+  title: Scale and Failure Deep Dives
+  group: System Design
+  track: design
+  icon: flame
+  description: "Incident-style questions on what breaks at ten times the load, why, the two ways to fix it and how you would see it in production."
+  subsections:
+    - {
+        slug: hot-keys-skew,
+        title: "Hot Keys and Skew",
+        description: "One key, tenant or partition takes most of the traffic while the rest of the fleet sits idle.",
+      }
+    - {
+        slug: cache-failures,
+        title: "Cache Failure Modes",
+        description: "Stampedes, cold caches, missing keys and caches that disagree with the database.",
+      }
+    - {
+        slug: dual-writes-exactly-once,
+        title: "Dual Writes and Exactly-Once",
+        description: "Writing to two systems, retried requests, duplicate events and what exactly-once really means.",
+      }
+    - {
+        slug: distributed-transactions,
+        title: "Distributed Transactions",
+        description: "Two-phase commit, sagas, compensation and money that moves across shards or services.",
+      }
+    - {
+        slug: replication-consistency,
+        title: "Replication, Failover and Clocks",
+        description: "Lagging replicas, lost writes on failover, split brain, clock skew and writes in two regions.",
+      }
+    - {
+        slug: overload-cascades,
+        title: "Cascading Failures and Overload",
+        description: "Slow dependencies, retry storms, sudden spikes and outages that keep themselves alive.",
+      }
+    - {
+        slug: sharding-resharding,
+        title: "Sharding and Resharding",
+        description: "Choosing and changing a shard key, moving data live and querying by anything but the key.",
+      }
+    - {
+        slug: fanout-counters-tail,
+        title: "Fan-out, Counters and Tail Latency",
+        description: "Celebrity posts, counts at huge write rates, limits shared by many gateways and slow tails on wide requests.",
+      }
+    - {
+        slug: control-plane-config,
+        title: "Control Plane and Config Outages",
+        description: "Bad config pushed everywhere, a control plane that is down and shared dependencies that take every service with them.",
+      }
+    - {
+        slug: database-under-pressure,
+        title: "Databases Under Pressure",
+        description: "Exhausted connection pools, blocking transactions, query plans that flip and one tenant starving the rest.",
       }
 
 - slug: ml-fundamentals
