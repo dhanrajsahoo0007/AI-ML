@@ -1,0 +1,17 @@
+title: Hybrid search in one engine or two
+alt: >-
+  Two architectures stacked, read left to right. In the top zone, two systems fused in the application, a blue
+  ingest card writes 64M chunks twice: copy 1 up to a teal search engine running BM25 with its own filter, copy 2 down
+  to a violet vector database running ANN search with its own filter. A teal relational database card between the two
+  sends the filter to each by a dashed line, in two query syntaxes. In step 2 each store passes its top 100 to a lime
+  app-code card that fuses them with RRF, k = 60, and the fused top 100 goes to a lime reranker service that keeps 5.
+  In the bottom zone, revealed in step 3, a blue ingest card writes the 64M chunks once to one engine, the accent,
+  holding BM25 and vectors, and a teal relational database card above it sends one filter. In step 4 the engine passes
+  its two lists to a lime native fusion card that fuses by rank or by score, and the top 100 goes to a lime reranker
+  that runs inside the engine or beside it.
+caption: >-
+  Two systems mean two copies and two filters to keep in step; one engine takes one filter for both legs and fuses
+  them itself.
+tags: [rag, hybrid-search, reranking, retrieval, scaling, genai]
+source: original
+created: 2026-12-01

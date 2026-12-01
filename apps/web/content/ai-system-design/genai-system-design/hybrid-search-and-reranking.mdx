@@ -88,6 +88,8 @@ Vector search finds text that means the same thing; keyword search finds text th
 - Which article each method returns is illustrative.
 - The same blind spot covers order numbers, SKUs, version strings and names, where a similar answer is a wrong answer.
 
+**Exact tokens at scale.** Brightpost's document archive (64 million chunks; see [RAG at Scale](/ai-system-design/genai-system-design/rag-at-scale)) holds 2 million contracts and reports, each with its own number, plus part numbers and error codes in tickets. Many differ by one character and embed almost alike, so the vector leg returns a neighbour's contract. The keyword leg gets sharper: a contract number that appears only in its own contract's 17 chunks weighs ln(1 + (64,000,000 − 17 + 0.5) ÷ 17.5) = **15.11**, against 7.78 for E1234 on the help centre.
+
 ### Fusion: reciprocal rank fusion and weighted scores
 
 - BM25 scores are unbounded (a 7.78 IDF weight is ordinary) and cosine similarities in the running example sit between 0.61 and 0.82, so adding them lets BM25 decide alone.
@@ -171,7 +173,66 @@ The three stages form one retrieval service. Both searches run in parallel on th
 
 - (illustrative timings from the running example): embedding the question ≈ 20 ms, vector search ≈ 15 ms with BM25 in parallel, fusion well under 1 ms, reranking 100 candidates ≈ 120 ms. Retrieval takes about 155 ms, before the model's first token at ≈ 400 ms.
 
+### One engine or two
+
+The two legs can live in two systems or one; the choice sets how many copies and filters you keep in step.
+
+<AnimatedDiagram
+  spec="animated/rag/hybrid-one-engine-or-two"
+  stepper
+  caption="Two systems mean two copies and two filters to keep in step; one engine takes one filter for both legs and fuses them itself."
+/>
+
+**How to read it**, one card per step:
+
+<StepCards>
+  <StepCard n={1} title="Two systems: two copies of every chunk, two filters">
+    Every chunk is written to a search engine and a vector database, and one permission filter is translated into two query languages.
+  </StepCard>
+  <StepCard n={2} title="The application fuses the two top 100 lists and calls the reranker">
+    Fusion is a few lines of RRF in your code and each leg gets its best store, but two sync lags and two filter translations must agree.
+  </StepCard>
+  <StepCard n={3} title="One engine: one copy, one filter for both legs">
+    One index holds text and vectors; one filter clause covers both legs, so they cannot disagree on permissions.
+  </StepCard>
+  <StepCard n={4} title="Fusion runs in the engine; the reranker inside it or beside it">
+    Reranking runs as an engine step calling a model, or in your own GPU service.
+  </StepCard>
+</StepCards>
+
+**The numbers:** two systems index all 64,000,000 chunks twice, and both legs must draw their top 100 from the same 1,280,000 permitted chunks.
+
+Two engines that run both legs (documentation checked 1 December 2026):
+
+- **Elasticsearch** (AGPL v3, SSPL or Elastic License 2.0): the `rrf` retriever fuses two or more child retrievers, such as a BM25 query and a kNN search, by rank (`rank_constant` 60 by default); the `linear` retriever normalises scores (`minmax` or `l2_norm`) and adds them with weights. Each takes a `filter` applied "to all of the specified sub-retrievers". The `text_similarity_reranker` retriever reranks through an inference endpoint. Elastic's subscription comparison lists these retrievers by tier, so check yours.
+- **OpenSearch** (Apache 2.0): the `hybrid` query takes up to 5 query clauses and a `filter` applied to all of them. In a search pipeline, the normalization processor (since 2.10) normalises scores (`min_max` by default) and combines them, for example by weighted `arithmetic_mean`; the score ranker processor (since 2.19) fuses by rank with RRF. The rerank processor (since 2.12) can apply a cross-encoder model inside OpenSearch.
+
+<Callout tone="red" title="What breaks">
+  With two systems, a permission change can reach the vector database later than the search engine; until it does, the legs return different permitted sets. Fix: feed both from one change stream with one version number, or use one engine.
+</Callout>
+
 ## Technical mechanics
+
+### The funnel at 64 million chunks
+
+The archive adds a filter stage in front; notice how little reaches the last two boxes.
+
+<AnimatedDiagram
+  spec="animated/rag/scale-funnel"
+  stepper
+  caption="Each stage is cheaper per chunk than the next, so the expensive reranker only ever reads 100 of 64 million."
+/>
+
+**How to read it:**
+
+- The hard filter is a stage of its own: the relational store decides which chunks this user may read, and the same filter goes to both legs.
+- Each leg's depth matters more, because far more look-alikes compete for its 100 places.
+- The reranker still reads 100 pairs a question: its cost grows with traffic, not corpus size.
+
+**The numbers:**
+
+- 64,000,000 × 2% (illustrative) = **1,280,000** → **100** → **5**.
+- The 100 candidates are 100 ÷ 3,600 = 2.8% of the help centre but 100 ÷ 1,280,000 = **0.0078%** of what passes the filter.
 
 ### The latency and cost budget of a re-ranking stage
 
@@ -194,11 +255,19 @@ A reranker's cost grows with the number of candidates it reads, which is why it 
 - Halving the candidates to 50 saves about 60 ms; a smaller cross-encoder, a GPU with batched pairs, or caching scores for repeated questions saves more.
 - A hosted rerank API is billed per call or per document read, so the candidate count is also the cost lever.
 
+**Under traffic.** At the archive's peak of 40.5 retrievals a second, 100 candidates each is about **4,050 pairs a second**. The cross-encoder ms-marco-MiniLM-L6-v2 lists 1,800 documents a second, runtime computed on a V100 GPU: 4,050 ÷ 1,800 = 2.25 GPUs busy through the peak, so at least 3 before headroom. Its card gives no passage length, so measure on your 400-token chunks. Three levers cut the load:
+
+- Rerank 50 candidates: 2,025 pairs a second.
+- Rerank only when the top fused scores are close: if 40% of questions have a clear winner (illustrative), 2,430.
+- Cache scores by query: at a 20% hit rate (illustrative), 3,240.
+- All three: 40.5 × 50 × 0.6 × 0.8 ≈ **972**.
+
 ### Metadata filtering with hybrid search
 
 - Filters (tenant, language, product, access rights) must apply inside both searches, before fusion, with the same values.
 - BM25 engines filter cheaply alongside the inverted index.
 - Vector indexes are harder: filtering after the search can leave fewer than k results when the filter is strict, so use an index that filters during the search (see [Vector Databases](/ai-system-design/genai-system-design/vector-databases)).
+- At scale one clause, built from the access lists in the relational store, goes to both legs. Selectivity is on [Metadata Extraction & Enrichment](/ai-system-design/genai-system-design/metadata-extraction-and-enrichment); how permissions reach that store, on [Access Control & Multi-Tenancy in RAG](/ai-system-design/genai-system-design/rag-access-control-multi-tenancy).
 
 <Callout tone="red" title="What breaks">
   A filter that one side applies and the other forgets is a data leak that fusion hides. Fix: test that the two searches return the same permitted set.
@@ -218,7 +287,7 @@ A reranker's cost grows with the number of candidates it reads, which is why it 
 
 ## Trade-offs
 
-<Compare caption="Retrieval, sparse model, fusion, reranker and candidate depth: what each option buys and when to pick it.">
+<Compare caption="Retrieval, sparse model, fusion, reranker, candidate depth, engines and reranker load: what each option buys and when to pick it.">
 
 | Decision | Option A | Option B | Guidance |
 | --- | --- | --- | --- |
@@ -227,6 +296,8 @@ A reranker's cost grows with the number of candidates it reads, which is why it 
 | Fusion | RRF: no tuning | Weighted scores: tunable, fragile | RRF by default; weighted only with an evaluation set |
 | Reranker | Cross-encoder: fast enough for 100 | LLM: flexible, slower, costlier | Cross-encoder for volume; LLM for a final short list |
 | Candidates | 50: cheaper rerank | 200: higher recall | Pick the smallest depth that keeps recall@k flat |
+| Engines | Two systems, fused in the app: best store per leg | One engine: one copy, one filter, native fusion | One engine unless a leg needs a store it lacks |
+| Reranker at peak | Every question: about 4,050 pairs a second | Fewer candidates, gating, cache: about 972 | Size by questions a second, then add levers |
 
 </Compare>
 
@@ -242,6 +313,8 @@ A reranker's cost grows with the number of candidates it reads, which is why it 
 - Reranking too few candidates, or ones the first stage never retrieved.
 - Applying permission filters to only one of the two searches.
 - Measuring only the final answer, so a first-stage recall problem looks like a reranker problem.
+- Running two systems whose permission updates arrive at different times.
+- Sizing the reranker by corpus size instead of by retrievals a second.
 
 ## Interview framework
 
