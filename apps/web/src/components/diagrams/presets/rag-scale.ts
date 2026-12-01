@@ -13,7 +13,7 @@
 // which all 10 million documents are parsed, chunked and indexed.
 
 import { PRICES } from "./gcase-enterprise";
-import { ADVANCED, CORPUS, PROMPT, TOP_K } from "./rag";
+import { ADVANCED, CORPUS, LATENCY_MS, PROMPT, TOP_K } from "./rag";
 
 const GB = 1e9;
 const sum = (xs: readonly number[]) => xs.reduce((s, x) => s + x, 0);
@@ -315,5 +315,99 @@ export const SCALE_QUESTIONS = (() => {
     replicaGB,
     shards: Math.ceil(replicaGB / SCALE_INDEX.shardBudgetGB), // 12
     keywordTextGB: (SCALE_ENRICH.outTokens * 4 * 0.3) / GB, // 4.6
+  } as const;
+})();
+
+// ── Operations: one searched question, in time and money ─────────────────────────────────────────
+
+const rss = (xs: readonly number[]) => Math.sqrt(sum(xs.map((x) => x * x)));
+
+/**
+ * The latency budget of one searched question at the archive (illustrative; p50 and p95 in milliseconds). The help
+ * centre's stage times are in rag.ts LATENCY_MS; here the search fans out to 4 shards and a filter runs first.
+ *   router 5 / 10 · cache lookup 5 / 15 · embed the question 20 / 40 · filter + hybrid search 40 / 90 ·
+ *   rerank 100 pairs 120 / 200 · build the prompt 2 / 5 · first token 400 / 900
+ * To the first token, p50: 5 + 5 + 20 + 40 + 120 + 2 + 400 = 592 ms. Stage p95s do not add (the tails are rarely all
+ * slow at once): the sum of p95s, 1,260 ms, is an upper bound; treating the tails as independent gives
+ * 592 + sqrt(5² + 10² + 20² + 50² + 80² + 3² + 500²) = 592 + 509 = 1,101 ms. The LLM is 400 of the 592 ms (68%).
+ * Full answer, p50: the stages before the model (192 ms) + the whole answer (rag.ts fullAnswer, 1,500 ms) = 1,692 ms.
+ * Answers being written at peak: 57.9 a second × 1.5 s = 87 at once.
+ */
+export const SCALE_LATENCY = (() => {
+  const stages = [
+    { id: "router", label: "Router", p50: 5, p95: 10 },
+    { id: "cache", label: "Cache lookup", p50: 5, p95: 15 },
+    { id: "embed", label: "Embed the question", p50: LATENCY_MS.embedQuery, p95: 40 },
+    { id: "search", label: "Filter + hybrid search", p50: 40, p95: 90 },
+    { id: "rerank", label: "Rerank 100 pairs", p50: LATENCY_MS.rerank100, p95: 200 },
+    { id: "prompt", label: "Build the prompt", p50: LATENCY_MS.buildPrompt, p95: 5 },
+    { id: "firstToken", label: "First token", p50: LATENCY_MS.firstToken, p95: 900 },
+  ] as const;
+  const ttftP50 = sum(stages.map((s) => s.p50)); // 592
+  const beforeModelP50 = ttftP50 - LATENCY_MS.firstToken; // 192
+  return {
+    stages,
+    ttftP50,
+    ttftP95Sum: sum(stages.map((s) => s.p95)), // 1,260 (upper bound)
+    ttftP95: ttftP50 + rss(stages.map((s) => s.p95 - s.p50)), // 1,101
+    llmShareOfTtft: LATENCY_MS.firstToken / ttftP50, // 0.676
+    beforeModelP50,
+    fullAnswerP50: beforeModelP50 + LATENCY_MS.fullAnswer, // 1,692
+    concurrentAnswersAtPeak: SCALE_TRAFFIC.peakPerSecond * (LATENCY_MS.fullAnswer / 1_000), // 86.8
+  } as const;
+})();
+
+/**
+ * What one question costs (illustrative volumes; model, GPU and node prices from gcase-enterprise.ts PRICES).
+ * A searched question (70% of messages), answered by the mid-size model:
+ * - Answer: 2,215 prompt tokens × 2.00 + 300 answer tokens × 10.00 USD a million = 0.00443 + 0.00300 = 0.00743 USD.
+ * - Answer check by the small model on every answer: (2,215 + 300) × 0.10 + 50 × 0.50 a million = 0.00028 USD.
+ * - Reranker: 4,051 pairs a second at peak ÷ 1,800 pairs a second a GPU (ms-marco-MiniLM-L6-v2 model card, V100; no
+ *   passage length given) = 2.25, so 3 GPUs × 2.50 × 24 = 180 USD a day ÷ 700,000 searched questions = 0.000257 USD.
+ * - Index: 12 nodes × 1.20 USD an hour × 24 = 345.60 USD a day ÷ 700,000 = 0.000494 USD.
+ * Total 0.00846 USD; the answer model is 88% of it.
+ * A message that skips retrieval (30%): 215 prompt tokens × 2.00 + 100 answer tokens × 10.00 a million = 0.00143 USD.
+ * A day: 700,000 × 0.00846 + 300,000 × 0.00143 = 5,920 + 429 = 6,349 USD; 0.00635 USD a message on average.
+ * Judging a 1% sample (10,000 answers a day) with the mid-size model, 2,515 tokens in and 150 out: 65 USD a day.
+ */
+export const SCALE_COST = (() => {
+  const usd = (tokens: number, perMillion: number) => (tokens * perMillion) / 1e6;
+  const answerTokens = 300;
+  const skippedPromptTokens = PROMPT.instructionTokens + PROMPT.questionTokens; // 215
+  const skippedAnswerTokens = 100;
+  const searchedPerDay = SCALE_TRAFFIC.perDay * (1 - SCALE_TRAFFIC.skipRetrievalShare); // 700,000
+  const skippedPerDay = SCALE_TRAFFIC.perDay * SCALE_TRAFFIC.skipRetrievalShare; // 300,000
+  const answer = usd(PROMPT.total, PRICES.mid.input) + usd(answerTokens, PRICES.mid.output); // 0.00743
+  const check = usd(PROMPT.total + answerTokens, PRICES.small.input) + usd(50, PRICES.small.output); // 0.0002765
+  const rerankPairsPerSecond = SCALE_TRAFFIC.retrievalPeakPerSecond * ADVANCED.candidates; // 4,051
+  const rerankPairsPerGpuSecond = 1_800;
+  const rerankGpus = Math.ceil(rerankPairsPerSecond / rerankPairsPerGpuSecond); // 3
+  const rerankPerDay = rerankGpus * PRICES.gpuHour * 24; // 180
+  const indexPerDay = SCALE_INDEX.nodes * PRICES.searchNodeHour * 24; // 345.6
+  const rerank = rerankPerDay / searchedPerDay; // 0.000257
+  const index = indexPerDay / searchedPerDay; // 0.000494
+  const searched = answer + check + rerank + index; // 0.00846
+  const skipped = usd(skippedPromptTokens, PRICES.mid.input) + usd(skippedAnswerTokens, PRICES.mid.output); // 0.00143
+  const perDay = searchedPerDay * searched + skippedPerDay * skipped; // 6,349
+  const judgeSampleShare = 0.01;
+  const judgedPerDay = SCALE_TRAFFIC.perDay * judgeSampleShare; // 10,000
+  return {
+    answerTokens,
+    searchedPerDay,
+    skippedPerDay,
+    parts: { answer, check, rerank, index },
+    rerankPairsPerSecond,
+    rerankPairsPerGpuSecond,
+    rerankGpus,
+    rerankPerDay,
+    indexPerDay,
+    searched,
+    answerShare: answer / searched, // 0.878
+    skipped,
+    perDay,
+    perMessage: perDay / SCALE_TRAFFIC.perDay, // 0.00635
+    judgeSampleShare,
+    judgedPerDay,
+    judgePerDay: judgedPerDay * (usd(PROMPT.total + answerTokens, PRICES.mid.input) + usd(150, PRICES.mid.output)), // 65.3
   } as const;
 })();

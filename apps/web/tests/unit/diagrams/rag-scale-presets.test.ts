@@ -4,10 +4,12 @@ import {
   LADDER,
   SCALE_ALL_OCR,
   SCALE_CORPUS,
+  SCALE_COST,
   SCALE_ENRICH,
   SCALE_FUNNEL,
   SCALE_INDEX,
   SCALE_INGEST,
+  SCALE_LATENCY,
   SCALE_QUESTIONS,
   SCALE_TRAFFIC,
   chunksFor,
@@ -110,5 +112,35 @@ describe("RAG scale preset: the 10-million-document archive", () => {
     expect(SCALE_QUESTIONS.replicaGB).toBeCloseTo(371.672, 3);
     expect(SCALE_QUESTIONS.shards).toBe(12);
     expect(SCALE_QUESTIONS.keywordTextGB).toBeCloseTo(4.608, 3);
+  });
+
+  it("budgets the latency of one searched question", () => {
+    expect(SCALE_LATENCY.ttftP50).toBe(592);
+    expect(SCALE_LATENCY.ttftP95Sum).toBe(1_260);
+    expect(SCALE_LATENCY.ttftP95).toBeCloseTo(1_101.3, 1);
+    expect(SCALE_LATENCY.llmShareOfTtft).toBeCloseTo(0.676, 3);
+    expect(SCALE_LATENCY.beforeModelP50).toBe(192);
+    expect(SCALE_LATENCY.fullAnswerP50).toBe(1_692);
+    expect(SCALE_LATENCY.concurrentAnswersAtPeak).toBeCloseTo(86.8, 1);
+  });
+
+  it("costs one question and one day", () => {
+    expect(SCALE_COST.searchedPerDay).toBeCloseTo(700_000, 6);
+    expect(SCALE_COST.skippedPerDay).toBeCloseTo(300_000, 6);
+    expect(SCALE_COST.parts.answer).toBeCloseTo(0.00743, 5);
+    expect(SCALE_COST.parts.check).toBeCloseTo(0.0002765, 7);
+    expect(SCALE_COST.rerankPairsPerSecond).toBeCloseTo(4_050.9, 1);
+    expect(SCALE_COST.rerankGpus).toBe(3);
+    expect(SCALE_COST.rerankPerDay).toBeCloseTo(180, 6);
+    expect(SCALE_COST.indexPerDay).toBeCloseTo(345.6, 6);
+    expect(SCALE_COST.parts.rerank).toBeCloseTo(0.000257, 6);
+    expect(SCALE_COST.parts.index).toBeCloseTo(0.000494, 6);
+    expect(SCALE_COST.searched).toBeCloseTo(0.008457, 6);
+    expect(SCALE_COST.answerShare).toBeCloseTo(0.878, 3);
+    expect(SCALE_COST.skipped).toBeCloseTo(0.00143, 6);
+    expect(SCALE_COST.perDay).toBeCloseTo(6_349.2, 0);
+    expect(SCALE_COST.perMessage).toBeCloseTo(0.00635, 5);
+    expect(SCALE_COST.judgedPerDay).toBeCloseTo(10_000, 6);
+    expect(SCALE_COST.judgePerDay).toBeCloseTo(65.3, 1);
   });
 });
