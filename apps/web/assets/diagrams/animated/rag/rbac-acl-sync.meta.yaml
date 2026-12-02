@@ -1,0 +1,16 @@
+title: The ACL path from source systems to the filter
+alt: >-
+  An architecture diagram of how permissions reach the index. On the left, three blue source systems with their own
+  permission models: SharePoint (a board site readable by board and exec), Google Drive (a finance folder plus one
+  user shared directly) and Confluence (an all-staff space). All three feed a connector that reads text and ACLs and
+  listens for change events. The connector passes source ACLs to a teal principal map that turns source users and
+  groups into identity-provider ids, using group ids from the directory. The map writes ACL version v12 into a violet
+  database of documents, chunks and ACLs, which copies the principals onto the 16 chunks of the three documents in the
+  violet index. Below, the query path: a signed-in user's sub goes to a teal query service, which takes the user's
+  groups from the directory and sends a filter to the index.
+caption: >-
+  Permissions travel with the content: each source's model is flattened to principal ids once, at ingestion, while the
+  user's groups are looked up fresh on every question.
+tags: [rag, access-control, security, genai]
+source: original
+created: 2026-12-01

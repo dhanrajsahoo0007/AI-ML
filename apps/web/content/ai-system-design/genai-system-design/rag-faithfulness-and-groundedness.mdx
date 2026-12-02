@@ -1,0 +1,315 @@
+---
+title: "Faithfulness, Groundedness & Citation Accuracy"
+description: "Measuring whether a RAG answer says only what its chunks say: claim-level checks, NLI and trained detectors, LLM judges, citation precision and recall."
+---
+
+A RAG answer can be on topic and still invented. This page measures whether each claim is backed by the chunks the model was given, and whether each citation points at the chunk that backs it. [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation) is the overview of every metric.
+
+## Overview
+
+- **Faithfulness** (groundedness in some tools) is the share of an answer's claims that the retrieved context supports. It says nothing about whether the context is true.
+- The check runs **claim by claim**: split the answer into atomic claims, test each against the chunks, divide supported by all. Brightpost's help-centre answer scores **3 ÷ 4 = 0.75**.
+- Checkers form a **ladder**. On the archive's 10,000 judged answers a day, rules and NLI models cost almost nothing, an LLM judge **65 USD**, and people about **10,000 USD**, more than the serving bill.
+- **Citations** get two scores: **citation recall** (is every sentence backed by what it cites?) and **citation precision** (does every citation help?).
+- A checker is an **instrument**: label a sample by hand, measure its precision and recall on "unsupported", and measure again when the judge changes.
+- The check runs **offline** on the golden set, **online** on a sample and **inline** as a gate; each place affords a different checker.
+
+<KeyIdea>Faithfulness is a contract between the answer and the chunks in the prompt: every claim must be traceable to one of them, so it is measured claim by claim against exactly what the model saw.</KeyIdea>
+
+## Mental model
+
+- A newspaper's fact checker reads a reporter's story next to the reporter's notes.
+- The checker does not ask whether the story is true in the world. It marks every sentence the notes do not back, even a true one the reporter remembered, because the paper can only stand behind what it can show.
+- The checker also checks the footnotes: a quote attributed to the wrong interview is an error even when someone did say it.
+- A RAG faithfulness check is that desk: the story is the answer, the notes are the chunks, the footnotes are the citations.
+
+## Core concepts
+
+The running example is Brightpost's help centre (3,600 chunks), the question "How do I reset my password if I lost my phone?" and the top 5 chunks in the prompt. At scale it is the document archive ([RAG at Scale](/ai-system-design/genai-system-design/rag-at-scale)): 1,000,000 questions a day, 10,000 of them judged.
+
+### Three questions about one answer
+
+Keep the three answer checks apart: each fails for a different reason.
+
+| Check | Compares | Needs a reference? | A low score means |
+| --- | --- | --- | --- |
+| Faithfulness (groundedness) | Answer with the retrieved chunks | No | The model added what the chunks do not say |
+| Factual correctness | Answer with the truth (a reference answer) | Yes | The answer is wrong, for any reason |
+| Answer relevance | Answer with the question | No | The answer is about something else |
+
+- **Faithful and wrong.** The rank-1 chunk is "Change your password", for people who still know theirs. An answer built only on it is fully faithful and useless to someone who lost their phone. The fault is retrieval, and faithfulness cannot see it.
+- **Correct and unfaithful.** The model adds "backup codes are 8 digits long" from its training data. It may be true, but no chunk says it. Maynez et al. (ACL 2020) call information that is not in the source but is correct a factual hallucination, and still a hallucination.
+- **Why RAG checks faithfulness first.** It needs no reference, so it runs on live traffic. The corpus is the authority: a remembered fact may be true of another company. And unsupported text is usually wrong: in Maynez et al.'s study of single-sentence news summaries, over 90% of the hallucinated content not inferable from the document was erroneous.
+
+### Same name, different rule
+
+Tools that report "faithfulness" count different things (documentation and source checked December 2026):
+
+- **Ragas** `Faithfulness`: a claim counts if it "can be inferred from the retrieved context". Silence fails.
+- **DeepEval** `FaithfulnessMetric`: "a claim is considered truthful if it does not contradict any facts" in the retrieval context. Silence passes.
+- **TruLens** groundedness: by default a tokenizer splits the answer into sentences, trivial ones are dropped, a judge scores each from 0 to 3, and the normalised scores are averaged. Its docstring says "Abstentions will be considered as grounded."
+
+In the answer below, no chunk contradicts "Support can text you a new code", so by its documented rule DeepEval scores 4 of 4 (1.00) where Ragas scores 3 of 4 (0.75). Never compare scores across tools.
+
+### Claim-level checking
+
+FActScore (Min et al., EMNLP 2023) set the method: break the text into atomic facts and report the share a knowledge source supports. ChatGPT reached only 58% on people biographies, and the authors' automated estimator matched human scoring with less than a 2% error rate. Ragas applies it with the retrieved chunks as the source.
+
+<AnimatedDiagram spec="animated/rag/faith-claims" stepper caption="The score is a share of claims, so one invented sentence can hide inside an answer that is otherwise right: here it costs a quarter of the score." />
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="The answer and the five chunks it was written from">
+    Two sentences and the top 5 chunks in the prompt, two of them relevant. Nothing is scored yet.
+  </StepCard>
+  <StepCard n={2} title="Split into four atomic claims">
+    The second sentence joins two facts with "or". A sentence-level verdict would call it half right; claims make each fact pass or fail alone. A splitter, usually an LLM call, does this.
+  </StepCard>
+  <StepCard n={3} title="Each claim checked against the chunks">
+    Three claims match a chunk. No chunk mentions support sending codes, so claim 4 is unsupported, whatever the truth.
+  </StepCard>
+  <StepCard n={4} title="The score, at two sizes">
+    3 ÷ 4 = 0.75, the number the hub page quotes. The work grows with claims, which is what the archive changes.
+  </StepCard>
+</StepCards>
+
+**The numbers:**
+
+- Faithfulness = 3 ÷ 4 = **0.75**.
+- Help centre: a golden set of 200 answers (illustrative) × 4 claims = **800 claim checks a run**. A person can read every one.
+- Archive: 10,000 judged answers a day × 4 claims = **40,000 claim checks a day**, plus 10,000 splitter calls. Nobody reads that; a checker must.
+
+<Callout tone="red" title="What breaks">
+  A new splitter prompt merges claims 3 and 4, the judge calls the merged claim unsupported, and faithfulness reads 2 ÷ 3 = 0.67 with no answer changed. Fix: store the claims with every score and pin the splitter's model and prompt like the judge's.
+</Callout>
+
+## Architecture
+
+### The checker ladder
+
+The claim check needs a checker that reads a claim and the chunks and says supported or not. Six kinds differ by four orders of magnitude in cost; compare each bar with what its row misses.
+
+<AnimatedDiagram spec="animated/rag/faith-checkers" caption="Cost climbs four orders of magnitude up the ladder, and each rung catches errors the one below cannot; people cost more than the whole serving bill, so they label samples rather than check traffic." />
+
+**How to read it:**
+
+- **String and number overlap** requires every number, date, price and code (such as E1234) in the answer to appear in a chunk. It is exact and blind to claims made in words.
+- **An NLI model** (natural language inference) labels a premise and a hypothesis as entailment, neutral or contradiction; `cross-encoder/nli-deberta-v3-base` (SNLI and MultiNLI, Apache 2.0, about 0.2B parameters) is one. Run chunk by chunk, it calls a claim that needs two chunks neutral against both.
+- **A trained detector** is fine-tuned for this one job. Vectara's HHEM-2.1-Open (a fine-tuned `flan-t5-base`, Apache 2.0) scores a premise and hypothesis from 0 (unsupported) to 1 (supported) with "unlimited context length", so the whole prompt can be the premise, at the price of one score with no claim named.
+- **An LLM judge** returns a verdict and a reason for each claim against a rubric. It handles paraphrase and claims that join chunks, and can be wrong with confidence.
+- **People** make the labels every other rung is measured on.
+
+**The numbers:** (10,000 judged answers a day, SCALE_COST; CPU time, CPU price and reviewer time illustrative)
+
+- NLI: 4 claims × 5 chunks = 20 pairs an answer × 0.05 CPU-seconds = 1.0 s; 10,000 × 1.0 s = 2.78 core-hours × 0.05 USD = **0.14 USD a day**.
+- HHEM: the model card gives "about 1.5 seconds for a 2k-token input on a modern x86 CPU"; 10,000 × 1.5 s = 4.17 core-hours = **0.21 USD a day**.
+- Small-model judge: 2,515 tokens in × 0.10 + 150 out × 0.50 USD a million = 0.00033 USD, **3.27 USD a day**. Mid-size judge: 2,515 × 2.00 + 150 × 10.00 = 0.00653 USD, **65.30 USD a day**.
+- People: 2 minutes an answer at 30 USD an hour = 1.00 USD, **10,000 USD a day**, 1.6 times the day's serving bill of 6,349 USD.
+
+On the help centre the ladder barely matters: 200 golden answers cost 1.31 USD with the mid-size judge and 200 USD with people, so people can check every release. At the archive people see only a sample, and only the rungs below the mid-size judge are cheap enough for every answer.
+
+<Callout tone="red" title="What breaks">
+  The NLI rung alone on multi-chunk answers. "Enter a backup code on the Forgot password page" needs two articles; each alone leaves it neutral, so a faithful claim is marked unsupported. Fix: test claims against the chunks joined together, or send claims neutral everywhere up to the judge.
+</Callout>
+
+### Where the check runs
+
+Each place can afford a different rung.
+
+| Place | Answers checked | Checker | Cost | Latency added |
+| --- | --- | --- | --- | --- |
+| Offline, the golden set | 200 a change (help centre, illustrative) | Mid-size judge, people on disagreements | 1.31 USD a run with the judge | None for users |
+| Online, a sample | 10,000 a day (1% of the archive's traffic) | Mid-size judge | 65.30 USD a day | None: it runs after the answer |
+| Inline, a gate | Every searched answer: 700,000 a day, 40.5 a second at peak | Small model, or a detector on a GPU | 194 USD a day (small model) | The check's own time, about 400 ms (illustrative) |
+
+- **Offline** decides whether a change ships; **online** watches what shipped, and its lowest scores go to people and become golden questions.
+- **Inline** stops a bad answer before the user sees it. [Agentic RAG](/ai-system-design/genai-system-design/agentic-rag) sizes it as a gate with three exits (send, retry, abstain), and [Hallucination & Safety Detection](/ai-system-design/genai-system-design/hallucination-safety-detection) maps scores to actions.
+
+**The numbers:**
+
+- Inline with the small model (2,515 tokens in, a 50-token verdict, as SCALE_COST prices the answer check): 700,000 × 0.0002765 USD = **194 USD a day**, 3% of the 6,349 USD bill.
+- Inline with the mid-size judge: 700,000 × 0.00653 = **4,571 USD a day**, 72% of the bill on top of it. That is why the gate uses a cheaper rung than the sample.
+- HHEM on a CPU inline: 1.5 s added to every answer, and 40.5 × 1.5 = **61 CPU cores** busy at peak. Inline, a detector needs a GPU or a smaller premise.
+
+## Technical mechanics
+
+### Citation recall and citation precision
+
+A citation makes a narrower promise than faithfulness: this sentence is backed by that chunk. ALCE (Gao et al., EMNLP 2023), a benchmark for cited answers, scores it two ways with an NLI model (TRUE, a T5-11B) as the checker. Watch the second sentence: faithful, and it still loses both scores.
+
+<AnimatedDiagram spec="animated/rag/faith-citations" stepper caption="Recall asks whether every sentence is backed by what it cites; precision asks whether every citation helps. A sentence can be true to the context and still point at the wrong chunk." />
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Three sentences, three citations">
+    Every cited id was in the prompt, so all three pointers are valid. Validity is the first check, not the last.
+  </StepCard>
+  <StepCard n={2} title="Sentence 1: two chunks together">
+    ALCE joins the cited passages before asking the NLI model: together [2] and [4] back the sentence, so recall is 1. A citation is "irrelevant" only if it alone fails and the others still succeed; here each is needed, so both count for precision.
+  </StepCard>
+  <StepCard n={3} title="Sentence 2: faithful, wrongly cited">
+    "Change your password" does not say it, so recall and the citation's precision are 0. Chunk [4] does: faithfulness passes the sentence, and a reader who clicks [1] finds nothing.
+  </StepCard>
+  <StepCard n={4} title="Sentence 3: no citation">
+    Recall 0, and no chunk supports it either: the invented claim from the first figure.
+  </StepCard>
+  <StepCard n={5} title="The two scores">
+    Recall is a mean over sentences, precision over citations. Citing every chunk everywhere raises recall and sinks precision.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (the answer and its citations are illustrative)
+
+- Citation recall = (1 + 0 + 0) ÷ 3 sentences = **0.33**.
+- Citation precision = (1 + 1 + 0) ÷ 3 citations = **0.67**.
+- Faithfulness of the same sentences = 2 ÷ 3 = **0.67**: it cannot see the wrong pointer.
+- ALCE allows at most 3 citations a statement. On ELI5, the authors report that "even the best models lack complete citation support 50% of the time".
+
+In ALCE's human evaluation, the automatic scores agreed with people at a Cohen's kappa of 0.698 for citation recall and 0.525 for precision (substantial and moderate agreement), so spot-check precision by hand.
+
+### Sentence-level and span-level citations
+
+- **Sentence-level:** a marker such as [2] names a whole chunk, as in ALCE. The checker's premise is a 400-token chunk, and the reader has to find the line.
+- **Span-level:** the citation carries the exact text it relies on and where it sits. <TechIcon id="oss/anthropic" /> Anthropic's Citations feature chunks plain-text and PDF documents into sentences (custom content blocks are used as given) and returns each citation's `cited_text` with its location; the documentation says citations "are guaranteed to contain valid pointers to the provided documents".
+- A valid pointer is not support. Spans make the support check sharper, not unnecessary: the premise shrinks to a sentence, which suits an NLI model. Pass each chunk as its own document so a citation also names the chunk id you log.
+
+### Checking that a cited chunk was in the prompt
+
+Prompt-based citations are text the model writes, so "[7]" can name a chunk that was never in the prompt (rank 7 sat outside the top 5), an id from an earlier turn, or a document this user may not read ([Access Control](/ai-system-design/genai-system-design/rag-access-control-multi-tenancy)).
+
+- Check in code, inline, on every answer: each cited id must be one the trace recorded for this prompt. It costs microseconds.
+- An invalid id scores 0 for precision. Chart the invalid-citation rate: a rise usually means a prompt or model change broke the format.
+
+### Calibrating the checker
+
+A checker's score means nothing until it is compared with people on your own answers. The steps apply to every rung.
+
+1. **Label a sample.** People label each claim of 100 sampled answers (illustrative), over-sampling low scores so the rare class is not too rare: 400 claims, 48 unsupported (12%).
+2. **Score the checker on "unsupported".** It flags 50 claims; 40 of them are truly unsupported. Precision = 40 ÷ 50 = **0.80** (how often a flag is right). Recall = 40 ÷ 48 = **0.83** (how many bad claims it finds).
+3. **Size the error bars.** Recall measured on 48 claims carries a 95% margin of 1.96 × √(0.83 × 0.17 ÷ 48) = **±11 points**. For ±5 points you need 1.96² × 0.83 × 0.17 ÷ 0.05² = **217 unsupported claims**, about 1,800 claims or 450 answers at a 12% rate.
+4. **Pick a threshold for the use.** An inline gate turns false flags into needless refusals, so it favours precision; a review queue favours recall. One model can run at two thresholds.
+5. **Re-check on every change** to the judge, its prompt, the splitter or the answer model, and version the labelled set.
+
+| Threshold on a detector score (illustrative) | Precision on "unsupported" | Recall | Fits |
+| --- | --- | --- | --- |
+| Flag below 0.3 | 0.90 | 0.65 | Inline gate: few needless refusals |
+| Flag below 0.5 | 0.80 | 0.83 | Release gate on the golden set |
+| Flag below 0.7 | 0.68 | 0.94 | Review queue: miss little, people sort it |
+
+Kappa and judge biases are on [LLM-as-Judge Evaluation](/ai-system-design/genai-system-design/llm-as-judge-evaluation); labelling rounds on [Human Evaluation & Feedback Collection](/ai-system-design/genai-system-design/human-evaluation-and-feedback).
+
+<Callout tone="red" title="What breaks">
+  The judge model is upgraded and nobody re-labels. The new judge is stricter about paraphrase, faithfulness drops from 0.91 to 0.84 overnight (illustrative), and the team hunts a regression that does not exist. Fix: pin the judge; before switching, run old and new on the labelled set and last week's sample, and move the baseline with the judge.
+</Callout>
+
+## Trade-offs
+
+<Compare caption="Choices for checking faithfulness and citations. Costs are the archive's, at 10,000 judged answers a day.">
+
+| Decision | Option A | Option B | Guidance |
+| --- | --- | --- | --- |
+| Claim-level or sentence-level | Each fact passes or fails; one splitter call more | No splitter; a two-fact sentence is half-scored | Claims for the golden set and the sample |
+| NLI or detector, or LLM judge | 0.14 to 0.21 USD a day, no reasons | 65 USD a day, a reason for each claim | Detector as a pre-filter and inline; judge on the sample |
+| Support required or contradiction only | Silence fails (Ragas) | Silence passes (DeepEval) | Support required: RAG answers come from the chunks |
+| Span or sentence citations | The exact quote, a valid pointer | Any model, any prompt | Spans where the API offers them, still checked for support |
+
+</Compare>
+
+## Production systems
+
+### Checkers and libraries
+
+Checked against each project's documentation, model card or repository in December 2026.
+
+| Tool | Licence | What it checks | Watch for |
+| --- | --- | --- | --- |
+| Ragas | Apache 2.0 | LLM splits claims and checks each is inferable; `FaithfulnesswithHHEM` swaps in HHEM for the verdict | Scores move with the judge model |
+| TruLens | MIT | Sentence by sentence, 0 to 3, averaged | Abstentions count as grounded |
+| DeepEval | Apache 2.0 | Claims that do not contradict the context | Unsupported additions pass |
+| Vectara HHEM-2.1-Open | Apache 2.0 | One 0 to 1 score per premise and hypothesis | HHEM-2.3 is only on Vectara's platform |
+| MiniCheck | Apache 2.0 (repository) | One sentence against a document; 770M Flan-T5 and a 7B model | Split claims into sentences first |
+| Patronus AI Lynx 8B | CC BY-NC 4.0 | PASS or FAIL with reasoning; fine-tuned from <TechIcon id="oss/meta" /> Llama 3 | Non-commercial licence |
+
+MiniCheck (EMNLP 2024) reports "GPT-4-level performance but for 400x lower cost"; Lynx's authors report that it outperforms GPT-4o and Claude-3-Sonnet as judges on their HaluBench.
+
+### Benchmarks to calibrate against
+
+- **RAGTruth** (Niu et al., 2024): nearly 18,000 RAG answers from six models on question answering, data-to-text and news summarisation, with hallucinated spans labelled by people in four types, from "Evident Conflict" to "Subtle Introduction of Baseless Information". Annotators agreed on 91.8% of answers but 78.8% of spans, a ceiling for any checker. On its 450-answer test set a fine-tuned Llama-2-13B reached a response-level F1 of 78.7, against 63.4 for a prompted gpt-4-turbo.
+- **LLM-AggreFact** (with MiniCheck): 11 fact-checking and grounding datasets in one benchmark.
+- **HaluBench** (with Lynx): 15,000 samples; the Lynx 8B card reports 82.9% overall and 87.4% for the 70B model.
+- **ALCE**: citation recall and precision on ASQA, QAMPARI and ELI5.
+
+Use them as a setup test: run your checker on a public split and compare with the published figure. HHEM's card gives 74.28% balanced accuracy on RAGTruth-QA (74.11% for zero-shot GPT-4, 06-13); far below that, your input format is wrong. They also rank checkers before you have labels. They never replace your own sample: RAGTruth's inputs come from MS MARCO, Yelp and the news, not Brightpost.
+
+## Failure modes & pitfalls
+
+- **The judge sees a different context**: it re-runs retrieval, reads a newer chunk version or truncates, and marks faithful claims unsupported. Fix: judge the logged chunks by id and version.
+- **Paraphrase judged unsupported**: "two-step verification" against "two-factor sign-in". Maynez et al. do not count paraphrase as hallucination; a strict checker does. Fix: say so in the rubric and label paraphrases.
+- **Claims that combine two chunks** fail every chunk-by-chunk check (the NLI callout above).
+- **Numbers and dates**: "within 48 hours" against "within 2 days", "£42" against "refunds over £30 need approval". Fix: normalise units in the overlap rung and send every claim with a number to the judge.
+- **The judge's own hallucination**: it cites a supporting quote the chunk does not contain. Fix: make it quote its evidence, and string-match the quote against the chunk.
+- **A mean that hides a bad answer**: one unsupported claim in 20 scores 0.95. Also report the share of answers with any unsupported claim.
+- **Abstentions counted as grounded** make a system that refuses more look more faithful. Track the abstention rate beside it.
+
+<Callout tone="red" title="What breaks">
+  A cited chunk the user may not read. A contract chunk leaked past the filter; the citation is valid, the claim supported, every score perfect, and the answer is a data leak. Fix: faithfulness checks support, not permission; check every cited id against the user's access in code ([RAG Security & Red Teaming](/ai-system-design/genai-system-design/rag-security-and-red-teaming)).
+</Callout>
+
+## Interview framework
+
+1. Separate faithfulness (against the chunks) from correctness (against the truth) and relevance, with a faithful-but-wrong example.
+2. Describe the claim-level check: split, check each claim, supported ÷ all, and name the rule (support required or contradiction only).
+3. Choose checkers by place, with costs: rules and a detector inline, a judge on a sample, people for labels.
+4. Score citations: recall over sentences, precision over citations, and a code check that every cited id was in the prompt.
+5. Calibrate: label a sample, report precision and recall on "unsupported" with error bars, set a threshold per use, re-check on every judge change.
+
+**What interviewers listen for:** claims, not whole answers; a checker measured against people; cost per answer at their traffic.
+
+**Red flags:** "we ask GPT if the answer is grounded" with no labels, one faithfulness number with no rule behind it, or citations that are never checked.
+
+## Further reading
+
+- [FActScore: Fine-grained Atomic Evaluation of Factual Precision in Long Form Text Generation (Min et al., 2023)](https://arxiv.org/abs/2305.14251)
+- [Enabling Large Language Models to Generate Text with Citations (ALCE; Gao et al., 2023)](https://arxiv.org/abs/2305.14627)
+- [RAGTruth: A Hallucination Corpus for Developing Trustworthy Retrieval-Augmented Language Models (Niu et al., 2024)](https://arxiv.org/abs/2401.00396)
+- [On Faithfulness and Factuality in Abstractive Summarization (Maynez et al., ACL 2020)](https://arxiv.org/abs/2005.00661)
+- [RAGAS: Automated Evaluation of Retrieval Augmented Generation (Es et al., 2023)](https://arxiv.org/abs/2309.15217)
+- [MiniCheck: Efficient Fact-Checking of LLMs on Grounding Documents (Tang et al., 2024)](https://arxiv.org/abs/2404.10774) and [Lynx: An Open Source Hallucination Evaluation Model (Ravi et al., 2024)](https://arxiv.org/abs/2407.08488)
+- [Vectara HHEM-2.1-Open model card](https://huggingface.co/vectara/hallucination_evaluation_model) · [cross-encoder/nli-deberta-v3-base](https://huggingface.co/cross-encoder/nli-deberta-v3-base) · [Lynx 8B model card](https://huggingface.co/PatronusAI/Llama-3-Patronus-Lynx-8B-Instruct)
+- [Ragas faithfulness](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/faithfulness/) · [TruLens RAG triad](https://www.trulens.org/getting_started/core_concepts/rag_triad/) · [DeepEval faithfulness](https://deepeval.com/docs/metrics-faithfulness) · [Anthropic Citations](https://platform.claude.com/docs/en/build-with-claude/citations)
+- On this site: [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation), [Hallucination Mitigation](/ai-system-design/genai-system-design/hallucination-mitigation), [Hallucination & Safety Detection](/ai-system-design/genai-system-design/hallucination-safety-detection), [LLM-as-Judge Evaluation](/ai-system-design/genai-system-design/llm-as-judge-evaluation)
+
+<InterviewQuestions>
+  <InterviewQuestion question="What is the difference between faithfulness and factual correctness in a RAG system? Give an example of each failing alone." category="Concepts" level="Junior">
+    - Faithfulness asks whether every claim in the answer is supported by the retrieved chunks; correctness asks whether the answer is true, which needs a reference answer.
+    - Faithful but wrong: the retriever returns "Change your password" for someone who lost their phone, and the answer follows it exactly.
+    - Correct but unfaithful: the model adds a true detail from its training data that no chunk contains. RAG checks faithfulness first because it needs no reference and the corpus, not the model's memory, is the authority.
+  </InterviewQuestion>
+  <InterviewQuestion question="How would you compute a faithfulness score for one answer?" category="Evaluation" level="Mid">
+    - Split the answer into atomic claims, one fact each, so a sentence with one right and one invented fact does not pass or fail as a whole.
+    - Check each claim against the chunks that were in the prompt, with an NLI model, a trained detector or an LLM judge, and divide supported claims by all claims: 3 of 4 is 0.75.
+    - State the rule: a claim the context is silent on fails in Ragas but passes in a contradiction-only metric such as DeepEval's, so numbers from different tools are not comparable.
+  </InterviewQuestion>
+  <InterviewQuestion question="You need to check faithfulness on every answer at 40 answers a second. Which checker do you use, and what does it cost?" category="Trade-offs" level="Senior">
+    - A mid-size LLM judge on every answer would cost about 4,600 USD a day at 700,000 searched answers, 72% on top of the serving bill, so it belongs on a 1% sample, about 65 USD a day.
+    - Inline I would run a code check on numbers and citation ids, then a small model or a trained detector such as HHEM: about 194 USD a day for a small-model check, and a few hundred milliseconds.
+    - A detector needs a GPU at that rate: HHEM's card gives about 1.5 s for 2k tokens on a CPU, which is about 61 cores busy at peak and 1.5 s added to every answer.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do you measure whether citations in a RAG answer are any good?" category="Evaluation" level="Mid">
+    - First, in code, check that every cited id was one of the chunks in the prompt.
+    - Then citation recall, as in ALCE: a sentence scores 1 if its cited chunks, joined, entail it; average over sentences. Citation precision: a citation scores 1 if its sentence is supported and the citation is needed; average over citations.
+    - A sentence can be faithful to another chunk and still cite the wrong one, so these scores catch what faithfulness misses.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do you know your hallucination detector is good enough to gate releases?" category="Evaluation" level="Senior">
+    - Have people label the claims of a sample of your own answers, over-sampling low scores, and measure the detector's precision and recall on "unsupported", with error bars: recall measured on 48 bad claims is only good to about ±11 points.
+    - Choose thresholds per use: precision for an inline gate, recall for a review queue.
+    - Check the setup on a public set such as RAGTruth first, and repeat the calibration whenever the judge model, its prompt, the claim splitter or the answer model changes.
+  </InterviewQuestion>
+  <InterviewQuestion question="Faithfulness dropped from 0.91 to 0.84 overnight with no release. What do you check?" category="Failure modes" level="Senior">
+    - The instrument first: did the judge model, its prompt or the claim splitter change, and does the judge still read the logged chunks rather than a fresh search?
+    - Then the inputs: a new document version, a retrieval change that fills the prompt with different chunks, or a shift in question mix by source.
+    - Read the claims that flipped: paraphrases, numbers and claims joining two chunks are the usual false failures, and only after that suspect the answer model.
+  </InterviewQuestion>
+</InterviewQuestions>

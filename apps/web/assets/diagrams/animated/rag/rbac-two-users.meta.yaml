@@ -1,0 +1,17 @@
+title: One question, two users
+alt: >-
+  An architecture diagram in seven steps with three rows: the CEO's request on top, the intern's request at the bottom
+  and shared services in the middle. Step 1: the CEO (sub u-7f3a) and the intern (sub u-c91e) both send "Q3
+  acquisition?" to a gateway that validates each sign-in token and keeps only its sub. Step 2: the gateway passes the sub to the
+  directory, which looks up groups. Step 3: the directory returns principals: exec, board and all-staff for the CEO;
+  all-staff, interns and marketing for the intern. Step 4: each request gets its own filter matching any of its 4 ids.
+  Step 5: both filters go to one hybrid search over 64 million chunks and a reranker that scores 100 pairs each; the
+  CEO keeps a top 5 from the board memo, the deal model and the press policy, the intern a top 2 from the press policy
+  only. Step 6: each top list goes to the LLM, one call each. Step 7: the CEO's answer cites 3 documents; the intern's
+  answer says it found nothing specific.
+caption: >-
+  The two requests share every service and differ only in the principals they carry, so the intern's search never
+  sees a restricted chunk and the model never reads one on the intern's behalf.
+tags: [rag, access-control, security, genai]
+source: original
+created: 2026-12-01

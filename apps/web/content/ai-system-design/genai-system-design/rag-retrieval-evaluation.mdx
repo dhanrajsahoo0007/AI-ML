@@ -1,0 +1,332 @@
+---
+title: "Evaluating Retrieval in RAG"
+description: "Measuring a RAG retriever: relevance labels, ranking metrics worked by hand, context precision and recall, per-stage recall and ANN recall at 64M chunks."
+---
+
+[RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation) names the retrieval metrics. This page goes all the way down: what counts as relevant, how each metric is computed, where labels come from, and how to read the numbers when the retriever is a funnel over Brightpost's 64 million chunks.
+
+## Overview
+
+- A retrieval metric is only as good as its **labels**: for each test question, which sections contain the answer, and how well. Labels are stored as **qrels** (query relevance judgements).
+- Pick the metric from the product question. "Did the evidence reach the prompt?" is **recall@k at the prompt's k**; "how much of the prompt is noise?" is **precision@k**; "is the best evidence first?" is **nDCG@k**.
+- Ragas, TruLens and DeepEval define **context precision, recall and relevance** with an LLM judging relevance: no labels needed, but the score moves with the judge.
+- At the archive, retrieval is a funnel. Measure **recall at every stage**, so a drop points at one stage.
+- **Index recall** (approximate against exact search) checks the index without labels; **relevance recall** checks the whole retriever against labels. You need both.
+- Compare retrievers **question by question**, with the real permission filter, per source.
+
+<KeyIdea>A retriever is measured by recall at each stage of its funnel against labels you trust; a metric answers a product question only when its k is the k the next stage actually reads.</KeyIdea>
+
+## Mental model
+
+- Think of hiring for one role. One recruiter searches CVs by keyword, another asks for referrals; their lists merge into a shortlist of 100, and interviews pick 5.
+- If the hire is poor, ask stage by stage: did either recruiter find the right person, did they make the shortlist, did the interviews pick them?
+- Someone also decided who the right people were. If that judgement is careless, every number after it is wrong.
+- Retrieval evaluation is the same: labels say which chunks are right, and recall at each stage says where they were lost.
+
+## Core concepts
+
+### What "relevant" means
+
+- **Binary or graded.** Binary labels say relevant or not; graded labels say how relevant. The TREC Deep Learning track judged passages on four levels, from 3 "perfectly relevant" (contains the exact answer) through 1 "related" (on topic, no answer) to 0 "irrelevant".
+- **Chunk, section or document.** Chunk ids change whenever the chunk size does. Label sections and map them to the current build's chunks, as [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation) advises.
+- **Several relevant chunks.** "How do I reset my password if I lost my phone?" needs three chunks from two articles. A metric that stops at the first hit cannot tell one of three from three of three.
+- **Qrels** are rows of question id, section id and grade. Every metric below is computed from them in code, with no LLM.
+
+### The ranking metrics, worked on one list
+
+The help centre's ranked list for that question has relevant chunks at ranks 2, 4 and 7. Watch six metrics read the same list differently.
+
+<AnimatedDiagram
+  spec="animated/rag/reval-metrics-worked"
+  stepper
+  caption="One list, six different numbers: each metric answers a different question about the same ranking, and only recall@5 says whether the evidence reached a five-chunk prompt."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="The list, the labels and the cut">
+    Ten chunks in vector-search order, the relevant ones shaded, a grade on each row, and a cut after rank 5, the chunks the prompt holds.
+  </StepCard>
+  <StepCard n={2} title="Hit rate (success@k)">
+    One relevant chunk in the top 5 scores 1, so the question looks solved with a third of its evidence missing.
+  </StepCard>
+  <StepCard n={3} title="Recall">
+    Two of three relevant chunks are above the cut. Recall@10 is 1.0: the third was found, then ranked too low.
+  </StepCard>
+  <StepCard n={4} title="Precision">
+    Three of the five chunks in the prompt are not needed: tokens paid for, and a chance to mislead the model.
+  </StepCard>
+  <StepCard n={5} title="Reciprocal rank">
+    The first relevant chunk is at rank 2. MRR averages this over questions and ignores every later hit.
+  </StepCard>
+  <StepCard n={6} title="Average precision">
+    Precision at each relevant rank, divided by the number of relevant chunks. Its mean over questions is MAP.
+  </StepCard>
+  <StepCard n={7} title="nDCG">
+    Each gain is divided by log2(rank + 1), and the sum by the sum for the best order. Grades give the near miss some credit.
+  </StepCard>
+</StepCards>
+
+**The numbers:**
+
+- Hit@5 = 1; hit@1 = 0, because rank 1 is the near miss "Change your password".
+- Recall@5 = 2 ÷ 3 = 0.67; precision@5 = 2 ÷ 5 = 0.40; reciprocal rank = 1 ÷ 2 = 0.50.
+- AP = (1/2 + 2/4 + 3/7) ÷ 3 = (0.5 + 0.5 + 0.43) ÷ 3 = 0.48.
+- nDCG@10, binary gains: (0.63 + 0.43 + 0.33) ÷ (1 + 0.63 + 0.5) = 1.39 ÷ 2.13 = 0.65.
+- Illustrative grades 1, 2, 3, 2 at ranks 1, 2, 4, 7: DCG = 1 + 1.26 + 1.29 + 0.67 = 4.22; ideal order 3, 2, 2, 1 gives 3 + 1.26 + 1 + 0.43 = 5.69; nDCG@10 = 0.74.
+
+Järvelin and Kekäläinen (2002) built cumulated gain for graded judgements, normalised against an ideal vector made from all the relevant documents known for the question, not the ones retrieved. Their discount divides by the log of the rank; gain ÷ log2(rank + 1), used here, is what the ranx library computes as `ndcg`.
+
+| Metric | Product question | Use it for | Blind to |
+| --- | --- | --- | --- |
+| Hit rate@k | Did anything useful arrive? | Questions with one answer chunk | The second and third chunk |
+| Recall@k | Did all the evidence reach the prompt? | The prompt's k (5); the reranker's input (100) | Order inside the top k |
+| Precision@k | How much of the prompt is noise? | Token cost, distracting context | Evidence that never arrived |
+| MRR | How far down is the first good chunk? | A search box with one right answer | Everything after the first hit |
+| MAP | Are all the relevant chunks high? | Comparing rankers on binary labels | Grades |
+| nDCG@k | Is the best evidence first? | Rerankers, graded labels | Evidence below k |
+
+### Context precision and recall in RAG frameworks
+
+The libraries reuse the classical names, but an LLM decides relevance at run time instead of reading qrels. Names are from each project's documentation in December 2026.
+
+| Library metric | What the LLM judges | Needs a reference answer |
+| --- | --- | --- |
+| Ragas `ContextPrecision` (legacy `LLMContextPrecisionWithReference`) | Each chunk against the reference; mean of precision@k over the ranks holding a relevant chunk | Yes; `LLMContextPrecisionWithoutReference` uses the response |
+| Ragas `ContextRecall` (legacy `LLMContextRecall`) | Reference claims attributable to the context ÷ all claims | Yes |
+| TruLens `context_relevance` | Each chunk against the question | No |
+| DeepEval `ContextualPrecisionMetric`, `ContextualRecallMetric` | Chunks against `expected_output`; its statements attributable to the chunks | Yes |
+| DeepEval `ContextualRelevancyMetric` | Statements in the chunks relevant to the input | No |
+
+- **The denominator.** Ragas context precision divides by the relevant chunks *in the top K*, so a chunk never retrieved does not lower it; AP divides by all relevant chunks.
+- **Claims, not ids.** Context recall needs a reference answer instead of chunk labels.
+- **The judge moves.** A new judge model or prompt changes the score with the retriever unchanged. Ragas's `IDBasedContextPrecision` and `IDBasedContextRecall` compare ids instead, as qrels do.
+
+**The numbers:**
+
+- Ragas context precision, top 5: (1/2 + 2/4) ÷ 2 = 0.50. AP over the same top 5 divides by all 3 relevant chunks: (1/2 + 2/4) ÷ 3 = 0.33.
+- A reference answer with three claims, one per relevant chunk (illustrative): context recall = 2 ÷ 3 = 0.67, equal to recall@5.
+
+Use the LLM metrics before labels exist and on live traffic; gate releases on qrels.
+
+## Architecture
+
+### Where the labels come from
+
+On the help centre a person can read all 3,600 chunks. At the archive one user's question still has 1,280,000 chunks after the permission filter: 1.28 billion judgements for 1,000 questions. So labels come from a pool. Follow each source into the qrels.
+
+<AnimatedDiagram
+  spec="animated/rag/reval-labels"
+  stepper
+  caption="Labels are only as complete as the pool they were drawn from, and an LLM labeller is only as good as its measured agreement with people."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Qrels are the product">
+    Every metric reads one table: question, section, grade. The figure is how it gets filled.
+  </StepCard>
+  <StepCard n={2} title="Pooling">
+    Several retrievers return their top 20 and only the union is judged. A chunk outside the pool counts as not relevant: a hole. TREC pooled the top 100 of every run (Zobel, 1998).
+  </StepCard>
+  <StepCard n={3} title="People with written guidelines">
+    The guidelines define each grade with examples. Two people label a pilot batch alone; their agreement shows whether the guidelines are clear.
+  </StepCard>
+  <StepCard n={4} title="An LLM labels the pool, once it agrees with people">
+    With a fixed prompt and model, it labels every pooled pair. Its agreement with the people's 200 pairs decides whether its labels enter the qrels.
+  </StepCard>
+  <StepCard n={5} title="Clicks are hints, not labels">
+    Users click high-ranked results more, whatever their content. Clicks find real questions and candidates for the pool.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (pool depth, overlap and agreement counts illustrative)
+
+- Pool: 3 systems × top 20 = 60 candidates, 38 unique; 1,000 × 38 = 38,000 pairs instead of 1.28 billion.
+- Agreement on 200 pairs: (70 both relevant + 100 both not) ÷ 200 = 0.85.
+- Chance agreement, from the people's 82 and the LLM's 88 "relevant" labels: (82 × 88 + 118 × 112) ÷ 200² = 0.51. Cohen's kappa = (0.85 − 0.51) ÷ (1 − 0.51) = 0.69.
+
+What the sources found:
+
+- **Pooling.** Zobel found the relative order of TREC systems reliable but recall overestimated: at best 50% to 70% of relevant documents had been found. Buckley et al. (2007) showed pools too small for the collection favour documents containing the topic's title words.
+- **LLM labels.** At Bing, Thomas et al. (2023) found LLM relevance labels had "accuracy as good as human labellers" and, given high-quality gold labels from real searchers to tune against, better labels than third-party workers for a fraction of the cost, and that simple prompt paraphrases changed accuracy. Fix the prompt and model; re-measure kappa when either changes ([LLM-as-Judge Evaluation](/ai-system-design/genai-system-design/llm-as-judge-evaluation)).
+- **Clicks.** Joachims et al. (2005) found clicks "informative but biased", with relative preferences reasonably accurate on average. Labelling practice and kappa: [Human Evaluation & Feedback Collection](/ai-system-design/genai-system-design/human-evaluation-and-feedback).
+
+<Callout tone="red" title="What breaks">
+  A new retriever finds relevant chunks nobody judged and scores worse than it is. In BEIR's study of TREC-COVID, 14.4% of the dense retriever ANCE's top 10 had never been judged; once the authors labelled those holes, its nDCG@10 rose from 0.654 to 0.735, while docT5query moved from 0.713 to 0.714. Fix: pool every candidate retriever before comparing, and report its share of unjudged chunks in the top k.
+</Callout>
+
+## Technical mechanics
+
+### Recall at every stage of the funnel
+
+On the help centre (3,600 → 100 → 5) two numbers locate a loss: recall@100 for search, recall@5 for ranking. At the archive a permission filter and two search legs sit in front ([RAG at Scale](/ai-system-design/genai-system-design/rag-at-scale)), so recall@5 alone cannot say which stage lost a chunk. Watch where the drop starts.
+
+<AnimatedDiagram
+  spec="animated/rag/reval-per-stage"
+  stepper
+  caption="The final recall fell by 0.06; recall at each stage shows the loss began in the vector leg and the reranker did its job as before."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="The funnel">
+    A filter keeps what this user may read; keyword and vector legs each return 100; fusion keeps 100; the reranker keeps 5.
+  </StepCard>
+  <StepCard n={2} title="Baseline recall, each at its own k">
+    Every stage is scored against the same labels at the k it passes on, so later runs have something to compare with.
+  </StepCard>
+  <StepCard n={3} title="A change lowers the final number">
+    A new embedding model drops recall@5 from 0.68 to 0.62. That fits a worse model, reranker or filter.
+  </StepCard>
+  <StepCard n={4} title="The table points at one leg">
+    Filter and keyword leg are unchanged; the vector leg fell 0.12 and fusion carried the loss down.
+  </StepCard>
+  <StepCard n={5} title="The reranker's own share">
+    Recall@5 ÷ fused recall@100 is the share of reachable evidence the reranker keeps. It did not move.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (recall values illustrative; counts from the scale example)
+
+- Filter: 64,000,000 × 2% = 1,280,000 chunks allowed; the reranker reads 100 and keeps 5.
+- Reranker's share: 0.68 ÷ 0.86 = 0.79 before, 0.62 ÷ 0.78 = 0.79 after.
+- Vector leg 0.78 → 0.66, a fall of 0.12; keyword leg flat at 0.71.
+
+<Callout tone="red" title="What breaks">
+  Tuning the reranker to win back a loss that began in a search leg. Chunks the legs never returned cannot be reranked into the prompt. Fix: log recall for every stage at its own k in every golden-set run, and read the table from the top.
+</Callout>
+
+### Index recall versus relevance recall
+
+- **Index recall:** of the exact top 100, how many did the approximate index return? No labels; it measures the index alone ([Scaling Vector Search](/ai-system-design/genai-system-design/vector-search-at-scale) tracks it per build and shard).
+- **Relevance recall:** the retriever's output against the qrels. It measures embedding model, chunking, legs and index together.
+- Run the golden questions through exact search too. Exact minus approximate relevance recall is what the index costs; 1.0 minus exact is what the model and chunking cost.
+
+**The numbers:**
+
+- Exact top 100: a scan of the 262.1 GB float32 copy at 10 GB/s takes 26 s a question; 1,000 questions take about 7.3 hours, once per build.
+- Illustrative: exact search reaches relevance recall@100 of 0.80, the index 0.78. The index costs 0.02, the model and chunking 0.20, so the next gain is not in efSearch.
+
+### Filters and slices
+
+- **Use the real filter.** For a question answered only in a board document, the right result for an intern is nothing. Store the asker's role with each golden question and run it through a representative user's filter ([Access Control & Multi-Tenancy in RAG](/ai-system-design/genai-system-design/rag-access-control-multi-tenancy)).
+- **Score the filter itself:** the share of readable relevant chunks that survive date, department and source filters. Stale metadata shows here first ([Metadata Extraction & Enrichment](/ai-system-design/genai-system-design/metadata-extraction-and-enrichment)).
+- **Report per slice:** each of the five sources, each role, each question type.
+
+**The numbers:** (illustrative) 1,000 questions over five sources is 200 each. If tickets fall from 0.70 to 0.55, the average falls by 0.15 × 200 ÷ 1,000 = 0.03, inside its own margin below.
+
+### How sure is a difference?
+
+- The 95% margin on a recall p over n questions is 1.96 × sqrt(p × (1 − p) ÷ n), as on [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation).
+- **Compare per question.** Run both retrievers on the same questions and take the mean of the per-question differences: easy and hard questions cancel, so the margin shrinks.
+- Smucker, Allan and Carterette (2007) found "little practical difference" between randomization, bootstrap and paired t tests on TREC runs, and advised dropping the Wilcoxon and sign tests for comparing means.
+
+**The numbers:** (illustrative; one labelled chunk a question, so recall@5 is 0 or 1)
+
+- At p = 0.68: n = 1,000 gives 1.96 × sqrt(0.2176 ÷ 1,000) = ±2.9 points; n = 200 gives ±6.5.
+- Retriever B scores 0.71, A 0.68. As two averages, ±2.9 each, the intervals overlap.
+- Per question: 45 improve, 15 worsen, 940 tie. Mean difference 30 ÷ 1,000 = 0.030; standard deviation sqrt(0.06 − 0.03²) = 0.243; margin 1.96 × 0.243 ÷ sqrt(1,000) = ±0.015. B is better by 0.015 to 0.045.
+
+## Trade-offs
+
+<Compare caption="Choices when measuring a retriever; set sizes and pool depths are the illustrative ones above.">
+
+| Decision | Option A | Option B | Guidance |
+| --- | --- | --- | --- |
+| Who labels | People: trusted, slow | An LLM: all 38,000 pairs, moves with its prompt | LLM for the pool; people for 200 pairs and kappa |
+| Label unit | Chunk ids: exact | Sections: survive re-chunking | Sections, mapped to the current build |
+| Gate metric | Recall@k: coverage | nDCG@k: order and grades | Recall at each stage's k to gate; nDCG for rerankers |
+| Library metrics or qrels | No labels, LLM-judged | Exact and repeatable | Library metrics early and online; qrels to gate |
+| Pool depth | 20 a system: cheap, more holes | 100, as TREC: five times the pairs | Pool every candidate; report the unjudged share |
+| Set size | 200: ±6.5 points | 1,000: ±2.9 points | 1,000 to read slices; compare per question |
+
+</Compare>
+
+## Production systems
+
+### Public benchmarks and their limits
+
+- <TechIcon id="ai/microsoft" /> **MS MARCO:** 1,010,916 questions sampled from Bing's logs, 8,841,823 passages. A passage is relevant if it was marked as holding the answer; the official script reports MRR@10. The TREC Deep Learning track called these labels "sparse, with no negative labels and often only one positive label per query" and re-judged 43 test queries on four levels, scored with NDCG@10.
+- **BEIR:** 18 public datasets, zero-shot, nDCG@10. BM25 is "a robust baseline"; reranking and late-interaction models do best on average "at high computational costs".
+- **MTEB:** 8 embedding tasks, 58 datasets, 112 languages; retrieval is one task, and "no particular text embedding method dominates across all tasks".
+- **Why a leaderboard does not predict your corpus.** A score averages other people's documents and questions, and MTEB's maintainers (Chung et al., 2025) note the highest-ranking models score by training on benchmark tasks; they now compute a zero-shot score from disclosed training data. Shortlist there, decide on your golden set ([Embedding Models & Selection](/ai-system-design/genai-system-design/embedding-models-and-selection)).
+
+### The tools
+
+Checked against each project's documentation in December 2026.
+
+| Tool | Licence | Computes | Needs |
+| --- | --- | --- | --- |
+| ranx | MIT | `hit_rate`, `precision`, `recall`, `mrr`, `map`, `ndcg` at k; `compare()` with a paired t-test or Fisher's randomization test | Qrels |
+| pytrec_eval | MIT (trec_eval licensed separately) | trec_eval's measures from Python; BEIR uses it | Qrels |
+| Ragas | Apache 2.0 | LLM context precision and recall; ID-based variants | A reference, or reference ids |
+| <TechIcon id="oss/snowflake" /> TruLens (maintained by Snowflake) | MIT | `context_relevance` per chunk | Nothing |
+| DeepEval | Apache 2.0 | Contextual precision, recall, relevancy | `expected_output`, except relevancy |
+
+## Failure modes & pitfalls
+
+- **One recall@5 for the whole funnel:** a drop nobody can place. Fix: recall per stage at its own k.
+- **Holes:** a new retriever scores low on unjudged chunks. Fix: pool it; report the unjudged share.
+- **Hit rate on multi-chunk questions:** one of three chunks scores 1. Fix: recall@k.
+- **Ragas context precision read as recall:** missing chunks do not lower it. Fix: pair it with recall.
+- **No permission filter in the test:** scores count chunks nobody may see. Fix: representative users per role.
+- **An unchecked LLM labeller.** Fix: kappa against people, re-measured on any prompt or model change.
+- **Two averages compared.** Fix: per-question differences.
+
+## Interview framework
+
+1. Define relevance: graded or binary, section labels, several relevant chunks a question.
+2. Match metrics to product questions: recall at the prompt's k, precision for noise, nDCG for rerankers.
+3. Get labels: pooling, an LLM labeller checked with kappa, clicks only as hints.
+4. Measure every stage at its own k, plus index recall against exact search.
+5. Use the real filter, report per source and role, compare per question.
+
+**What interviewers listen for:** recall at each stage, labels with known agreement, paired comparisons.
+
+**Red flags:** a leaderboard score as the evaluation, one average, no permission filter.
+
+## Further reading
+
+- [Cumulated gain-based evaluation (Järvelin and Kekäläinen, 2002)](https://doi.org/10.1145/582415.582418), [BEIR (Thakur et al., 2021)](https://arxiv.org/abs/2104.08663), [MTEB (Muennighoff et al., 2022)](https://arxiv.org/abs/2210.07316), [Maintaining MTEB (Chung et al., 2025)](https://arxiv.org/abs/2506.21182)
+- [MS MARCO (Bajaj et al., 2016)](https://arxiv.org/abs/1611.09268), [TREC 2019 Deep Learning Track (Craswell et al., 2020)](https://arxiv.org/abs/2003.07820), [LLMs predict searcher preferences (Thomas et al., 2023)](https://arxiv.org/abs/2309.10621)
+- [Pooling reliability (Zobel, 1998)](https://doi.org/10.1145/290941.291014), [Limits of pooling (Buckley et al., 2007)](https://www.nist.gov/publications/bias-and-limits-pooling-large-collections), [Clickthrough as feedback (Joachims et al., 2005)](https://doi.org/10.1145/1076034.1076063), [Significance tests for IR (Smucker et al., 2007)](https://doi.org/10.1145/1321440.1321528)
+- [Ragas context precision](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/context_precision/), [Ragas context recall](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/context_recall/), [TruLens RAG triad](https://www.trulens.org/getting_started/core_concepts/rag_triad/), [DeepEval contextual precision](https://deepeval.com/docs/metrics-contextual-precision), [ranx metrics](https://amenra.github.io/ranx/metrics/), [pytrec_eval](https://github.com/cvangysel/pytrec_eval)
+
+<InterviewQuestions>
+  <InterviewQuestion question="Which retrieval metric would you report for a RAG system that puts five chunks in the prompt, and why?" category="Concepts" level="Junior">
+    - Recall at 5: the share of the labelled relevant chunks that reached the prompt, because the model can only use evidence it sees.
+    - Hit rate at 5 overstates success when a question needs several chunks, and MRR ignores every relevant chunk after the first.
+    - I would add precision at 5 to see how much of the prompt is noise, and recall at 100 to tell a search miss from a ranking miss.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do Ragas context precision and context recall differ from classical precision and recall at k?" category="Concepts" level="Mid">
+    - They use an LLM to decide whether each retrieved chunk is relevant, against a reference answer, instead of reading fixed relevance labels.
+    - Context precision averages precision at the ranks that hold a relevant chunk and divides by the relevant chunks retrieved, so a chunk that was never retrieved does not lower it.
+    - Context recall counts how many claims of the reference answer the context supports, so it needs a reference answer rather than chunk labels.
+    - Both move when the judge model or prompt changes, so I use them early and online, and gate releases on labelled qrels.
+  </InterviewQuestion>
+  <InterviewQuestion question="You have 64 million chunks and cannot label them all. How do you build relevance labels you can trust?" category="Evaluation" level="Senior">
+    - Pool: run several different retrievers, keyword, vector and hybrid with reranking, take each one's top 20 for every golden question, and judge only the union.
+    - Write guidelines with a graded scale and examples, have two people label a pilot batch, and fix the guidelines until they agree.
+    - Let an LLM label the pool with a fixed prompt and model, and accept its labels only if its agreement and Cohen's kappa against people on a sample of a few hundred pairs meet a threshold set in advance.
+    - Use clicks only to find questions and candidates, since they are biased toward high ranks, and add every new retriever to the pool before comparing it, or its unjudged hits count as misses.
+  </InterviewQuestion>
+  <InterviewQuestion question="Recall at 5 dropped after an embedding model change. How do you find the stage responsible?" category="Failure modes" level="Senior">
+    - Compare recall at every stage, each at its own k, on the same golden set: the permission filter, the keyword leg at 100, the vector leg at 100, the fused 100 and the reranked 5.
+    - If the vector leg fell and the keyword leg did not, the embedding model or the index is the cause; recall of the index against exact search on a sample separates the two.
+    - Divide recall at 5 by fused recall at 100: if that share is unchanged, the reranker is not the problem, so tuning it would not help.
+  </InterviewQuestion>
+  <InterviewQuestion question="What is the difference between ANN recall and retrieval recall, and why measure both?" category="Evaluation" level="Mid">
+    - ANN recall compares the approximate index with exact search on the same vectors, needs no labels, and measures only the index and its parameters.
+    - Retrieval recall compares the results with relevance labels and measures the embedding model, chunking and index together.
+    - Running the golden set through exact search splits the loss: exact minus approximate is what the index costs, and the rest is the model and chunking, which tells you whether to tune the index or change the model.
+  </InterviewQuestion>
+  <InterviewQuestion question="Retriever B scores 0.71 recall at 5 and A scores 0.68 on 1,000 questions. Is B better?" category="Trade-offs" level="Senior">
+    - Not from the two averages alone: each has a margin of about plus or minus 2.9 points, so the intervals overlap.
+    - Compare per question on the same set. If 45 questions improve, 15 get worse and 940 tie, the mean difference is 0.03 with a margin of about 0.015, so B is better.
+    - A paired t-test, bootstrap or randomization test gives the same answer, and I would also check each source and role separately so a gain on average does not hide a loss on one slice.
+  </InterviewQuestion>
+</InterviewQuestions>
