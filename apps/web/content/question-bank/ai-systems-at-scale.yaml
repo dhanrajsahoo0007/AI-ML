@@ -593,3 +593,570 @@
         - Visibility. Return 429 with retry-after and a reason code, and export refusals by tier, so the decision can be checked afterwards.
 
         **Watch out for.** Shedding at random. It looks fair, and it refuses paid users while internal evals keep running.
+
+# --- provider-failures ---
+- id: aiscale-slow-provider-three-retry-layers-burn-quota
+  q: "A claims-extraction service sends 50 requests a second to a hosted model, using 60 percent of the organisation's input-token limit. The provider gets slow, not down: median latency goes from 4 to 25 seconds. Within a minute every team in the company is getting 429s, and ten minutes later they still are. Explain the chain of events and fix the retry design."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: provider-failures
+  topics:
+    - /ai-system-design/genai-system-design/llm-gateway
+    - /system-design/patterns/circuit-breaker-and-retries
+    - /ai-system-design/genai-system-design/rate-limiting-throttling
+  refs:
+    - title: "Google SRE book: Addressing Cascading Failures"
+      url: "https://sre.google/sre-book/addressing-cascading-failures/"
+    - title: "OpenAI docs: rate limits (checked 2026-12-02)"
+      url: "https://platform.openai.com/docs/guides/rate-limits"
+  a: |-
+    **Short answer.** Retry in one place, the gateway, under a retry budget counted in tokens, and pass one deadline from user to provider. The SDK and service loop make zero retries.
+
+    **What breaks first.** Assume 6,000-token prompts; an organisation limit of 30 million input tokens a minute, with other teams using 20 percent; and three retry layers: the service loop tries 3 times, the SDK 3 times and the gateway 2 times, both with 10-second timeouts. Assume even the fastest calls now take over 10 seconds, no layer cancels the call below it, the provider counts abandoned calls, and the user leaves at 30 seconds.
+
+    - Normal use: 50 × 6,000 × 60 = 18 million tokens a minute.
+    - Every attempt times out, so one request becomes 3 × 3 × 2 = 18 provider calls, 108,000 tokens instead of 6,000.
+    - At second 10 the gateway and the SDK both retry: 150 calls a second, 54 million tokens a minute, 1.8 times the limit. Every team sees 429s inside the first minute.
+    - One request keeps calling for 100 seconds: three service passes of 3 SDK timeouts take 90 seconds, and the last gateway retry runs 10 more. Refused calls are retried too, and at least one provider documents that they count toward the limit. At minute ten offered load is 50 × 18 = 900 calls a second, 900 × 6,000 × 60 = 324 million tokens a minute, 10.8 times the limit.
+
+    **Root cause.** Each layer treats a timeout as "failed, try again", so attempt counts multiply. The timeout is below the provider's current latency, so every attempt is abandoned yet, as assumed, still counted.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | One retry layer with a token budget | Only the gateway retries, capping retry tokens at 10 percent of first-attempt tokens per rolling minute. It obeys `retry-after` with jitter, never retries a quota error without one, and times out at the user's deadline. | In a real outage about 90 percent of failed calls get no retry. Every team must remove its own retries. |
+    | Keep the layers, add a slow-call breaker | If over half of the last 20 calls to a provider and model have no first token by 8 seconds, fail calls locally with a fast 503 for 30 seconds, then probe. | Without a fallback, slow answers become errors. Multiplication stays for other failures. |
+
+    **What I would pick.** One retry layer. It caps automatic retries at 18 million × 1.1 = 19.8 of the 30 million; callers' resubmissions after an outage sit outside it and need their own drain rate. A deadline-based timeout lets a 25-second answer arrive; calls slower than 30 seconds still fail, fewer than half at a 25-second median, with no time left to retry. It gives up automatic rescue in a real outage. Add the breaker once a tested fallback exists.
+
+    **How you would see it in production.** Assume 2 percent of calls are retried on a normal day. Metric: provider calls per user request, by trace id, and organisation token headroom. Threshold: over 1.2 calls per request in a 20-second window (normal 1.02), or headroom under 10 percent (normal 20). A window holds 1,000 requests, too many for chance to lift 1.02 to 1.2, and it fires near second 12, before the quota runs out. Alert: "claims-extract: 2.6 provider calls per request, headroom 4 percent; hidden retries on shared quota".
+
+    **What sets a senior answer apart.**
+
+    - Knows a timed-out call can keep running upstream unless the provider stops when the connection closes.
+    - Separates a 429 for your own limit from a provider-wide overload error; a 429 without `retry-after` may not clear by waiting.
+
+    **Watch out for.** "Add exponential backoff with jitter at every layer." It spreads the 18 calls over time; they still cost 108,000 tokens.
+  followUps:
+    # probe: bottleneck
+    - q: "Traffic and the token limit both grow ten times. With one retry layer and a 10 percent budget, what fails next when the provider is slow?"
+      level: Senior
+      topics: [/system-design/patterns/bulkheads-and-cell-architecture]
+      a: |-
+        **Short answer.** Concurrency at the provider. A slow provider holds each call six times longer, and one service can use up a concurrency limit that every team shares. Cap work in flight per provider and model, in tokens as well as calls.
+
+        **Why.** Tokens are fine: 500 × 6,000 × 60 = 180 million of a 300 million limit, 198 million with the full budget. Calls in flight are arrival rate × latency: 500 × 4 = 2,000 normally, 500 × 25 = 12,500 when slow. Assume the provider also limits the organisation to 10,000 concurrent requests. This service takes all 10,000 and every other team is refused: the parent's shared-quota failure, now on concurrency.
+
+        - Count in tokens: a call's weight in gateway memory and provider work grows with its prompt, so one 20,000-token call weighs ten 2,000-token calls.
+        - Cap this service at 18 million input tokens in flight, 3,000 average calls, plus a call ceiling, since that limit counts requests.
+        - While slow, that serves 18 million ÷ 6,000 ÷ 25 = 120 requests a second. The other 380 get a fast 503 or a tested fallback, and other teams keep 7,000 of the 10,000.
+
+        **Watch out for.** A cap counted only in calls. 3,000 calls of 20,000 tokens hold 60 million, 3.3 times the cap.
+    # probe: failure
+    - q: "The provider goes from slow to refusing connections for five minutes, then returns. What happens under the new design, minute by minute?"
+      level: Senior
+      a: |-
+        **Short answer.** The easy case: calls fail in milliseconds, a refused connection spends no tokens, and the breaker opens within about 1 second. The risk is the resubmission at the end.
+
+        **Why.** Assume 10 gateway instances with 5 requests a second each, and a breaker per instance that counts every call, retries included, opens after 10 failures in 20 calls and probes every 30 seconds.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 to 1 s | Connections refused: 50 failures and 50 budgeted retries | Errors in milliseconds |
+        | 1 s | Each instance has 5 + 5 = 10 failures; its breaker opens | Fast 503; callers keep the claim |
+        | Every 30 s | One probe per instance fails | No change |
+        | 5 min | A probe succeeds; traffic returns in steps | Requests succeed |
+        | After 5 min | Callers resubmit 50 × 300 = 15,000 claims | Backlog drains at a capped rate |
+
+        **Watch out for.** Resubmitting all 15,000 claims at once: 15,000 × 6,000 = 90 million tokens, three minutes of the whole limit, a 429 storm for every team. Drain at a capped rate inside this team's share.
+    # probe: correctness
+    - q: "Your gateway gave up on a call at 10 seconds, the provider finished it at 25, and the retry also succeeded. What are the consequences?"
+      level: Senior
+      topics: [/system-design/patterns/idempotency]
+      a: |-
+        **Short answer.** Two different answers now exist for one request, and the provider may hold state from the one nobody read. Store only the answer the gateway returned, keep conversation state on your side, and cancel upstream when you give up.
+
+        **Why.**
+
+        - Two versions: with sampling, the two extractions can differ, for example in the claim amount. The abandoned call finishes at second 25; the retry started at second 10 and, at the same latency, finishes near second 35. If the late answer reaches storage by another path, such as a callback or a stored result, it arrives first, so a first-write-wins rule stores the answer the caller never saw.
+        - Hidden state: if the provider keeps conversation state on its side, the abandoned call may have added a turn, so the next call in that conversation sees a duplicate.
+        - Quota: both calls spent 6,000 input tokens of the shared limit.
+
+        Fix: the gateway marks an attempt abandoned when it gives up, and the writer rejects any result from an abandoned attempt, so storage holds what the caller received.
+
+        **Watch out for.** Trusting the cancel. It may arrive after the provider has finished, so reject abandoned attempts at write time anyway.
+    # probe: tradeoff
+    - q: "Why not keep the SDK's built-in retries, since the provider's own library knows its error codes best?"
+      level: Mid
+      a: |-
+        **Short answer.** Keep the SDK's knowledge, not its retries. Copy its error classification into the gateway and set SDK retries to zero.
+
+        **Why.** The SDK does know which errors are worth retrying and how to read `retry-after`. That knowledge is worth having. Its retries are the problem:
+
+        - They are invisible to the gateway's budget and to the user's deadline.
+        - Each process decides alone, with no view of the organisation's quota.
+        - They multiply with any other layer. Even with the service loop removed, 3 SDK attempts × 2 gateway attempts is 6 provider calls per user call.
+
+        At least one provider's own rate-limit guidance says to disable SDK retries, or count them in your limits, if the application also retries. So the gateway classifies: retry a 429 that carries `retry-after`, and 5xx or overload errors, under the budget; never retry a 400, an authentication error, or a 429 from a spent cap.
+
+        **Watch out for.** Setting SDK retries to zero and leaving its fixed 10-second timeout in place. The timeout must come from the request's deadline, or every slow-but-working call still fails.
+    # probe: operations
+    - q: "How do you find and remove hidden retry layers across thirty teams?"
+      level: Mid
+      topics: [/ai-system-design/genai-system-design/llmops-observability]
+      a: |-
+        **Short answer.** The average hides them: a layered service and a clean one both show 1.02 calls per request on a normal day. Inject failure in staging, count provider calls per trace id, and enforce the settings in CI.
+
+        **Why.** Assume 2 percent of calls fail once on a normal day. The first retry usually succeeds, so a service with 18 possible attempts shows the same 1.02 as a clean one. Traces show which layer retried, not how deep the layers go.
+
+        - Test: run each service against a staging provider stub that adds 20 seconds of latency, and count provider calls per trace id. Pass below 1.2. A service with 3 SDK attempts behind 2 gateway attempts shows about 6.
+        - Enforce: a CI check that every SDK client is built with zero retries and a timeout taken from the request deadline, and a gateway that refuses requests without a deadline header.
+        - Watch in production: the same prompt hash arriving from one service more than once within one deadline. This catches layers that drop the trace id.
+        - Repeat the staging test after every SDK upgrade, since a new version can change defaults.
+
+        **Watch out for.** Measuring calls per trace on normal production traffic, seeing 1.02 everywhere, and declaring the job done.
+
+- id: aiscale-batch-borrows-shared-quota-checkout-gets-429
+  q: "At 09:00 your checkout assistant starts getting 429s while a catalogue batch job runs on quota it borrowed overnight: about a quarter of its calls at first, and the error rate stays above 1 percent for four minutes. Three teams share one provider limit of 2 million input tokens a minute, and your gateway gives each a budget and lends unused capacity. The budgets worked as designed. What is wrong with the design?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: provider-failures
+  topics:
+    - /ai-system-design/genai-system-design/rate-limiting-throttling
+    - /genai-system-design/case-studies/llm-platform-gateway
+    - /ai-system-design/genai-system-design/batch-vs-realtime-inference
+  refs:
+    - title: "Anthropic docs: rate limits (checked 2026-12-02)"
+      url: "https://docs.anthropic.com/en/api/rate-limits"
+  a: |-
+    **Short answer.** Lending is safe only if capacity comes back faster than the owner's demand rises; here it takes minutes, and checkout ramps in seconds. Have the provider enforce an interactive and batch split, and lend only inside batch.
+
+    **What breaks first.** Assume budgets of 1 million (checkout), 600,000 (catalogue) and 400,000 (analytics), and a lending rule that every 60 seconds lets a team use whatever the others did not use in the last 60 seconds, measured as tokens the provider accepted. Analytics is idle; catalogue has borrowed for hours and uses 1.8 million a minute. Checkout jumps from 100,000 to 800,000 a minute in the first seconds after 09:00. When demand passes the limit, the provider refuses the same share of every caller's tokens.
+
+    - 09:00 to 09:01: demand is 1.8 + 0.8 = 2.6 million against 2.0, so 0.6 ÷ 2.6 = 23 percent is refused. Checkout gets 0.8 × 2.0 ÷ 2.6 = 0.615 million.
+    - At 09:01 the gateway sees checkout used 0.615 million, so batch may use 2.0 − 0.615 = 1.385. Demand 2.185, 8.5 percent refused.
+    - Same rule each minute: 3.3 percent, then 1.3 percent. Under 1 percent only in minute five.
+
+    A real bucket favours small calls, so checkout loses somewhat less; the shape holds.
+
+    **Root cause.** The gateway reads checkout's refused calls as missing demand, so it returns capacity slowly, once a minute, while checkout ramps in seconds. The rule also lends all unused capacity, so the bucket runs at 100 percent with no headroom for a burst.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Split enforced by the provider | At least one provider lets you set per-workspace limits under the organisation limit. Assume such a limit is a hard cap: a batch workspace (catalogue, analytics) capped at 1 million leaves 1 million for checkout; lend only inside it. | Idle quota. Assume checkout uses 50,000 at night: 950,000 a minute sits unused while catalogue is held to 1 million, so the job takes 1.8 times as long. |
+    | Lending with a protected reserve | One bucket, new rule: batch may use the limit minus a reserve for interactive traffic, 300,000 at night and 1 million from 08:30. The gateway pauses batch when total use in the last 10 seconds, scaled to a minute, leaves less than the reserve. | Logic in the gateway, the part that just failed, and a reserve that is a forecast: an unscheduled 07:00 promotion repeats the incident, smaller. |
+
+    **What I would pick.** The provider-enforced split: the bucket's owner enforces it, so reclaim time is zero. At 09:00 checkout's 800,000 plus batch's 1 million is 1.8 million, 10 percent headroom. Lending with a reserve would leave batch 2.0 − 0.3 = 1.7 million at night, so the job would run only 1.8 ÷ 1.7 = 1.06 times as long; I accept 950,000 idle tokens and 1.8 times for a split that does not depend on my own control loop. Lending with a reserve wins when the provider offers no sub-limits.
+
+    **How you would see it in production.** Assume checkout's normal 429 rate is under 0.1 percent. Metric: checkout 429 rate, and organisation tokens used in the last 60 seconds, from reported usage. Threshold: checkout 429s above 5 percent over 1 minute with at least 100 calls, or use above 95 percent of the limit for 1 minute (planned peak 90). At 0.1 percent, 5 failures in 100 calls by chance is rarer than once a year. Alert: "checkout 429s 23 percent for 60 s; org use 100 percent; catalogue-batch at 300 percent of budget".
+
+    **What sets a senior answer apart.**
+
+    - Names reclaim time as the number that decides lending.
+    - Knows the bucket refills continuously, as at least one provider documents, so there is no minute boundary to wait for.
+
+    **Watch out for.** "Have checkout retry with backoff." The retries compete in the same empty bucket.
+  followUps:
+    # probe: bottleneck
+    - q: "The company grows to 40 teams on the same organisation limit. What breaks in a hard partition?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/cost-tracking-attribution]
+      a: |-
+        **Short answer.** Fragmentation. Forty fixed slices are each too small for a team's peak while most of the limit sits idle. Partition hard only between classes, and share inside each class.
+
+        **Why.** Assume each team averages 17,500 tokens a minute and peaks at 150,000, and peaks rarely coincide.
+
+        - Fixed slices: 2 million ÷ 40 = 50,000 each, a third of a team's peak. Every team is throttled at its peak while the organisation runs at 40 × 17,500 = 700,000, 35 percent.
+        - Sum of peaks: 40 × 150,000 = 6 million, three times the limit. Sizing for that is waste, because teams do not peak together.
+        - Fix: two hard partitions, interactive and batch, enforced by the provider. Inside each, the gateway gives teams weighted shares of whatever the class is not using, recomputed every second, with a per-team ceiling so one team cannot take the whole class.
+        - Size each class's limit to its measured coincident peak plus headroom, not to the sum of team peaks.
+
+        Check how many workspaces or projects the provider allows before designing one per team; per-class partitions need only a few.
+
+        **Watch out for.** Letting a team in the interactive class run batch work "just this once". It brings back the original incident inside the protected class.
+    # probe: failure
+    - q: "On the 28th the organisation hits its monthly spend cap. What do the teams see, and what should the gateway do?"
+      level: Senior
+      a: |-
+        **Short answer.** Every team gets 429s at once and waiting does not help. The gateway must not retry, and must fail interactive traffic over, pause batch and page a person.
+
+        **Why.** At least one provider returns this 429 with no `retry-after` and documents that retries, including SDK retries, fail until access resumes.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 to 5 s | Every call gets 429 with no `retry-after`, not retried; the classifier sees it from every team | Fast errors everywhere |
+        | 5 s | Classified as a spend cap: breaker opens, batch paused, owner of the cap paged | Checkout uses the tested fallback |
+        | Cap raised | Probe succeeds; interactive first, then batch | Normal |
+
+        Assume USD 3 per million input tokens and a USD 100,000 monthly cap. Catalogue borrows 1.2 million tokens a minute (1.8 used minus its 0.6 budget) for 7 hours a night: 1.2 × 420 × 3 = USD 1,512 a night, about USD 40,800 over 27 nights, 41 percent of the cap.
+
+        **Watch out for.** Token budgets without money budgets. Track spend per team, alert at 50, 80 and 100 percent of its share, and charge borrowed tokens to the borrower.
+    # probe: correctness
+    - q: "Your gateway counts tokens one way and the provider counts them another. What goes wrong?"
+      level: Senior
+      a: |-
+        **Short answer.** The gateway throttles teams with headroom, or admits traffic the provider refuses. Admit on an estimate, settle each call on the usage the provider reports, and track the calls that report none.
+
+        **Why.** The gateway must decide before the call, so it estimates, for example characters ÷ 4; the provider counts with its own tokenizer afterwards. Settling each call from the usage in its response removes that drift, so settled totals match by construction.
+
+        The gap that stays is calls that return no usage: a timeout, an abandoned call, a cut stream. The gateway cannot settle them, yet, as assumed in this family, the provider counted them.
+
+        - Charge each such call its estimate and mark it unsettled. Assume unsettled calls are under 0.5 percent of tokens on a normal day; alert when they pass 2 percent over an hour.
+        - Cached reads: if the provider does not count cached input reads against the input limit, a team whose input is 80 percent cache reads uses about a fifth of what the estimate says. Settle cached and uncached counts separately.
+
+        **Watch out for.** Fixing drift by padding every estimate by 20 percent. That throttles every team early, all the time.
+    # probe: tradeoff
+    - q: "Why not buy a higher limit so nobody has to share?"
+      level: Mid
+      a: |-
+        **Short answer.** At today's numbers it works, until batch grows into the new limit, which the lending rule invites. Then the 09:00 ramp meets an empty bucket again.
+
+        **Why.** Double the limit to 4 million: 1.8 + 0.8 = 2.6 million at 09:00 leaves 35 percent spare, and the incident does not happen. It stops working when batch grows. Add workers, or let analytics start a job, and night use climbs toward 4 − 0.1 = 3.9 million, because lending hands batch all that checkout leaves. At 09:00 demand is then 3.9 + 0.8 = 4.7 million against 4, so 0.7 ÷ 4.7 = 15 percent is refused in the first minute: smaller than today's 23 percent, same shape.
+
+        Money is the other side. Assume a higher standard limit depends on spend history; check with the provider. Dedicated or provisioned capacity is paid for whether it is used or not.
+
+        Where it makes sense: buy dedicated capacity for the interactive class, where money buys a latency promise to users. Keep batch on the shared limit, or on a batch interface with its own limit where the provider offers one, since waiting is acceptable there.
+
+        **Watch out for.** Raising the limit right after the incident and calling it fixed. The next ramp that is faster than the reclaim time repeats it.
+
+- id: aiscale-stream-cut-at-token-600-after-tool-call-ran
+  q: "A travel assistant calls a tool that places a 15-minute hold on a seat, then streams a 900-token answer. The stream dies at token 600. The user has read two thirds of the answer and the hold exists. What do you show, what do you bill, and do you resume or restart?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: provider-failures
+  topics:
+    - /ai-system-design/genai-system-design/streaming-and-time-to-first-token
+    - /ai-system-design/genai-system-design/agent-reliability-and-error-recovery
+    - /system-design/patterns/idempotency
+  refs:
+    - title: "Anthropic docs: streaming messages, error recovery (checked 2026-12-02)"
+      url: "https://docs.anthropic.com/en/docs/build-with-claude/streaming"
+  a: |-
+    **Short answer.** Keep the 600 tokens on screen until a new answer takes over, bill one answer, and recover only the answer step. Log each tool call before it runs and its result after, then resume a cut inside a text block on the same model; otherwise restart the answer step.
+
+    **What breaks first.** Assume 2,000 turns a minute, each in three steps: the model asks for `hold_seat`, the harness (the code that runs model and tools) places the hold, and the model streams 900 tokens from 8,000 input tokens at 60 a second, 15 seconds. Assume 0.5 percent of streams end without a stop event, output costs 5 times input, and the app saves the message only when the stream completes.
+
+    - The state of the turn breaks first: the hold is real, but its only record is in the request handler's memory, which treats the dead stream as a failed turn.
+    - Retry from the user's message and the model calls `hold_seat` again: a second hold, or a refusal that makes the model say the seat is gone.
+
+    **Root cause.** The turn was handled as one atomic request, but it is three steps, and a failure in step three must never redo step two. Streaming hides the failure: at least one provider documents errors arriving as events inside a stream that began with HTTP 200, which status-code retry logic never sees.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Restart the answer step | The harness writes each tool call and its idempotency key to a turn log before the tool runs, and the result after. A rerun finds the key and passes it to the tool, which returns the existing hold. On a cut, rerun only the final call; the client replaces the partial text, marked as regenerating. | 15 more seconds; wording or a number may change under the reader. Extra 8,000 + 900 × 5 = 12,500 input-token equivalents. |
+    | Resume by continuation | Same turn log, plus a server buffer of streamed tokens. On a cut, send the messages with the 600 tokens as the start of the assistant turn; the model continues and the client appends. | 8,600 + 300 × 5 = 10,100 equivalents, 5 seconds not 15. At least one provider documents that only a text block resumes, not a half-written tool call. The seam can fall inside a seat number. |
+
+    **What I would pick.** Both: resume inside a text block on the same model, restart otherwise. If answers are short, under about 5 seconds, or the model takes no pre-filled turn, build restart only. It costs two recovery paths, a token buffer and an occasional seam.
+
+    Billing: charge the customer for one answer. If the provider bills the dead attempt's input and output, 8,000 + 600 × 5 = 11,000, a resumed turn costs 11,000 + 10,100 = 21,100, 1.7 times the 12,500 of an answer never cut.
+
+    **How you would see it in production.** Metric per provider and model: stream completion, streams ending with a stop event ÷ streams started, leaving out those the client ended; and orphaned turns, a tool result with no fully generated, stored answer after 60 seconds. Threshold: completion under 99 percent for 2 minutes, or more than 5 orphaned turns a minute. Two minutes is 4,000 streams: about 20 cut on a normal day, and 40 by chance is very rare. Alert: "booking assistant: 4.8 percent of streams cut in 2 min; 37 orphaned turns".
+
+    **What sets a senior answer apart.**
+
+    - Keeps a hold the user has seen until it expires or is cancelled; releases only holds from turns where nothing reached the user.
+    - Renders flight, seat and expiry from the tool result, not from model text.
+
+    **Watch out for.** Retrying the whole turn from the user's message, which runs the tool again.
+  followUps:
+    # probe: bottleneck
+    - q: "Traffic is ten times higher and a provider incident cuts 5 percent of streams. What does recovery itself break?"
+      level: Senior
+      topics: [/system-design/patterns/circuit-breaker-and-retries]
+      a: |-
+        **Short answer.** Recovery is a retry, so it needs a budget and a stop rule. At this scale it adds millions of tokens a minute to a provider that is already failing.
+
+        **Why.** 20,000 turns a minute × 5 percent = 1,000 recoveries a minute. Each resume re-sends about 8,600 input tokens: 8.6 million extra input tokens a minute. Normal answer-step input is 20,000 × 8,000 = 160 million, so recovery adds 5.4 percent, aimed at an overloaded provider and at your own input limit. The resumed calls are cut at the same 5 percent.
+
+        - Budget recovery like retries, for example at most 10 percent of live input tokens. If cuts reach 20 percent, recovery needs 4,000 × 8,600 = 34.4 million, 21.5 percent, over the budget.
+        - Past the budget, stop resuming on that provider and fail over. After a failover to a different model, restart the answer step; never continue another model's text.
+        - Buffer: 20,000 ÷ 60 × 15 = 5,000 streams at once. Flushing each every 500 ms is 10,000 small writes a second, within reach of one in-memory store, so check it and move on.
+
+        **Watch out for.** Counting recoveries as successes in the error rate. A provider that needs every answer recovered twice looks healthy on that chart.
+    # probe: failure
+    - q: "This time the gateway instance relaying the stream dies at token 600, not the provider. What happens next?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/llm-gateway]
+      a: |-
+        **Short answer.** Another instance takes a lease on the turn, so a slow but live relay cannot also write, and continues from the last flushed token. The tool does not run again: its result was committed before the stream began.
+
+        **Why.** Assume the relay flushes to a shared store every 500 ms (30 tokens), so it holds at least 570, and sends a heartbeat every second. The client treats 3 seconds without one as a break, since models can pause for a second, and reconnects up to 0.5 s later. The first new token takes 0.6 s.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 s | Instance dies at token 600 | Text stops |
+        | 3 s | Client sees a break, reconnects | "Reconnecting" |
+        | 3.5 s | New instance takes the lease, loads the log and 570 tokens, sends 8,000 + 570 input tokens | 600 tokens still shown |
+        | 4.1 s | First new token; client truncates to 570 and appends | Last 30 tokens rewritten |
+        | 9.6 s | Remaining 330 tokens, 330 ÷ 60 = 5.5 s | Full answer |
+
+        **Watch out for.** Taking the prefix from the client, which can send anything. Use the server's store.
+    # probe: correctness
+    - q: "The user reloads the page after the cut and asks whether the seat is held. What must be true for the answer to be right, and how could the seat be held twice?"
+      level: Senior
+      a: |-
+        **Short answer.** The tool call and result must be in durable history, and the answer must use the hold's current state. A second hold happens when a new turn calls the tool with a new key and the tool does not check.
+
+        **Why.**
+
+        - History: the turn log holds the tool call, its result and a marker that the answer was not delivered. Without them the model calls `hold_seat` again.
+        - Keys: each tool call is a turn-log entry written before the tool runs, and its id is the key. Rerunning the entry returns the first hold; a second `hold_seat` in the turn, say for a second passenger, gets a new entry and key.
+        - Reload: a new turn means new entries, so `hold_seat` must itself be idempotent on booking, flight and seat, returning the existing hold.
+        - Time: at minute 12 the harness re-reads the hold before the model answers; it may have expired or been released.
+        - Release: a hold the user was shown stays until it expires or is cancelled. A sweeper releases only holds from turns where nothing reached the user, skipping turns a recovery holds a lease on.
+
+        **Watch out for.** Letting the model invent the idempotency key. It can produce a new key on each call, which is no key.
+    # probe: tradeoff
+    - q: "Why not buffer the whole answer on the server and send it only when complete, so a user never sees a partial answer?"
+      level: Mid
+      a: |-
+        **Short answer.** It removes the problem and the benefit together. A cut becomes an invisible retry, but every user waits 15 seconds for the first word.
+
+        **Why.** Assume a first token normally arrives in about 0.5 seconds. Full buffering moves that to 15 seconds for every answer, to protect the 0.5 percent of streams that are cut. In exchange, recovery gets simpler: one path, no seam, no truncation.
+
+        Middle paths keep most of both:
+
+        - Release text sentence by sentence. A cut then never leaves half a sentence, and a resume can start at a sentence boundary, so the seam falls between sentences.
+        - Hold back the last few dozen tokens, as output guardrails already do, so a seam is never on screen for long.
+        - Render the facts that matter, flight, seat, price and expiry, as a card from the tool result as soon as the tool returns. They then do not depend on the stream at all.
+
+        Full buffering does fit a non-interactive path, such as a confirmation email, where nobody watches the text appear.
+
+        **Watch out for.** Buffering and then streaming the buffer fast. It looks like streaming but keeps the 15-second wait.
+    # probe: operations
+    - q: "How do you test the recovery path before a provider incident tests it for you?"
+      level: Mid
+      topics: [/ai-system-design/genai-system-design/automated-regression-testing]
+      a: |-
+        **Short answer.** Cut streams on purpose in staging at chosen points, assert what must never happen, and track recovery success in production so a silent break shows up early.
+
+        **Why.** The common path runs about 10 times a minute and is watched. The rare cuts, before the first token or inside a tool call, may run a few times a week and break unseen.
+
+        - Fault injection: cut 1 percent of staging streams at random offsets, including before the first token and inside tool-call blocks, where resume is not allowed.
+        - Assertions: each idempotency key has exactly one tool execution; every turn with a tool result ends with a delivered answer, a hold card, or a released hold within 15 minutes; joined text passes guardrails.
+        - A separate drill: kill gateway instances mid-stream to test the shared buffer and the client's reconnect.
+        - Production: recovery success ratio, recovered turns ÷ cut turns, with an alert below 90 percent over an hour.
+
+        **Watch out for.** Testing only cuts in the middle of text. That case works first; the cuts before the first token and inside a tool call are where the bugs are.
+
+- id: aiscale-one-slow-model-call-eats-the-agent-deadline
+  q: "A meeting-brief agent has 30 seconds and makes six model calls in sequence that normally total 24 seconds. Today the third call takes 22 seconds. The user gets an error at 30 seconds and the agent keeps working until second 41. This happens to about one run in nine. How do you budget the deadline, and would you hedge?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: provider-failures
+  topics:
+    - /ai-system-design/genai-system-design/multi-model-routing-fallbacks
+    - /system-design/patterns/tail-latency-and-degradation
+    - /ai-system-design/genai-system-design/agent-reliability-and-error-recovery
+  refs:
+    - title: "gRPC docs: request hedging"
+      url: "https://grpc.io/docs/guides/request-hedging/"
+    - title: "gRPC docs: deadlines"
+      url: "https://grpc.io/docs/guides/deadlines/"
+  a: |-
+    **Short answer.** Carry one absolute deadline through every step, cap each step at the time left after reserving for later steps, and replace a capped step with a fallback. Then hedge every step without side effects, under a 10 percent cap.
+
+    **What breaks first.** Assume 10,000 briefs a day; six sequential calls with typical times 1, 3, 5, 4, 8 and 3 seconds (classify, plan, account history, open tickets, draft, format); a fixed 30-second timeout per call; and for each call an independent 2 percent chance of a tail event that adds 10 seconds or more.
+
+    - The 6 seconds of slack break first. After a 22-second third call the clock reads 1 + 3 + 22 = 26 seconds, with 4 + 8 + 3 = 15 seconds of work left. Call four ends at 30, the caller is gone, and calls five and six run to 41 for nobody.
+    - Any tail event exceeds the slack, and 1 − 0.98^6 = 11.4 percent of runs have at least one, 1,140 briefs a day.
+
+    **Root cause.** Per-step timeouts ignore the overall deadline, so nobody owns the 30 seconds; the first slow step spends all the slack and later steps cannot tell.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | One deadline, step budgets, early exit | Every step gets the absolute deadline; its cap is the smaller of twice its typical time and the time left minus the later steps' typical time. A capped step is cancelled and replaced: a cached summary, a faster model, or a marked gap. | About 11 percent of briefs arrive with a gap, and every step needs a fallback. Assume a cancelled call's input tokens are still counted and billed. |
+    | Hedge slow steps | Assume a tail shows as a late first token. If a call has none by its p95 first-token time, send a copy to a second provider or region and cancel the slower one. With independent tails both are slow 0.02 × 0.02 = 0.04 percent of the time; a run's chance falls to 1 − 0.9996^6 = 0.24 percent. | About 5 percent more calls and input tokens, more if long prompts are the slow ones. With no cap, a provider-wide slowdown hedges every call and doubles both. |
+
+    **What I would pick.** Both. Hedging steps without side effects, capped at 10 percent of calls, takes late runs from 11.4 to about 0.24 percent for about 5 percent more calls. The budget, the only part that stops work at second 30, covers what hedging cannot: a regional or provider-wide slowdown where both copies are slow, or a step with tools that is unsafe to duplicate. On today's unhedged run it caps step three at the smaller of 2 × 5 and 26 − 15, 10 seconds, and the brief is done at 29 with a gap. About 0.24 percent of runs still get a gap, and the 0.04 percent where it is the draft get no draft. It costs 5 percent more tokens and a fallback per step.
+
+    **How you would see it in production.** Metric: degraded or late runs, and hedged calls. Threshold: degraded above 5 percent over 30 minutes, 7 runs a minute × 30 = 210 runs (normal 0.24 percent), or hedges at the 10 percent cap over 15 minutes, 630 calls (normal 5). With 0.5 and 31 expected per window, 11 or 63 by chance is far rarer than once a year. Alert: "meeting-brief: 7 percent of runs degraded in 30 min; hedges at cap; step 3 capped on 21 percent".
+
+    **What sets a senior answer apart.**
+
+    - Reserves time for the last steps first.
+    - Runs account history and open tickets in parallel, since neither needs the other, which saves 4 seconds.
+
+    **Watch out for.** "Raise the timeout to 60 seconds": the user leaves at 30. "Retry the slow step": the retry starts from zero with 22 seconds gone.
+  followUps:
+    # probe: bottleneck
+    - q: "The pipeline grows to 20 steps and volume grows tenfold. What fails next?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/chain-flow-orchestration]
+      a: |-
+        **Short answer.** The typical path no longer fits, and tails become the normal case. A chain of 20 cannot be budgeted into shape; it has to be restructured.
+
+        **Why.** Assume the 20 steps average 4 seconds, like today's six (24 ÷ 6).
+
+        - Typical path: 20 × 4 = 80 seconds against a 30-second deadline, before any tail.
+        - Tails: 1 − 0.98^20 = 33 percent of runs hit at least one.
+        - Parallel branches fix the typical path but not the tail. A join waits for its slowest branch, so every branch is still on the path; 20 steps in parallel waves still give 33 percent.
+        - So restructure: fewer, larger calls; precompute what does not depend on the request, such as an overnight account summary; give each join a cap and let it continue with the branches that finished, marking the rest; put optional steps last.
+        - Volume: 100,000 briefs × 20 calls = 2 million calls a day. Hedging 5 percent of them adds 100,000 calls a day, which needs its own token budget.
+
+        **Watch out for.** Splitting the 30 seconds evenly across 20 steps. Each step gets 1.5 seconds, less than every step today except classify needs.
+    # probe: failure
+    - q: "At step three the provider's region goes down completely. What does the deadline design do?"
+      level: Senior
+      a: |-
+        **Short answer.** It fails fast, the good case. The budget allows one attempt on a tested fallback, and the brief arrives complete.
+
+        **Why.** Assume only step three uses this region, the error returns within 0.1 seconds, the fallback takes 5.4 seconds for step three, and the breaker opens after 10 failures.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 4 s | Step three gets a connection error | Waiting |
+        | 4.1 s | Budget check: about 26 s left, 15 s reserved, 11 s available, cap 10 s; call goes to the fallback | Waiting |
+        | 9.5 s | Step three done on the fallback | Waiting |
+        | 13.5 s | Step four done | Waiting |
+        | 21.5 s | Draft done | Waiting |
+        | 24.5 s | Formatting done | Complete brief, on time |
+
+        The breaker opens slowly at this volume. Step-three calls arrive at 10,000 ÷ 86,400 = 0.12 a second on average, so 10 failures take about 86 seconds. Acceptable: each fast failure costs only 0.1 seconds. Without a tested fallback, the step is skipped and the brief marks the gap.
+
+        **Watch out for.** Retrying the same region. A regional outage will not clear within the step's 10-second cap.
+    # probe: correctness
+    - q: "You hedge the drafting call across two providers and cancel the loser. What can go wrong?"
+      level: Senior
+      a: |-
+        **Short answer.** Two different drafts exist, the cancel is not instant, and any side effect can run twice. Commit to one stream, cancel the other, and hedge only pure generation.
+
+        **Why.**
+
+        - Two drafts: with sampling and different models, the drafts differ. If you stream to the user, commit to whichever sends its first token first and never switch, or the text changes under the reader.
+        - Cost: the cancel takes time to land. Assume the loser's input tokens are counted and billed either way; if output generated before the cancel is billed too, you pay for that as well.
+        - Side effects: if the drafting step can call tools, both copies may call them. Hedge only steps without tools, or put every tool call behind a harness-made idempotency key.
+        - Cache and format: if you rely on prompt caching, the second provider's cache is cold, so the hedge pays full input price. Its output format must already pass your parser, or the winner is the one you cannot read.
+
+        **Watch out for.** Hedging the draft on total time. It typically takes 8 seconds, so a hedge at the p95 of total time starts too late to help; hedge on first-token time.
+    # probe: tradeoff
+    - q: "Why not give each of the six steps an equal five seconds?"
+      level: Mid
+      a: |-
+        **Short answer.** The steps are not equal. Equal shares cut the draft on every run and give fast steps time they cannot use.
+
+        **Why.** The draft typically needs 8 seconds, so a 5-second cap cuts it every time and every brief is degraded. Account history, typically 5 seconds, is cut about half the time. Meanwhile the fast steps hold time they do not need: classify 4 seconds, plan 2, open tickets 1 and format 2, 9 seconds in all. Fixed shares throw away the slack that fast steps earn. And 6 × 5 = 30 leaves nothing for network time or the final assembly.
+
+        Better:
+
+        - Allocate by each step's own p95, not an even split.
+        - Pass unused time forward: a classify step that ends at 1 second gives its spare 4 seconds to later steps.
+        - Reserve time for the final steps first, since a brief without a draft is no brief.
+        - Put optional steps last or in parallel, so they are the ones that get cut.
+
+        **Watch out for.** Per-step caps that do not pass unused time forward. They behave like the equal split even when the numbers look tailored.
+
+- id: aiscale-failover-model-breaks-parser-and-hits-quota
+  q: "An invoice-extraction service sends 30 requests a second to one provider and has a second provider configured as fallback through an API-compatible endpoint. The primary model returns overload errors for 40 minutes, the circuit breaker opens, and only about one invoice in five is processed correctly. The fallback was up the whole time. What went wrong?"
+  level: Mid
+  category: ai-systems-at-scale
+  subcategory: provider-failures
+  topics:
+    - /ai-system-design/genai-system-design/multi-model-routing-fallbacks
+    - /ai-system-design/genai-system-design/structured-output-generation
+    - /genai-system-design/case-studies/llm-platform-gateway
+  refs:
+    - title: "Anthropic docs: OpenAI SDK compatibility (checked 2026-12-02)"
+      url: "https://docs.anthropic.com/en/api/openai-sdk"
+  a: |-
+    **Short answer.** The fallback never carried production traffic, so its quota, output format and breaker boundary were untested. Keep it warm and parity-tested on its native API, size its quota for failover, and key the breaker by provider and model.
+
+    **What breaks first.** Assume 5,000 tokens a request, a fallback limit of 2 million tokens a minute reached through a compatibility layer, strict-schema JSON from a tool call, one breaker for the whole primary provider, retries on any parse failure, and 8 percent of fallback answers failing schema validation.
+
+    - Quota first: the service needs 30 × 60 × 5,000 = 9 million tokens a minute. The fallback admits 2 ÷ 9 = 22 percent; the rest get 429.
+    - Then output: at least one provider documents that its compatibility layer silently ignores the strict flag for tool calls and most unsupported request fields. The schema is then not enforced: a required field can be missing or a number can arrive as a string.
+    - 0.22 × 0.92 = at best about 20 percent of invoices succeed.
+    - Parse failures are retried into the same 2 million, and the provider-wide breaker moved a healthy small classifier over too. Neither is counted; both push it lower.
+
+    **Root cause.** "Compatible API" was read as "same behaviour", on a path that never carried traffic. The breaker boundary was wrong too: one model failed and everything moved.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Warm standby with parity checks | 5 percent of live traffic always goes to the fallback through its native API, with its own prompt and tool adapter. Contract tests (schema, tool-call format, refusals) run nightly and on every prompt change. Fallback quota covers critical traffic; breakers are keyed by provider and model. | Cost and quality variance on 1 invoice in 20, double evaluation, and reserved quota that sits mostly idle. |
+    | Same model by a second route, queue the rest | The same model family through a second platform or region, so prompts and output barely change; when both are down, queue invoices for the primary. | Correlated failure: a fault in the model, or a shortage of it, hits both routes. Queueing 40 minutes is 30 × 2,400 = 72,000 invoices. |
+
+    **What I would pick.** Warm standby with a per-model breaker, the only option that keeps answering through a model-level outage. The 5 percent share is 0.05 × 9 million = 450,000 tokens a minute, inside today's 2 million. It proves the format, not the rate. A failover jumps from 450,000 to 9 million, a sharp rise, and at least one provider documents that such a rise can be refused under the limit. So test the full jump in a drill, and queue what the fallback refuses in the first minutes. It costs quality and price variance on 5 percent of traffic and double evaluation.
+
+    **How you would see it in production.** Metric per provider and model: schema-valid and 429 rates, parity-run age, and fallback quota against critical peak. Threshold: schema-valid under 99 percent (assume normal 99.8) over at least 1,000 calls (2 minutes on the primary, 15 on the warm share), a parity run failed or older than 36 hours, or fallback quota under critical peak. 1,000 calls normally hold about 2 failures, so 10 by chance is a once-in-years event. Alert: "invoice-extract on fallback B: schema-valid 92 percent, 429 rate 78 percent; fallback quota covers 22 percent of load".
+
+    **What sets a senior answer apart.**
+
+    - Classifies before the breaker: a tenant's own 429 must not open it, a provider-wide overload error should, and a slow first token counts as a failure.
+    - Treats a schema failure as that target failing, not a parser bug.
+
+    **Watch out for.** "It is a compatible endpoint, so failover is a URL change." Compatible means the request is accepted, not that the answer has the same shape.
+  followUps:
+    # probe: bottleneck
+    - q: "Traffic grows ten times to 300 requests a second. What becomes hard about keeping a warm fallback?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/capacity-planning-and-cost-estimation]
+      a: |-
+        **Short answer.** The reserve. Full cover now means a large quota on a provider you barely use. Decide which traffic is critical, reserve fallback quota for that, and queue the rest.
+
+        **Why.**
+
+        - Full cover: 300 × 60 × 5,000 = 90 million tokens a minute on the fallback, where you normally send 5 percent, 4.5 million. The provider may not grant it, and reserved or dedicated capacity costs money whether used or not.
+        - So choose. Assume 30 percent of invoices are uploads where a person waits. Reserve 0.3 × 90 = 27 million a minute for those and queue bulk imports during a failover.
+        - The warm share is now real traffic: 0.05 × 300 = 15 requests a second on the second model, with its own cost, quality and on-call to watch.
+        - Parity testing grows as prompts × targets × changes. Assume 40 prompts and 3 targets: every change means 120 evaluation runs. That has to be automated, sampled and gated in CI, not run by hand.
+
+        **Watch out for.** Asking for the 27 million once and never testing it. A quota grant is only real once you have sent that rate, so run a short failover drill at full critical load each quarter.
+    # probe: failure
+    - q: "The primary model recovers after 40 minutes and your quota there is untouched. Why can sending all traffic back at once still get 429s, and cost more than a normal minute?"
+      level: Mid
+      a: |-
+        **Short answer.** A jump from near zero to 9 million tokens a minute is a sharp rise to the provider, and a cold prompt cache can make the counted rise sharper. Move back in steps sized with the provider.
+
+        **Why.** At least one provider documents that after a sharp rise in usage, requests can get 429 even under the per-minute limits. If you use prompt caching, it has likely expired: early requests pay full input price, and where cached reads do not count against the limit, counted tokens rise faster than traffic.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 s | Half-open; probes succeed | Invoices on the fallback |
+        | 30 s | 10 percent of traffic to the primary | No change |
+        | 1.5 to 3 min | 25, then 50 percent | No change |
+        | 5 min | 100 percent; fallback at its 5 percent share | Normal |
+
+        A step that shows 429s goes back one. These steps are a starting point; ask the provider what rise it accepts, or find it in a drill.
+
+        **Watch out for.** Closing the breaker on the first good probe. One fast call shows the model answers, not that it takes 9 million a minute.
+    # probe: correctness
+    - q: "During the failover some fallback responses carried an amount as a string and your parser coerced it. What is the damage, and how do you find it?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/guardrails-output-validation]
+      a: |-
+        **Short answer.** Silent corruption, which is worse than an error. Validate strictly, never coerce, and re-run every record the fallback produced.
+
+        **Why.** The parent assumed a strict validator. With a parser that coerces, a string amount passes, so some of the one in five were wrong. An amount written as "1.200,50" in a comma-decimal format, coerced to a number, can become 1.2 or 120,050 depending on the parser. It passes validation and is posted to the books.
+
+        - Validation must reject on any type or schema mismatch. A string where a number belongs is a failed call for that target.
+        - Every record needs provenance: provider, model, prompt version and time. Then the blast radius is a query, not a guess.
+        - Size: 40 minutes is 30 × 2,400 = 72,000 invoices, and at most 2 ÷ 9 of them, 16,000, went through the fallback. Re-run all 16,000 on the primary and compare, instead of trying to guess which were coerced. That is 16,000 × 5,000 = 80 million tokens. With 20 percent headroom on the primary, 1.8 million a minute, the re-run takes 80 ÷ 1.8 = 44 minutes at the least.
+
+        **Watch out for.** Re-running only the records that look odd. A wrong amount of 120,050 on a large invoice looks plausible.
+    # probe: tradeoff
+    - q: "Why not have no fallback model at all and queue invoices until the primary returns?"
+      level: Mid
+      a: |-
+        **Short answer.** For work that can wait, that is often right: no parity risk and no extra cost. It fails for any flow where a person is waiting.
+
+        **Why.** The price is delay plus a drain. Assume the primary allows 20 percent above normal, 36 requests a second, so 6 a second are spare for the backlog while new invoices keep arriving at 30. Then 72,000 queued invoices take 72,000 ÷ 6 = 12,000 seconds, about 3.3 hours, on top of the 40-minute outage. Running the drain faster pushes the service past its own limit and turns the backlog into 429s.
+
+        A person uploading an invoice and waiting for the fields cannot wait 40 minutes, let alone 4 hours.
+
+        So split by urgency:
+
+        - Bulk imports and nightly batches: queue, no fallback. Simpler and cheaper.
+        - Interactive uploads: a tested, warm fallback with reserved quota.
+
+        This also shrinks the fallback's quota and its parity surface to the traffic that needs it.
+
+        **Watch out for.** A queue without a deadline per item. An invoice due for payment today needs a different path from one in a monthly import.
