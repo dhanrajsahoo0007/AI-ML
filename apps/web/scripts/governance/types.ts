@@ -92,3 +92,13 @@ export function finding(
 ): Finding {
   return { ...f, check: check.id, severity: f.severity ?? check.severity };
 }
+
+/** 1-based line of the first line of `source` that matches `pattern`; undefined when none does (or no source). */
+export function lineOf(source: string | null, pattern: RegExp): number | undefined {
+  if (source === null) return undefined;
+  const index = source.split("\n").findIndex((line) => pattern.test(line));
+  return index === -1 ? undefined : index + 1;
+}
+
+/** `text` with the RegExp special characters escaped, to build a pattern for `lineOf`. */
+export const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

@@ -29,7 +29,12 @@ export interface Report {
   passed: boolean;
 }
 
-export function buildReport(input: { mode: Mode; today: string; checks: Check[]; findings: ReportedFinding[] }): Report {
+export function buildReport(input: {
+  mode: Mode;
+  today: string;
+  checks: Check[];
+  findings: ReportedFinding[];
+}): Report {
   const areaOf = new Map(input.checks.map((check) => [check.id, check.area]));
   const count = (findings: ReportedFinding[]): Counts => ({
     errors: findings.filter((f) => f.status === "new" && f.severity === "error").length,

@@ -55,19 +55,29 @@ const logoVerdictsSchema = z.record(
 );
 
 // ── release-blocks.yaml ──
-const blockedStates = z.array(z.enum(["on", "hidden"])).min(1).optional();
+const blockedStates = z
+  .array(z.enum(["on", "hidden"]))
+  .min(1)
+  .optional();
 const forbidShape = {
   local: blockedStates,
   preview: blockedStates,
   staging: blockedStates,
   production: blockedStates,
 } satisfies Record<AppEnv, typeof blockedStates>;
+/** `feature:<name>` targets a switch in content/features.yaml (states `on` / `off` only). */
+export const FEATURE_TARGET_PREFIX = "feature:";
 const releaseBlocksSchema = z
   .array(
     z
       .object({
-        /** A section key, or `<section>/<hub>` for one hub of a docs section. */
-        target: z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)?$/, "must be <section> or <section>/<hub>"),
+        /** A section key, `<section>/<hub>` for one hub of a docs section, or `feature:<name>` for a feature switch. */
+        target: z
+          .string()
+          .regex(
+            /^([a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)?|feature:[a-zA-Z][a-zA-Z0-9]*)$/,
+            "must be <section>, <section>/<hub> or feature:<name>"
+          ),
         /** Per environment, the release states the target must not be in. */
         forbid: z
           .object(forbidShape)
@@ -80,6 +90,14 @@ const releaseBlocksSchema = z
         since: isoDate,
       })
       .strict()
+      .superRefine((block, ctx) => {
+        if (!block.target.startsWith(FEATURE_TARGET_PREFIX)) return;
+        for (const [env, states] of Object.entries(block.forbid)) {
+          if (states?.includes("hidden")) {
+            ctx.addIssue({ code: "custom", path: ["forbid", env], message: "a feature switch is only on or off" });
+          }
+        }
+      })
   )
   .superRefine((blocks, ctx) => unique(blocks, (b) => b.target, ctx, "target"));
 
@@ -330,7 +348,12 @@ const def = <S extends z.ZodType>(d: RegisterDef<S>) => d;
 
 export const REGISTERS = {
   // TODO(T-002): created with the logo clean-up on another branch; drop `optional` once that has merged.
-  logoVerdicts: def({ file: "governance/logo-verdicts.yaml", format: "yaml", schema: logoVerdictsSchema, optional: true }),
+  logoVerdicts: def({
+    file: "governance/logo-verdicts.yaml",
+    format: "yaml",
+    schema: logoVerdictsSchema,
+    optional: true,
+  }),
   releaseBlocks: def({ file: "governance/release-blocks.yaml", format: "yaml", schema: releaseBlocksSchema }),
   dataInventory: def({ file: "governance/data-inventory.yaml", format: "yaml", schema: dataInventorySchema }),
   vendors: def({ file: "governance/vendors.yaml", format: "yaml", schema: vendorsSchema }),
@@ -367,7 +390,10 @@ export interface RegisterStatus<N extends RegisterName = RegisterName> {
 }
 
 /** Reads and validates one register. `read` returns the file's text, or null when it does not exist. */
-export function loadRegister<N extends RegisterName>(name: N, read: (file: string) => string | null): RegisterStatus<N> {
+export function loadRegister<N extends RegisterName>(
+  name: N,
+  read: (file: string) => string | null
+): RegisterStatus<N> {
   const { file, format, schema, optional = false }: RegisterDef<z.ZodType> = REGISTERS[name];
   const base = { name, file, optional, data: null };
   const source = read(file);
