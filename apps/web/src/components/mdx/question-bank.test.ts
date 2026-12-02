@@ -4,7 +4,7 @@ import { renderHtml } from "../../../tests/unit/render-html";
 import { createElement } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { LibraryQuestion } from "@/lib/question-bank";
-import { InterviewQuestions } from "./interview-qa";
+import { furtherReadingLabel, InterviewQuestions } from "./interview-qa";
 import { questionItems, TopicQuestions } from "./question-bank";
 import { AnswerBody, compileAnswer } from "./question-answer";
 
@@ -117,6 +117,27 @@ describe("follow-ups", () => {
     expect(html.match(/data-premium="answer"/g)).toHaveLength(2);
     expect(html).not.toContain(FOLLOW_SECRET);
     expect(html).not.toContain(SECRET);
+  });
+});
+
+describe("further reading", () => {
+  const listHtml = (questions: LibraryQuestion[]) =>
+    renderHtml(createElement(InterviewQuestions, null, questionItems(questions)));
+  const outcome = { title: "LLM Routing", url: "https://outcomeschool.com/blog/llm-routing" };
+  const paper = { title: "Handling Overload", url: "https://sre.google/sre-book/handling-overload/" };
+
+  it("credits Outcome School only when every link goes there", () => {
+    expect(furtherReadingLabel([outcome])).toBe("Further reading (Outcome School):");
+    expect(furtherReadingLabel([paper])).toBe("Further reading:");
+    expect(furtherReadingLabel([outcome, paper])).toBe("Further reading:");
+    expect(furtherReadingLabel([{ url: "https://outcomeschool.com.example.org/x" }])).toBe("Further reading:");
+  });
+
+  it("does not credit a paper or postmortem link to Outcome School on the page", async () => {
+    const html = await listHtml([{ ...fixture, id: "refs-fixture", refs: [paper] }]);
+    expect(html).toContain("Further reading:");
+    expect(html).not.toContain("Outcome School");
+    expect(html).toContain('href="https://sre.google/sre-book/handling-overload/"');
   });
 });
 

@@ -92,6 +92,13 @@ function TopicLinks({ label, links }: { label: string; links: PageLink[] }) {
 }
 
 /** A question's own companies and those of its follow-ups, each once. */
+// The label names Outcome School only when every link goes there; other sources (papers, postmortems, official
+// docs) must not be credited to it.
+export function furtherReadingLabel(refs: { url: string }[]) {
+  const outcomeSchool = refs.every((r) => /^https:\/\/(www\.)?outcomeschool\.(com|substack\.com)(\/|$)/.test(r.url));
+  return outcomeSchool ? "Further reading (Outcome School):" : "Further reading:";
+}
+
 function allCompanies(own: CompanyTag[] = [], followUps: FollowUpItem[] = []) {
   const bySlug = new Map<string, CompanyTag>();
   for (const c of [...own, ...followUps.flatMap((f) => f.companies ?? [])]) bySlug.set(c.slug, c);
@@ -273,7 +280,7 @@ function QuestionItem({
             )}
             {refs && refs.length > 0 && (
               <p className="text-muted-foreground">
-                Further reading (Outcome School):{" "}
+                {furtherReadingLabel(refs)}{" "}
                 {refs.map((r, i) => (
                   <span key={r.url}>
                     {i > 0 && " · "}
