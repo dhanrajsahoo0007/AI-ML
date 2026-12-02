@@ -1,0 +1,18 @@
+title: The production RAG stack, layer by layer
+alt: >-
+  An architecture diagram in five bands, revealed one band per step, with real product names under each layer. Step 1,
+  Ingest: sources (Airbyte, Kafka) flow to parsing and OCR (Tika, Docling), then chunking (LangChain, LlamaIndex), then
+  a pink embedding model (OpenAI, BGE-M3), turning 10 million documents into 64 million chunks. Step 2, Index: the
+  embedder writes rows and vectors to a system of record (PostgreSQL), whose change log feeds the vector database
+  (Qdrant, Pinecone, pgvector, drawn as the accent) and the keyword index (Elasticsearch, OpenSearch). Step 3, Query:
+  a user's question checks a cache (Redis, RedisVL); on a miss a retriever (LlamaIndex, Haystack) searches both indexes
+  and passes the top 100 to a reranker (Cohere, a BGE reranker). Step 4, Answer: the top 5 go to a green LLM (a hosted
+  API or vLLM), and guardrails (NeMo Guardrails) check the answer before it returns to the user. Step 5, Operate:
+  guardrails send spans to tracing (Langfuse, Phoenix), tracing sends samples to evaluation (Ragas, DeepEval), and a
+  red team (garak, PyRIT) sends attacks to the LLM.
+caption: >-
+  Every layer has several real products to choose from; the names change, but the layers and the order data flows
+  through them do not.
+tags: [rag, architecture, vector-search, genai]
+source: original
+created: 2026-12-01

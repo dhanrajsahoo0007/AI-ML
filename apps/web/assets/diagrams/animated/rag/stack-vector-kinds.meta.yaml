@@ -1,0 +1,17 @@
+title: Library, embedded database, server or service
+alt: >-
+  A table with three columns, revealed one column per step, comparing three kinds of vector search product across
+  five rows: where it runs, index, persistence, filtering and scale out. Step 1, a library (FAISS, hnswlib, ScaNN):
+  runs inside your process; flat, IVF, HNSW and PQ indexes with GPU versions in FAISS; you write the index to a file
+  yourself; filters by id only; you build shards and replicas yourself. Step 2, an embedded database (Chroma, LanceDB,
+  sqlite-vec): runs inside your process with files on local disk; an ANN index over local files; saved to disk as you
+  add; metadata filters in the query; one machine. Step 3, a server or service (Qdrant, Pinecone, Milvus, pgvector):
+  separate servers reached over the network; HNSW and more, with DiskANN in Milvus; durable storage, snapshots and
+  backups; metadata filters during the search; shards and replicas across nodes. Step 4 adds a row for the archive's
+  112.1 GB index: a library is a building block you add the rest to, an embedded database is held to one node's
+  limits, and a server or service provides 4 shards times 3 replicas, 12 nodes, which is highlighted.
+caption: >-
+  FAISS, Chroma and Pinecone are different kinds of thing: each column adds what the one before it leaves to you.
+tags: [rag, vector-search, vector-databases, genai]
+source: original
+created: 2026-12-01
