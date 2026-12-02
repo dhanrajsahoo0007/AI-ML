@@ -1657,3 +1657,542 @@
         Choose width by measuring the latency curve at each branch size, then apply the 0.95^N arithmetic to the measured p95, not the old one.
 
         **Watch out for.** Going the other way to 50 tiny branches. 0.95^50 = 8 percent, so almost every run hits the deadline, and the lead must read 50 reports.
+
+# --- rag-index-scale ---
+- id: aiscale-revoked-folder-still-quoted-forty-minutes-later
+  q: "An enterprise assistant indexes 64 million chunks for a million users and copies each document's access list into the index. An employee is removed from a restricted group at 10:00. At 10:40 the assistant still quotes a document from that group's folder. How long can this last, and what do you build so it cannot matter?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: rag-index-scale
+  topics:
+    - /ai-system-design/genai-system-design/rag-access-control-multi-tenancy
+    - /ai-system-design/genai-system-design/index-freshness-and-updates
+    - /ai-system-design/genai-system-design/data-sources-connectors
+  a: |-
+    **Short answer.** This incident can last 60 minutes, the membership cache's life. Build two layers: the index's access lists as a pre-filter that may lag, and a fail-closed check of the final candidates against each source's own permission interface.
+
+    **What breaks first.** Assume 40 searches a second, 20 final candidates each, and group membership cached for 60 minutes. For folder changes, assume 50,000 a day, each touching about 2,000 chunks; 500 of the index's 2,000 writes a second for permissions, in the content queue; subscriptions that expire unless renewed; and a crawl every 24 hours.
+
+    - This incident is a membership change. It changes no chunk's group list, so only the cache applies: 10:40 is inside it, 11:00 the bound.
+    - A folder-list change is another event: 50,000 × 2,000 = 100 million chunk updates a day against 500 × 86,400 = 43.2 million applied. The backlog grows 56.8 million a day, adding 56.8 million ÷ 500 = 113,600 seconds, about 32 hours, of wait daily, without end.
+    - After a lapsed subscription, either kind waits for the crawl: up to 24 hours.
+
+    **Root cause.** The index's copy was the only check, so every copying delay became a leak. A long membership cache and lists copied onto every chunk made the delays long.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Faster copy | Chunks store an access-list id; a small table maps ids to groups, so a folder change is one row. Permission events get their own durable log; membership cache 60 seconds; subscriptions renew daily. | Eventually consistent. A larger filter; up to one identity lookup per user a minute. |
+    | Source check | After ranking, send the 20 candidates to each source's permission interface, one batched call per source. Timeout 300 ms; on a timeout or error, drop the candidate. Cache answers 60 seconds at most. | Assume 50 to 150 ms per query. 40 × 20 = 800 document checks a second on the sources. A source that is down vanishes from answers. |
+
+    **What I would pick.** Both: the copy as a pre-filter for recall, the source check as the boundary. It stops a revoke within its 60-second cache on every path. Target the copy at 60 seconds; a source too slow to check has only the copy, bounded like this:
+
+    - Normal: the source's notification delay plus one row write, or 60 seconds for membership.
+    - Silent feed: a per-source canary every 60 seconds trips at 120 and drops that source's chunks, so 180 seconds.
+    - One lost event: until the crawl, 24 hours.
+    - Copies in history and caches: until rechecked.
+
+    One consumer applies each event to the access-list table, then saves its log position, so a crash at any point replays. Any write, from an event, a replay or the crawl, applies only if the source's version or change time is newer than what it replaces, so a 03:00 crawl snapshot cannot undo a 03:05 revoke. When a document changes folder, its chunks get the new id; until that lands, the source check still denies.
+
+    **How you would see it in production.** One canary per source and per path (group removal, folder-list change) every 60 seconds, timed before the source check and after. Thresholds: served after the check over 60 seconds past the revoke pages; passing the filter at 120 seconds marks the copy stale. Assume 3-day subscriptions renewed daily: under 12 hours left means two renewals failed. Alert: "source X canary still passes the index filter 120 s after revoke (target 60); source check denies it".
+
+    **What sets a senior answer apart.**
+
+    - Matches the delay to the incident: a membership change needs no index write.
+    - Says how stale each layer can be, the check included, and logs who was served what.
+
+    **Watch out for.** Calling a copy fed by events a "live check". It is only as fresh as its feed.
+  followUps:
+    # probe: bottleneck
+    - q: "The corpus grows ten times to 640 million chunks. What happens to permission changes?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/index-freshness-and-updates]
+      a: |-
+        **Short answer.** With lists copied onto chunks, updates arrive 23 times faster than the index applies them. With access-list ids and the source check, the change path stays flat; the crawl and the query filter grow.
+
+        **Why.** Assume a folder change now touches about 20,000 chunks, and changes stay at 50,000 a day: same users.
+
+        - Copied lists: 50,000 × 20,000 = 1 billion chunk updates a day against 43.2 million of capacity, 23 times over.
+        - Access-list ids: one row per change, 50,000 a day, under one a second.
+        - Source check: 40 × 20 = 800 checks a second, set by queries, not chunks.
+        - The filter: more folders means more access-list ids a user can read, carried in every query.
+
+        The crawl: assume it reads each document's list from the source at 500 reads a second and applies each list as it reads it. Today 64 million ÷ 6.4 = 10 million documents take 10 million ÷ 500 = 20,000 seconds, about 5.6 hours. At 100 million documents it takes 200,000 seconds, 2.3 days, so one lost event can outlive two days. Crawl folders instead: each folder's list once, plus documents with their own list.
+
+        **Watch out for.** Sizing only the event path. The net behind it grows with the corpus.
+    # probe: failure
+    - q: "A connector's change-notification subscription expires on Saturday at 02:00 and nobody renews it. What happens?"
+      level: Senior
+      a: |-
+        **Short answer.** No events, no errors: the connector looks idle. Revokes stay enforced, because the source check asks the source itself. The copy goes stale: grants, folder moves and content changes stop arriving.
+
+        **Why.** The 3-day subscription was last renewed on Wednesday at 02:00; the daily renewals on Thursday and Friday failed. Missed notifications are gone, so resume from a change cursor where the source offers one, otherwise crawl. Assume this source holds 3.6 million documents: 3.6 million ÷ 500 reads a second = 7,200 seconds, 2 hours.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | Fri 14:00 | Expiry alert, unanswered | Nothing |
+        | Sat 02:00 | Subscription expires; copy marked stale; page | New content from that source missing |
+        | 02:20 | Subscription recreated; catch-up crawl starts | Same |
+        | 04:20 | Crawl done, copy marked fresh | Normal |
+
+        A source too slow for the source check loses its chunks from 02:00 instead. With neither the stale rule nor the check, permissions as of 02:00 are served until the nightly crawl, up to 24 hours.
+
+        **Watch out for.** Feeding every layer from one subscription with no staleness rule. The backstop goes stale with what it backs up.
+    # probe: correctness
+    - q: "Access is revoked and retrieval stops returning the document within a minute. Where can its text still appear, and for how long?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/semantic-caching]
+      a: |-
+        **Short answer.** Wherever the text was copied after retrieval. Each copy outlives the revoke by its own lifetime unless it records its source document ids and is checked before reuse.
+
+        **Why.**
+
+        - An answer already streaming at the revoke finishes: seconds.
+        - Conversation history: earlier turns that quoted the document go back to the model on every new turn, for the conversation's life. Recheck the cited ids each turn, which bounds it to one turn. Hiding the old turn from the user is a product decision.
+        - Answer or semantic cache: an entry lives for its time to live (assume 24 hours) unless its key carries the permission scope, it stores its document ids, and a hit runs the source check first.
+        - Agent memory and summaries: until purged, often months. Store source ids; check before use.
+        - Logs, traces and evaluation sets: their retention. Restrict who can read them and purge by document id.
+        - Deletes travel the same paths, plus the index.
+
+        Log each retrieval with user, document id and list version, so "who was served it between 10:00 and 10:40" is one query.
+
+        **Watch out for.** Testing only retrieval. Put the canary document into a cached answer and a conversation too.
+    # probe: tradeoff
+    - q: "Why keep access lists in the index at all if you check every candidate against the source?"
+      level: Mid
+      a: |-
+        **Short answer.** For recall and cost. The index filter keeps the candidates to documents the user can probably read; the source check makes sure.
+
+        **Why.** Assume a typical user can read 2 percent of the corpus and, pessimistically, that relevance does not depend on who can read a document. People mostly ask about documents they can read, so real numbers are better; the tenant scenario runs the same arithmetic.
+
+        - Without the filter, 20 candidates hold 20 × 0.02 = 0.4 readable documents on average. The check usually leaves nothing, and the model says it found no information.
+        - To expect 20 readable ones you would fetch 20 ÷ 0.02 = 1,000 candidates and check them all: 40 × 1,000 = 40,000 checks a second instead of 800, 50 times the load on the sources, plus a much deeper search.
+        - With the filter, nearly all 20 are readable and the check drops only the few whose permissions changed since the copy last caught up.
+
+        The filter may lag a little without harm; the check may not.
+
+        **Watch out for.** Treating them as duplicates and removing one. Without the filter, recall collapses for users who can see little; without the check, every copy delay is a leak.
+
+- id: aiscale-vector-index-drifts-from-document-store
+  q: "Your RAG service writes each document change to the document store and then to the vector index. After a week an audit finds 0.5 percent of 64 million chunks disagree: some missing, some stale, and some belonging to documents that were deleted or shortened. Where does the drift come from, and how do you stop it?"
+  level: Mid
+  category: ai-systems-at-scale
+  subcategory: rag-index-scale
+  topics:
+    - /ai-system-design/genai-system-design/index-freshness-and-updates
+    - /system-design/patterns/outbox-and-cdc
+    - /ai-system-design/genai-system-design/rag-at-scale
+  a: |-
+    **Short answer.** Commit a change-log record with each document change, let one indexer apply it in order per document, and version every chunk so replays converge and old versions are deleted. Then repair existing drift once.
+
+    **What breaks first.** Agreement between the stores. Assume 2 percent of the 10 million documents change a day: 200,000 documents at 6.4 chunks each, about 1.28 million chunk writes. Assume 0.1 percent of index writes fail after the store write succeeds, 15 percent of edits shorten a document by 1.5 chunks on average, each day's edits hit different documents, and nothing repairs a lost write. Chunk ids are document id plus position, and the index stores no version.
+
+    - 0.5 percent of 64 million is 320,000 chunks.
+    - Lost second writes, including failed deletes: 1.28 million × 0.1 percent × 7 days = about 9,000.
+    - Orphans: a document shrinking from 7 chunks to 5 leaves positions 6 and 7 behind. 200,000 × 15 percent × 1.5 = 45,000 a day, 315,000 a week.
+
+    Together about 324,000, upper bounds covering all 320,000. Orphans are searchable text the source dropped, some on purpose.
+
+    **Root cause.** Two writes with nothing tying them together: no shared transaction, no order, no version. Identity by position means an update overwrites only positions the new version still has, and nothing compares the stores.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Change log, versioned upserts | Each change commits a log record (document id, store version, operation) in the same transaction. The record is a pointer: the indexer reads the current row, embeds, upserts chunks stamped with the version it read, deletes the document's lower-version chunks, then saves its log position. | Search lags seconds to minutes. A log and indexer to run. Bad records set aside, not blocking a partition. |
+    | Dual write, reconcile nightly | A nightly job compares both sides per document, re-indexes what differs and deletes orphans. | Drift lives up to 24 hours; the cause stays. |
+
+    **What I would pick.** The change log: it removes the cause and every step can repeat. Assume the index can delete by a filter on document id and version. Crash points: before the commit, no change and no record; after it, the record is durable. If the indexer dies part-way through version 5, it replays from its saved position; keyed upserts land in place and the delete runs. For those seconds search sees both versions.
+
+    The 320,000 bad chunks need a one-time repair. Write a repair record for every store document, and a delete record for every document id in the index but not the store. Assume the index keeps chunk text and the repair may use 1,000 of its 2,000 writes a second. The indexer re-chunks, re-embeds only chunks whose text differs, raises the rest to the current version with a metadata-only write, and deletes extras: about 64 million writes ÷ 1,000 = 64,000 seconds, about 18 hours, in order with live changes.
+
+    **How you would see it in production.** Sample both ways hourly, skipping documents changed in the last 5 minutes. 100,000 document ids from the store, compared on version and chunk count, find missing and stale chunks. 100,000 chunk ids from the index, checked against the store, find orphans, including those of deleted documents. Thresholds: drift above 0.01 percent (10 in either sample), since normal drift is zero; indexer lag above 300 seconds. Today only chunk counts compare: about 210,000 of 10 million documents. Alert: "index drift 2.1 percent of sampled documents (target 0.01)".
+
+    **What sets a senior answer apart.**
+
+    - Splits the 0.5 percent by cause: orphans, not failed writes, are most of it.
+    - Uses deterministic keys so replays converge, and keeps the store as the only truth, so the index can be rebuilt.
+
+    **Watch out for.** "Add retries to the second write." Retries fix about 9,000 of 320,000 chunks, and not orphans or ordering.
+  followUps:
+    # probe: bottleneck
+    - q: "Write volume grows ten times, and some documents are edited every few seconds. What limits the indexer?"
+      level: Mid
+      topics: [/ai-system-design/genai-system-design/embedding-generation-pipeline]
+      a: |-
+        **Short answer.** Hot documents, not average throughput. Collapse queued versions per document, re-embed only chunks whose text changed, and keep one hot document from blocking its partition.
+
+        **Why.** Ten times is 12.8 million chunk writes a day, 12.8 million ÷ 86,400 = 148 a second. At 400 tokens a chunk and an assumed 50,000 tokens a second per GPU, that is 59,000 tokens a second, about 1.2 GPUs. Size for peaks, but this is not the wall.
+
+        The wall is order per document. Assume one version takes 8 seconds to chunk, embed and write. A document edited every 5 seconds adds versions faster than they finish, so its queue grows without end.
+
+        - Collapse: a worker reads the document's latest version and drops older records, so edits queued during the last run become one write, with no added wait.
+        - Hash each chunk's text; re-embed only changed chunks. Unchanged chunks still get a metadata-only write raising their version, or the lower-version delete removes them. This helps only when edits leave most chunk boundaries in place.
+        - Let a partition work on several documents at once, keeping order only within each.
+
+        **Watch out for.** Adding partitions for a hot document. Its versions still run one after another; only collapsing shrinks them.
+    # probe: failure
+    - q: "The indexer is down for two hours. What happens during and after?"
+      level: Mid
+      a: |-
+        **Short answer.** Nothing is lost: the log holds the changes and the indexer resumes from its saved position. The cost is two hours of stale search and one of catch-up.
+
+        **Why.** Assume the log keeps 7 days of records and the indexer can run at three times the average rate. Two hours hold 1.28 million × 2 ÷ 24 = about 107,000 chunk writes. New changes keep arriving, so the spare is twice normal: 2 hours ÷ 2 = 1 hour to clear.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 | Indexer stops; log keeps growing | Edits stop showing in search |
+        | 5 min | Lag passes 300 s; alert | Deleted documents still found |
+        | 2 h | Indexer restarts, deletes first | Deleted documents vanish |
+        | 2 h to 3 h | Backlog shrinks at twice normal | Freshness improves |
+        | 3 h | Lag back under 60 s | Normal |
+
+        Apply the backlog's deletes first; a versioned tombstone makes that jump safe. Replays do no harm: writes are keyed and versioned.
+
+        **Watch out for.** Log retention shorter than the outage. If records expired, the only repair is a full comparison or a rebuild from the store.
+    # probe: correctness
+    - q: "Version 3 of a document finishes embedding after version 4 has been indexed. What happens, and what about a delete followed by a late upsert?"
+      level: Senior
+      a: |-
+        **Short answer.** Unchecked, version 3 overwrites version 4 and the index goes backwards. Keep a version record per document, turn deletes into versioned tombstones, and end every write with a sweep: the check is not atomic with the chunk writes.
+
+        **Why.** This happens with parallel workers, or a write retried after a timeout.
+
+        - A per-chunk version check is not enough: if version 4 has 5 chunks and version 3 has 7, version 3's chunks 6 and 7 find nothing stored and land as orphans.
+        - Keep one record per document with the highest version applied; only a higher version proceeds.
+        - Check and chunk writes are separate steps: a version 3 write that timed out at the client can still land after version 4's delete. Use one writer per document, ending each write by deleting the document's chunks whose version differs from the record. The index-side sample catches what slips through; a fresh log record repairs it.
+        - A delete at version 6 sets the record to "deleted at 6" (a tombstone) and removes the chunks. A late upsert of version 5 is refused.
+        - Keep tombstones longer than the oldest write that can arrive: the 7-day log retention.
+
+        **Watch out for.** Purging tombstones on a short timer: a retry older than the tombstone brings deleted text back.
+    # probe: tradeoff
+    - q: "Why not keep the vectors in the same database as the documents, so one transaction covers both?"
+      level: Mid
+      topics: [/system-design/patterns/outbox-and-cdc]
+      a: |-
+        **Short answer.** It removes the dual write: deletes and shrinks become transactional, so orphans cannot exist. It does not remove lag, since embedding still runs after the commit, and search now scales and fails with the transactional database. It suits a corpus that fits there.
+
+        **Why.**
+
+        - Fixed: a shrink from 7 chunks to 5 deletes positions 6 and 7 in the same transaction as the row, and a deleted document takes its chunks with it. The parent's 315,000 orphans cannot occur.
+        - Kept: embedding takes seconds and calls a model, so it stays outside the transaction. Commit the text, then fill vectors from a queue; until then the document's vectors are stale or missing.
+        - Cost: assume 1,024 dimensions. 64 million × 1,024 × 4 bytes = 262 GB of vectors before the graph, in the database that takes every document write. Heavy search or an index rebuild now slows writes, and the database's failover is the search's failover.
+        - Writing the index first, or two-phase commit, is worse: text the store never accepted becomes searchable, or every document write waits on the index and fails while it is down.
+
+        **Watch out for.** Assuming one database means fresh search. The vector is still written after the text; only the orphans go away.
+
+- id: aiscale-re-embedding-64m-chunks-without-mixed-results
+  q: "The embedding model behind a 64-million-chunk index is being replaced. A first attempt re-embedded in place, and half-way through the 18-hour backfill retrieval quality had fallen by about half with no errors. Plan the migration again: no downtime, no mixed-model results, a way back, and the cost and duration."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: rag-index-scale
+  topics:
+    - /ai-system-design/genai-system-design/embedding-generation-pipeline
+    - /ai-system-design/genai-system-design/vector-search-at-scale
+    - /system-design/patterns/online-migrations
+  refs:
+    - title: "Qdrant docs: embedding model migration"
+      url: "https://qdrant.tech/documentation/tutorials-operations/embedding-model-migration/"
+    - title: "Meltwater engineering: re-homing vector embeddings"
+      url: "https://underthehood.meltwater.com/blog/2026/08/06/re-homing-vector-embeddings/"
+  a: |-
+    **Short answer.** Build a second index for the new model, keep both current from the change log, backfill, gate on quality, flip by flag, and keep the old one current a week as the way back.
+
+    **What breaks first.** Recall, silently, in step with the backfill. Assume 400 tokens a chunk; an embedder at 50,000 tokens a second per GPU on 8 spare GPUs; an index of 4 shards × 3 replicas = 12 nodes taking 2,000 inserts a second; old and new models with the same dimension; and queries embedded with whichever model the query service is set to.
+
+    - Work: 64 million × 400 = 25.6 billion tokens, ÷ 50,000 = 512,000 GPU-seconds = 142 GPU-hours, 17.8 hours on 8 GPUs. That is 64 million ÷ 64,000 seconds = 1,000 inserts a second, half the index's 2,000.
+    - At about hour 9 half the chunks hold new-model vectors while queries use the old model. Vectors from different models are not comparable, so that half is almost never found. If both halves are equally likely to be relevant, recall falls by about half.
+    - Same dimension, so no error. Switching the query model only swaps which half is invisible.
+
+    **Root cause.** An index is valid for one embedding model, and in place, queries and all vectors never agreed. No quality gate, and no way back once old vectors were overwritten.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Second index, blue-green | Start B's own change-log consumer before the backfill reads anything, so no change falls between them. Backfill from the store: resumable, deterministic keys, older versions refused. Shadow 5 percent of queries on both for latency, errors and empty results. Flip by flag for 1 percent of tenants, then all. Keep A current 7 days. | 12 extra nodes for about 18 days: 1 of backfill and build, 7 of shadow, 3 of ramp, 7 of rollback. 142 GPU-hours, plus live changes embedded twice. |
+    | Second vector field in place | Add a second vector to every point, backfill it, and let the query pick the field. | Vector memory doubles on the same nodes. At least one vector database documents that updates and deletes to existing points must pause during this backfill: an 18-hour freeze on edits and deletes. |
+
+    **What I would pick.** The second index: A stays untouched until B passes a gate, and the way back is a flag. Quality gate: on 5,000 probe queries labelled by people or from both models' pooled results, never A's alone, B's recall at 10 (the share of known relevant chunks in the top 10) is no more than 0.01 below A's. Recall near 0.94 has a standard error of at most 0.0034 per index, 0.0047 for the difference, so an equal B fails at most 2 percent of the time. That is a ceiling on harm, not proof of equality: a B truly 0.01 worse passes half the time, one 0.02 worse 2 percent. Latency gate: p99 at most 10 percent above A's over the shadow week: at an assumed 40 searches a second, 1.2 million queries, too many for chance to move p99 that far. It gives up money: 12 nodes for 18 days.
+
+    **How you would see it in production.** Any document whose versions in A and B still differ 10 minutes after its last change, on an hourly sample of 100,000 ids drawn from each index, so a document only in B is seen. The gates above. Any query whose model id differs from the index's. Alert: "index B probe recall@10 0.91 against A 0.94, flip blocked".
+
+    **What sets a senior answer apart.**
+
+    - Stores the model id with each index; the query path reads it, so a mismatch cannot be configured.
+    - Remembers what was tuned to the old model: score cut-offs, caches, reranker inputs.
+
+    **Watch out for.** "Dimensions match, so re-embed in place."
+  followUps:
+    # probe: bottleneck
+    - q: "The corpus is ten times larger, 640 million chunks, and embedding goes through a hosted API. What sets the duration?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/rate-limiting-throttling]
+      a: |-
+        **Short answer.** The provider's rate limit, after live changes take their share. Negotiate the limit or use a batch interface first, and work back from the old model's retirement date.
+
+        **Why.** 640 million × 400 = 256 billion tokens. Self-hosted at 50,000 tokens a second per GPU, that is 1,422 GPU-hours, 178 hours on 8 GPUs, about a week.
+
+        Hosted, live changes come first. Assume each model has its own limit and 2 percent of 100 million documents change daily: 12.8 million chunks × 400 = 5.12 billion tokens a day, 3.6 million a minute, to keep B current.
+
+        - At an assumed limit of 1 million tokens a minute, live changes alone do not fit: the backfill can never finish.
+        - At 10 million a minute, 6.4 million is left: 256 billion ÷ 6.4 million = 40,000 minutes, 28 days.
+        - To finish in a week, the backfill needs 256 billion ÷ 10,080 minutes = 25 million a minute on top, 29 million in all.
+
+        Cut the work: skip tenants nobody can query, as at least one team did. Rerun the probe gate at full size; a tenfold index does not behave like its first tenth.
+
+        **Watch out for.** A backfill that retries on every limit error, spending the quota live changes need.
+    # probe: failure
+    - q: "Two days after the flip, answer quality is worse for one customer segment. What does rollback need?"
+      level: Senior
+      a: |-
+        **Short answer.** A flag that moves that segment's queries, and their query embedding, back to A. It works only because every change since the flip still went to A.
+
+        **Why.** The gate measured an average; a segment with its own vocabulary, say another language, loses while the average gains. Give each segment 1,000 probe queries and a margin of 0.03: the difference's standard error is 0.011, so an equal B fails a slice 0.2 percent of the time, about 2 percent across 10.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | Day 0 | Flip completes; that segment's quality drops | Worse answers |
+        | Day 2, 0 min | Regression confirmed on the segment's probe slice | Same |
+        | 1 min | Flag sends the segment's queries, embedded with model A, to A | Old quality back |
+        | 2 min | Segment's cache entries from B purged | No stale answers |
+
+        Caches keyed by query embedding carry the model id. The segment now keeps A and the old model alive past 7 days; if that model is being retired, this is a pause, not a home.
+
+        **Watch out for.** A flag that switches the index but not the query model: the original failure, reversed.
+    # probe: correctness
+    - q: "During the backfill a document is deleted, and one writer still runs the old model. What can go wrong in index B?"
+      level: Senior
+      a: |-
+        **Short answer.** Two silent failures: the backfill brings the deleted document back, and the old writer fills B with vectors no query can find. The version rule with tombstones stops the first; a model-id check in B's write path stops the second.
+
+        **Why.**
+
+        - Resurrection: the backfill reads version 7 at 10:00, the delete reaches B at 10:01, and the backfill writes version 7 at 10:02. A tombstone at version 8 and the only-higher-version rule refuse that write.
+        - Wrong model: one writer was not redeployed and still embeds with the old model. Its vectors land in B under valid ids, so the chunks exist but no new-model query finds them.
+        - The numbers alone do not say which model made a vector, so the check lives in the write path in front of B: each write carries its model id, compared with the id stored for B, and a mismatch is refused.
+        - A refused write leaves the document missing or stale in B, not wrong. Count refusals by writer and alert above 0: the count names the writer. The parent's sample, drawn from B too, finds a resurrected document.
+
+        **Watch out for.** Repairing by re-running the whole backfill. Replay only the log records that writer handled, through a correct writer.
+    # probe: tradeoff
+    - q: "Why not embed only new documents with the new model and search both indexes?"
+      level: Mid
+      a: |-
+        **Short answer.** It is a fair transition state, not a place to stay. Every query pays two embeddings, two searches and a reranker, and it breaks the day the old model is retired.
+
+        **Why.**
+
+        - Scores from two models are on different scales, so the union cannot be sorted by score. Merging by rank does not help: no document is in both lists, so rank fusion only interleaves them, and each index gets 5 of the top 10 however few documents it holds.
+        - Instead take the top 20 from each and let one reranker that reads the query and the chunk text score all 40. Its score does not depend on either embedding model. Assume it scores 40 chunks in about 50 ms on a GPU: every query pays that.
+        - An edited old document is re-embedded with the new model, so it moves from A to B: an insert in one index and a delete in the other. Write B first, then delete from A, both versioned; if a crash leaves both, the merge keeps the higher version.
+        - The old model must serve queries as long as old documents exist.
+
+        **Watch out for.** Counting "no re-embedding" as a saving. The 142 GPU-hours are only postponed, and the reranker and second search run on every query meanwhile.
+
+- id: aiscale-small-tenants-get-empty-results-in-shared-index
+  q: "3,000 tenants share one vector index of 64 million chunks, searched as top-100 then filtered by tenant. One tenant owns 30 percent of the vectors. Small tenants report that the assistant \"cannot find anything\", while the recall dashboard reads 0.95. What is happening, how should tenants be placed, and how would you have seen it?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: rag-index-scale
+  topics:
+    - /ai-system-design/genai-system-design/vector-search-at-scale
+    - /ai-system-design/genai-system-design/rag-access-control-multi-tenancy
+    - /ai-system-design/genai-system-design/vector-databases
+  refs:
+    - title: "pgvector README: filtering and tenant isolation"
+      url: "https://github.com/pgvector/pgvector"
+  a: |-
+    **Short answer.** Place tenants by size: large ones get their own index; small ones share hashed buckets and get an exact scan of their own vectors. Measure recall per tenant-size bucket, after the filter.
+
+    **What breaks first.** Results for all but one tenant. Assume the largest tenant holds 19.2 million chunks, the only one above 10 percent; the other 2,999 share 44.8 million, about 15,000 each; 2,000 hold under 64,000, 0.1 percent or less. Search takes the 100 nearest vectors, keeps the caller's tenant and returns the top 10. As a simple pessimistic model, a tenant's vectors appear among the nearest in proportion to its size. The dashboard compares approximate with exact search over the whole index, before the tenant filter.
+
+    - The filter runs after the search, so a tenant keeps its share of the 100. Only a tenant above 10 percent fills its top 10 on average; the large one keeps about 30.
+    - A 0.1 percent tenant keeps 100 × 0.001 = 0.1, and 0.999 to the power 100 = 90 percent of its queries get nothing. The average other tenant keeps 0.02 and gets nothing 98 percent of the time. Even a 1 percent tenant keeps 1.
+    - Real queries do better the more distinct a tenant's content is; measure it per bucket.
+
+    The model sees empty context and reports nothing found. The dashboard reads 0.95 because it never applies the filter.
+
+    **Root cause.** Post-filtering returns the filter's share of whatever the search examined, and tenants run from 30 percent to under 0.1 percent, so no one setting serves both ends. Recall was measured where the problem cannot appear.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Tiered placement | A tenant above 100,000 chunks gets its own index, no filter: at most 44.8 million ÷ 100,000 = 448. The rest are pre-filtered (filter first, then search what passes): an exact scan of the tenant's own vectors, stored together. At least 2,551 stay shared, past the 1,024-partition cap at least one engine has, so hash them into 512 buckets, tenant field indexed. | Promoting growing tenants online. Two search paths and a threshold. |
+    | Shared index, search until 10 survive | Raise the candidate count until 10 results pass. | A 0.1 percent tenant needs 10 ÷ 0.001 = 10,000 candidates, 100 times the work. Cost follows the index's size, not the tenant's. |
+
+    **What I would pick.** Tiered placement. Assume 1,024-dimension vectors and a core doing 10 billion multiply-adds a second: an exact scan of up to 100,000 vectors is 102 million, about 10 ms if memory keeps up, a few tens of ms if not (410 MB to read), with perfect recall. It gives up simplicity. A shared index with 200 candidates suffices when every tenant keeps at least 10 percent: 200 hold 20 on average, and under 1 percent of queries fall short.
+
+    **How you would see it in production.** Recall at 10 on probe queries split by tenant-size bucket (tiny, small, medium, largest), against an exact search of each tenant's own vectors. And, by bucket, the share of queries returning fewer than 10 chunks before any score cut-off. Assume 1,000 probe queries per bucket: the standard error is at most 0.007, so 0.90 is 7 standard errors below a healthy 0.95. Thresholds: recall under 0.90 in any bucket; short results above 1 percent. Alert: "tiny-tenant bucket recall@10 under 0.01; over 90 percent of queries return nothing; whole-index recall 0.95".
+
+    **What sets a senior answer apart.**
+
+    - Splits recall by filter selectivity and asks whether it was measured before or after the filter.
+    - Avoids filtered graphs for mid-sized tenants: at least one vector database warns its filtered graph can fall apart when a filter keeps a small but not tiny share.
+
+    **Watch out for.** "Raise the search depth for everyone." Every query costs more, and at 400 candidates a 0.1 percent tenant still keeps 0.4.
+  followUps:
+    # probe: bottleneck
+    - q: "The product grows to 30,000 tenants. What breaks in tiered placement?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/vector-databases]
+      a: |-
+        **Short answer.** Not the search but the work around it. Buckets get crowded and uneven, promotions become a weekly routine, and the probe set must cover far more tenants. Each needs automation that 3,000 tenants did without.
+
+        **Why.** Assume tenants grow tenfold with the same size mix, and 1 percent of tenants cross the promotion threshold each year.
+
+        - Crowding: under the 1,024-partition cap, buckets cannot grow with tenants. At 512 buckets each holds 30,000 ÷ 512 = 59 tenants instead of 5 or 6. A field index can make the tenant filter cheap, about 59 × 15,000 = 885,000 integer comparisons, but that alone need not make the vector scan local: store or cluster rows by tenant inside the bucket.
+        - Unevenness: hashing ignores size, so a bucket that draws several tenants near 100,000 chunks runs hot. Place by size once buckets diverge.
+        - Promotions: 1 percent of 30,000 is 300 moves a year, about 6 a week. Each copies, verifies, switches reads and deletes, so it must be a resumable job, not a runbook.
+        - Probes: the tiny bucket now holds about 20,000 tenants; sample across them, not a fixed few.
+
+        **Watch out for.** A tenant that grows inside a bucket without promotion. Its exact scan grows with it, past the 100,000 vectors the latency was sized for.
+    # probe: failure
+    - q: "A node holding one replica of the large tenant's shard dies at peak. Who notices?"
+      level: Mid
+      topics: [/ai-system-design/genai-system-design/load-balancing-autoscaling]
+      a: |-
+        **Short answer.** Only that tenant: its index runs on its own nodes, so small tenants see nothing. Its two remaining replicas each take 50 percent more queries until a replacement loads.
+
+        **Why.** The shared index, assume 4 shards, sent every query to all 4, so one slow shard slowed all 3,000 tenants. Assume the large tenant's index has 3 replicas on its own nodes, each 50 percent busy at peak, a 10-second router health check, a spare node running, and about 20 minutes to load a replica onto it. Two replicas serve what three did: 75 percent busy, so p99 rises but nothing is refused. Above 67 percent each, two would overload; size for that.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 s | Node dies | That tenant's in-flight searches on it fail and retry |
+        | 0 to 10 s | Router still sends a third of queries there | Retries, slower answers |
+        | 10 s | Node removed; two replicas at 75 percent | Higher p99, that tenant only |
+        | about 20 min | New replica loaded, rejoins | Normal |
+
+        **Watch out for.** Placing small-tenant buckets on the large tenant's nodes to use spare capacity: a fault there reaches them again.
+    # probe: correctness
+    - q: "In the shared index the tenant filter is the only wall between customers. How does it fail, and how do you keep it from leaking?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/rag-access-control-multi-tenancy]
+      a: |-
+        **Short answer.** It fails when a code path forgets the filter, or when a chunk carries the wrong tenant id. Each control below catches a different path; none alone makes a leak impossible.
+
+        **Why.**
+
+        - Forgotten filter: a new feature, say "similar documents", calls the index without it. Make the tenant id a required argument of the data-access layer, taken from the signed-in session, and keep the raw index client out of feature code.
+        - Check on read: drop and log any returned chunk whose tenant differs from the caller's. One such drop pages.
+        - Mislabelled writes: the read check trusts the label. If a bulk import runs under the wrong tenant, another customer's chunks carry your id and every read control passes. Stamp the tenant id at ingestion from the authenticated upload, never from the file or a job parameter, and each day trace a sample of chunks back to their source document's owner.
+        - Caches: an answer cache keyed on the question alone crosses the wall. Put the tenant in every key.
+        - Markers: a unique phrase in each test tenant, queried from every other test tenant every 5 minutes. Any hit pages.
+
+        **Watch out for.** Taking the tenant id from the request body. It must come from the session, or any caller can name another tenant.
+    # probe: tradeoff
+    - q: "Why not give every tenant its own index and skip filtering?"
+      level: Mid
+      a: |-
+        **Short answer.** It gives clean isolation and no filter problem, which is fine for hundreds of tenants. For 3,000, most of them tiny, the fixed cost of each index dominates, on an engine that has one.
+
+        **Why.** Assume an engine where each index holds memory and files whatever its size, say 50 MB, plus a build and a warm-up after a restart.
+
+        - 3,000 × 50 MB = 150 GB before any vector is stored.
+        - Every schema change, model migration or engine upgrade becomes 3,000 operations to run and verify.
+        - For a tiny tenant an exact scan in a shared bucket already gives perfect recall, so its own index buys nothing.
+
+        Tiering gives dedicated indexes where size justifies them and shared buckets elsewhere. At least one vector database is built the other way and documents a namespace per tenant, with search cost that follows each tenant's size; there, one per tenant is the simpler and cheaper design.
+
+        **Watch out for.** Counting only storage. Cold starts and migration work grow with the number of tenants, not with the data.
+
+- id: aiscale-one-upload-of-2m-files-delays-all-ingestion
+  q: "Your RAG ingestion pipeline handles 60 files a second and normally receives 20. At 09:00 a new customer uploads 2 million files. By 09:05 an edit, a delete or a permission change from any other customer takes about nine hours to reach the index. Explain the number and redesign the queue."
+  level: Mid
+  category: ai-systems-at-scale
+  subcategory: rag-index-scale
+  topics:
+    - /ai-system-design/genai-system-design/rag-at-scale
+    - /ai-system-design/genai-system-design/index-freshness-and-updates
+    - /system-design/patterns/message-queues
+  a: |-
+    **Short answer.** Deletes and permission changes are cheap and urgent, yet queued behind expensive, patient bulk work. Split the queue into lanes by kind: deletes and permission changes, then edits, then bulk with a reserved share. Tenants take turns inside each lane.
+
+    **What breaks first.** Everyone else's freshness. Assume the customer's connector lists the 2 million files and queues them within a minute, in one first-in, first-out queue for parse, chunk, embed and index that also carries deletes and permission changes. Assume 3,000 tenants and unwritten targets: 60 seconds for deletes and permissions, 5 minutes for edits.
+
+    - By 09:05, 60 × 300 = 18,000 files are done and 20 × 300 = 6,000 normal items queued behind the upload. An item arriving then has 2,000,000 + 6,000 − 18,000 = 1,988,000 ahead: ÷ 60 = 33,100 seconds, 9.2 hours.
+    - The backlog shrinks only at 60 − 20 = 40 a second, so it lasts 2,000,000 ÷ 40 = 50,000 seconds, 13.9 hours, until about 22:53.
+
+    Throughout, deleted documents stay searchable and revoked permissions stay in force.
+
+    **Root cause.** One arrival-ordered queue mixes deletes and revokes that need no embedding and are due in seconds, edits due in minutes, and a bulk load that may take a day. Nothing limited how much of the queue one tenant could hold.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Priority lanes, per-tenant fairness | Lane 1: deletes and permission changes, skipping parse and embed, 60 s. Lane 2: edits, 5 min. Lane 3: bulk, with an estimate. Lanes are served in order, but lane 3 always gets at least 20 percent, 12 files a second. Tenants take turns under a concurrency cap; over 1,000 files an hour goes to lane 3. | Scheduling logic, and a bulk rule tenants can game. One document's work can arrive out of order across lanes, so index writes need versions. Lane 1's 60 s needs a permission change to be one row (access-list ids). |
+    | Separate elastic bulk path | Onboarding gets its own workers: 200 extra files a second finish 2 million in 10,000 seconds, 2.8 hours. | Assume the site's 6.4 chunks a file and 400 tokens a chunk: 5.1 billion tokens ÷ 50,000 a second per GPU ÷ 10,000 seconds = about 10 GPUs. Two paths on one parser version. The index is still shared: at least one vector database documents that after a large write burst, new writes are not searchable until indexed. |
+
+    **What I would pick.** Lanes first: cheap, and the isolation guarantee. The new customer pays: lane 3 gets the 40 spare files a second, so it finishes in 13.9 hours, not the 9.3 hours (2,000,000 ÷ 60) it took by going first, now with a visible estimate. The 9.2 hours above is shorter because 18,000 files were already done. Add the bulk path when onboarding speed is worth paying for.
+
+    **How you would see it in production.** Lag per lane and tenant: now minus the event time of the oldest unprocessed item. That age grows only with the clock, so also track estimated wait, items ahead ÷ service rate, which jumps when a backlog lands. Thresholds: lane 1 above 60 seconds for 2 minutes, lane 2 above 5 minutes for 5; estimated wait above target pages at once; any tenant above 50 percent of lane 2 while it holds over 1,000 items. Alert at 09:01: "ingestion: estimated wait for new edits 9.2 h (target 5 min); tenant t-4812 holds 99.9 percent of queued files".
+
+    **What sets a senior answer apart.**
+
+    - Writes a lag target per kind of event, and sees that deletes skip the expensive stages.
+    - Expects lanes to reorder one document's work, its permissions included, and guards index writes with versions.
+
+    **Watch out for.** "Autoscale workers on queue depth." It shortens the drain but keeps the order: urgent items still wait behind the bulk load.
+  followUps:
+    # probe: bottleneck
+    - q: "Steady load grows ten times to 200 files a second. Which stage limits the pipeline?"
+      level: Mid
+      topics: [/ai-system-design/genai-system-design/embedding-generation-pipeline]
+      a: |-
+        **Short answer.** Embedding is the largest cost; index writes are the hardest limit. Size each stage for peak, with bounded durable queues between stages so a slow stage pushes back.
+
+        **Why.** Assume the site's 6.4 chunks a file, 400 tokens a chunk and 50,000 tokens a second per GPU; an index taking 500 upserts a second per shard, 2,000 across 4; and no scanned pages. With them, parsing on GPUs is the larger stage, as the site's ingestion example shows.
+
+        - Embedding: 200 × 6.4 × 400 = 512,000 tokens a second, 10.24 GPUs at full use; with 30 percent headroom, 10.24 ÷ 0.7 = about 15. GPUs can be added. Through a hosted API this is 30.7 million tokens a minute, which a rate limit may not allow.
+        - Index writes: 200 × 6.4 = 1,280 upserts a second, 64 percent of 2,000 before any query load, against 6.4 percent at today's 20 files a second. That capacity is shared with queries and cannot be added as fast, so watch it first.
+        - Between stages: when the index slows, embedded chunks wait in a durable queue, not in worker memory, and the embed stage slows down.
+
+        **Watch out for.** Scaling the embedder alone. The extra chunks then queue at the index, and search slows for every tenant at once.
+    # probe: failure
+    - q: "The embedding service is down for an hour during the bulk load. What should still work?"
+      level: Mid
+      a: |-
+        **Short answer.** Lane 1: deletes and permission changes need no embedding. Lanes 2 and 3 wait; lane 2 catches up first.
+
+        **Why.** Assume all 20 normal items a second are edits and the embedder returns at full speed. Lane 2 queues 20 × 3,600 = 72,000. Then it gets 48 a second (lane 3 keeps 12) while 20 arrive: 72,000 ÷ 28 = 2,570 seconds, 43 minutes.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 | Embedder fails | Edits stop appearing |
+        | 1 min | Embedder error rate pages | Same |
+        | 0 to 60 min | Lane 1 under 60 s | Deletes, revokes work |
+        | 60 min | Embedder back | Oldest edits appear |
+        | 103 min | Lane 2 clear; lane 3 back to 40 | Fresh edits |
+
+        An edit arriving at minute 60 waits 72,000 ÷ 48 = 25 minutes. The 5-minute target holds again from about minute 94, once fewer than 14,400 items (5 minutes of work) remain. Lane 3 loses 40 × 3,600 = 144,000 files, then 28 × 2,570 = 72,000 more: 216,000 ÷ 40 = 1.5 hours later.
+
+        **Watch out for.** Lane 1 sharing workers that block on embed calls. Give it its own.
+    # probe: correctness
+    - q: "A file from the bulk load is edited by its owner an hour later. The edit takes the fast lane and overtakes the original. What happens?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/index-freshness-and-updates]
+      a: |-
+        **Short answer.** If the bulk item carries the content it was handed hours ago, the old file overwrites the edit. Queue pointers, not content, and make every index write conditional on versions, for permissions too.
+
+        **Why.**
+
+        - Version 1 commits at 09:00; the edit commits version 2 at 10:00, indexed through lane 2 by 10:01. A bulk item holding the content writes version 1 over it hours later, and the edit vanishes from search.
+        - Instead an item holds only document id and version. The worker reads the current row, skips it if the index already holds that version, and otherwise writes only if newer. The version comes from the store's commit, not the lane or enqueue time.
+        - Permissions race the same way. At 10:30 the folder's list is tightened and lane 1 finds no chunks for the file; a bulk write with a list read earlier would restore revoked access until the crawl. So lane 1 first records the new list version for the document, and the bulk write, through the same one writer per document, is refused if its list is older and re-reads. Or chunks carry only an access-list id, as in the revoked-folder scenario.
+
+        **Watch out for.** Using arrival time at the index as the version. Lanes reorder arrivals, so arrival time cannot be trusted.
+    # probe: tradeoff
+    - q: "Why not throttle the upload at the door, say 1,000 files an hour per tenant?"
+      level: Mid
+      a: |-
+        **Short answer.** It protects the queue and makes the 2-million-file onboarding take 2,000,000 ÷ 1,000 = 2,000 hours, 83 days. Accept the files and schedule them instead.
+
+        **Why.** Refusing work moves the queue to the customer: their uploader must hold 2 million files, retry for 83 days and show progress itself. Accepted into lane 3, the same files finish in 13.9 hours at the spare 40 files a second, with an estimate the customer can see, and the lanes already stop them delaying anyone else. Accepting is cheap because the queue holds pointers, not files.
+
+        Keep a limit at the door only as an abuse cap, well above real onboarding, for example 10 million files a day per tenant, backed by storage quotas.
+
+        Throttling fits one place: when the shared index, not the pipeline, is the limit, pace bulk writes at the index, not at upload.
+
+        **Watch out for.** A per-hour limit set from average traffic. A normal tenant sends 20 × 3,600 ÷ 3,000 = 24 files an hour, so 1,000 looks generous until the first real onboarding.
