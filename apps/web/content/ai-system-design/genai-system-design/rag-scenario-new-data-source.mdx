@@ -43,7 +43,7 @@ There are two ways to bring a source into retrieval. **Indexing** copies its tex
 
 <StepCards>
   <StepCard n={1} title="Live only: 608 Slack calls a minute against a ceiling of 400+">
-    Real-time Search allows "10+ requests per minute" for most teams, "up to 400+" for larger ones, and 10 a minute per user. Every call over the limit is an answer without Slack.
+    Real-time Search allows "10+ requests per minute" for most teams, "up to 400+" for larger ones, with a user-level limit of 10 a minute. Every call over the limit is an answer without Slack.
   </StepCard>
   <StepCard n={2} title="Copy it: 20 days for an internal app, 2.7 years for a distributed one">
     A thread with replies costs one `conversations.replies` call. Brightpost's own app gets "50+ requests per minute"; since May 2025 a commercially distributed app outside the Marketplace gets 1 a minute and 15 objects. The GPUs need 2 hours.
@@ -199,7 +199,7 @@ Slack's reader lists are channels. Each conversation type maps to principals on 
 | Shared with another company | Not indexed | `channel_shared` event | Event seen: its chunks deleted |
 
 - **A channel is a synthetic group:** its members live in the principal store, so a join writes one row, not every chunk in the channel.
-- **Guests** "have access to only the channels that you specify", so they get those channels' principals, never `slack:members`. An unmapped Slack account gets no Slack principals.
+- **Multi-channel guests** "have access to only the channels that you specify" (single-channel guests can only access one channel), so they get those channels' principals, never `slack:members`. An unmapped Slack account gets no Slack principals.
 - **Snapshot memberships:** 12,000 private channels (illustrative) at `conversations.members`' "100+ per minute" take **2 hours**.
 
 <Callout tone="red" title="What breaks">
