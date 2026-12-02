@@ -1,0 +1,328 @@
+---
+title: "Onboarding a New Data Source"
+description: "Adding 4 million Slack threads to a live RAG archive: index or search live, capacity, permissions, chunking, evaluation strata and a staged launch."
+---
+
+The business asks to add Slack to the assistant: 4 million threads of decisions, incident notes and answers that never reached a document. This page is the decision and the runbook for Brightpost's archive (10 million documents, 64 million chunks, 1 million users).
+
+## Overview
+
+- **The situation:** 4.0M threads in public channels, private channels and direct messages (DMs). Slack's API limits, terms and permission model decide more of the design than the embedder does.
+- **Neither pure option fits.** Searching all of it live needs about **608 calls a minute** at peak, above the **400+** Slack documents for larger teams. Copying all of it is not on offer: an app's bot reads only conversations it belongs to, and the routes that read every DM are for compliance.
+- **The plan is a hybrid:** index public channels and the private channels that invite the app (3.6M threads, **7.2M chunks**); search DMs live as the user; leave shared channels with other companies out.
+- **Capacity:** **12.3 GB** a replica. In the main index that is 4 shards at 97% of their budget; in its own collection, 1 shard on **3 more nodes**, 86.4 USD a day.
+- **The bottleneck is the API, not the GPU:** **20 days** of thread calls against **2 GPU-hours** of embedding.
+- **Launch in stages:** a hidden backfill, persona tests, a Slack evaluation stratum, 2,000 internal users, an opt-in source filter, everyone; a kill switch per source throughout.
+
+<KeyIdea>Onboarding a source is decided by the source, not by your pipeline: its terms, rate limits and permission model say what may be copied, what must stay live and what fails closed, and a new stratum plus the old ones say whether users are better off with it.</KeyIdea>
+
+## Mental model
+
+- A library is offered a newsroom's archive: notes on open desks, notes in locked drawers, letters between two people.
+- The librarian catalogues the open desks, a drawer only when its owner hands over a key and a reader list, and never copies the letters; a reader who wants their own letters asks the newsroom to fetch them.
+- The notes go on their own shelf behind a sign that can close it in a minute. Notes are threads, keys are channel memberships, letters are DMs, the sign is the source flag.
+
+## Core concepts
+
+### Why it is more than a new connector
+
+- **On the help centre** a new source is a 50-article FAQ (illustrative): 150 chunks, a crawl in minutes, read by "everyone".
+- **At the archive** it is 4.0M threads with three kinds of reader list, weeks of API calls, a shard's worth of memory, and look-alikes competing with the 64M chunks already there.
+
+### Index it or search it live
+
+There are two ways to bring a source into retrieval. **Indexing** copies its text into your own index, with its permissions on every chunk. **Searching live** (federation) calls the source's own search API as the user at question time and merges what comes back. Step through the four parts of the decision.
+
+<AnimatedDiagram
+  spec="animated/rag/onb-index-or-live"
+  stepper
+  caption="Neither pure option fits: live search alone overruns Slack's documented ceiling and a copy cannot include DMs, so what the app may read in each kind of conversation decides what is indexed."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Live only: 608 Slack calls a minute against a ceiling of 400+">
+    Real-time Search allows "10+ requests per minute" for most teams, "up to 400+" for larger ones, and 10 a minute per user. Every call over the limit is an answer without Slack.
+  </StepCard>
+  <StepCard n={2} title="Copy it: 20 days for an internal app, 2.7 years for a distributed one">
+    A thread with replies costs one `conversations.replies` call. Brightpost's own app gets "50+ requests per minute"; since May 2025 a commercially distributed app outside the Marketplace gets 1 a minute and 15 objects. The GPUs need 2 hours.
+  </StepCard>
+  <StepCard n={3} title="Per conversation type: what the app can read decides what can be copied">
+    A bot token reads conversations the bot belongs to: every public channel once it joins, and only the private channels that invite it. DMs are readable only with each user's own token.
+  </StepCard>
+  <StepCard n={4} title="The verdict: a hybrid">
+    Index 3.6M threads, search DMs live when a question asks for them, keep channels shared with other companies out.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (the thread mix, reply share and Slack share are illustrative; the limits are Slack's)
+
+- Live demand: 40.5 retrievals a second at peak × 60 = 2,431 a minute; × 25% that need Slack (the enterprise case study's share) = **608 a minute**, 208 over 400.
+- DMs live only when asked (5% of questions): 2,431 × 5% = **122 a minute**, inside the larger-team limit, far over "10+".
+- Backfill: 3.6M threads × 40% with replies = **1.44M calls ÷ 50 = 28,800 minutes = 20.0 days**; history pages 3.6M ÷ 200 = 18,000 calls, **6 hours**.
+- Embedding: 3.6M × 2 chunks = 7.2M × 400 tokens = 2.88B ÷ 50,000 a GPU-second = **16 GPU-hours, 40 USD**.
+
+<Callout tone="red" title="What breaks">
+  Federation copied from a smaller company. The [Enterprise AI Assistant](/genai-system-design/case-studies/conversational-assistant-design) searches all of Slack live for 5,000 staff, about 6.3 calls a minute at peak. At 1 million users the same design meets 429s every peak minute and answers silently lose Slack. Fix: size the live path from your own peak; index the bulk.
+</Callout>
+
+### Who builds the app changes what is allowed
+
+- **Slack's API terms** (effective 10 October 2025): "As the provider of an Application offered for use outside your organisation, you may not" train a large language model on API data or "bulk export Slack message and file data except where expressly allowed by an additional agreement". Through its search APIs a "third-party Application provider" "may not create persistent copies, archives, indexes or long-term data stores of other organisations' API Data".
+- **So the hybrid is open to Brightpost's own internal app over its own workspace**, which these clauses do not describe. A vendor's assistant meets them, and the 1-a-minute limit. Counsel reads the terms and your Slack agreement before the backfill.
+- **The routes that read every DM are for compliance:** exports of private channels and DMs need Business+ or Enterprise and an application, and the Discovery API "may only be used for security and compliance use cases".
+
+### Go or no-go
+
+<Compare caption="What must hold before a new source is onboarded, how to measure it, and the bar. Thresholds are illustrative.">
+
+| Signal | Measure | Onboard when |
+| --- | --- | --- |
+| Demand | Labelled failures whose answer was in Slack | At least 3% of searched questions |
+| Terms | API terms, your agreement, the employee privacy notice | Counsel signs off on what is copied |
+| Permissions | Each conversation type mapped | Every type maps to principals or nobody |
+| Capacity | Memory a replica against the shard budget | A plan before the budget is passed |
+| Quality | Paired recall on every stratum, plus a new one | No old stratum measurably worse |
+| Ownership | An owner and an on-call for the connector | Someone answers when the cursor stalls |
+
+</Compare>
+
+### If the new source were a SharePoint estate
+
+- **Limits are per app per tenant, in resource units (RU):** a delta query with a token costs 1, a multi-item query 2, any permission operation 5; above 50,000 licences an app gets 6,000,000 RU a day. The case study's backfill of 2.4M files, 3,024,000 RU, takes **0.5 days** at that tier: hours, where Slack takes weeks.
+- **Permissions inherit** from the site until sharing breaks inheritance ([Role-Based Access in RAG](/ai-system-design/genai-system-design/role-based-access-in-rag)). The runbook below stays the same.
+
+## Architecture
+
+### The target design
+
+- **An internal Slack app** whose bot joins public channels and is invited to private ones. It reads with `conversations.history` and `conversations.replies` and subscribes to message and membership events.
+- **A connector** that builds one document per thread, drops noise, redacts personal data and attaches the channel's principals ([Data Sources & Connectors](/ai-system-design/genai-system-design/data-sources-connectors)).
+- **Its own collection.** The search service queries it and the main index with one principal filter, fuses the lists and reranks the top 100 as today ([Hybrid Search & Re-ranking](/ai-system-design/genai-system-design/hybrid-search-and-reranking)).
+- **A live path for DMs:** when a user who has authorised the app asks about their own conversations, Real-time Search runs with that user's token. Nothing is stored beyond the conversation.
+
+### The launch: six stages behind one flag
+
+Every stage changes only who the search service sends to the Slack collection. Step through the six; the boxes never move.
+
+<AnimatedDiagram
+  spec="animated/rag/onb-launch"
+  stepper
+  caption="Slack lives in its own collection behind a per-source flag, so each stage changes only who is sent to it, and switching it off takes seconds with no re-index."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Backfill into a hidden collection">
+    The connector fills the collection, newest threads first, while events keep it current from day 0. The flag is off: no user query reads it.
+  </StepCard>
+  <StepCard n={2} title="Permissions check">
+    Channel memberships load into the principal store. Persona tests probe canary channels: a private one only one persona belongs to, a public one a guest was never added to.
+  </StepCard>
+  <StepCard n={3} title="Evaluation with Slack on">
+    The 200 new Slack cases and the 1,200 existing ones run through search with Slack switched on. Users still see answers without Slack.
+  </StepCard>
+  <StepCard n={4} title="Internal users">
+    The flag lists 2,000 staff who report bad answers. Their thumbs-down and abstentions are compared with everyone else's.
+  </StepCard>
+  <StepCard n={5} title="An opt-in source filter">
+    Anyone can switch Slack on for their own questions, a larger sample that chose it.
+  </StepCard>
+  <StepCard n={6} title="General, with a kill switch">
+    Slack is on for everyone. The flag stays: switched off, it takes Slack out of every query within 30 seconds, while the connector keeps the collection current.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (calendar, group size, message volume and the 30 seconds illustrative)
+
+- Newest first: if threads span 3 years, the last 90 days are 90 ÷ 1,095 = 8% of the backfill, **1.6 days** of the 20.
+- Internal stage: 2,000 of 1,000,000 users, **0.2%** of traffic, from day 7. Opt-in from day 21, when the backfill ends; everyone from **day 28**.
+- Event load: 60,000 messages a day with 15% in the busiest hour is 9,000 events an hour, under the Events API's cap of "30,000 per workspace/team per app per 60 minutes".
+
+<Callout tone="red" title="What breaks">
+  A kill switch that misses the caches. The flag removes Slack from search, but the answer cache serves 30 more minutes of answers built from a thread that leaked a salary. Fix: put the enabled sources in every cache key beside the access scope, so switching off also misses those entries ([Semantic Caching](/ai-system-design/genai-system-design/semantic-caching)).
+</Callout>
+
+## Technical mechanics
+
+### The runbook
+
+Each step has one owner, a check that must pass before the next step starts, and a way back.
+
+| # | Step | Owner | Check to pass | Rollback point |
+| --- | --- | --- | --- | --- |
+| 1 | Clear terms and scope | Product owner, counsel | Terms read; privacy notice updated; channel denylist agreed | Nothing has changed |
+| 2 | Create the app and the collection | Connectors team | Admin grants the scopes; collection created; flag off | Uninstall the app; drop the collection |
+| 3 | Backfill, events on | Connectors team | Thread counts per channel match Slack's; cursor age under 5 minutes | Pause; resume from each channel's cursor |
+| 4 | Permissions | Security, search team | Every chunk has principals; persona and canary suite finds 0 leaks | Delete the failing channels' chunks |
+| 5 | Evaluation | Evaluation owner | Slack stratum on target; no old stratum measurably worse | Flag stays off; tune the weighting |
+| 6 | Internal | Search team | Thumbs-down, abstentions and p95 no worse than the rest | Empty the internal list |
+| 7 | Opt-in filter | Search team, on-call | The same guardrails on the larger sample | Hide the toggle |
+| 8 | General | On-call | Paging alerts quiet for 7 days | The kill switch |
+| 9 | Steady state | Connectors team | Daily id reconcile; membership sync under 1 hour old | The kill switch; drop the collection |
+
+### Capacity, before and after
+
+The archive's index was sized for 64M chunks. Compare the shards before and after, and the two ways to place Slack.
+
+<AnimatedDiagram
+  spec="animated/rag/onb-capacity"
+  stepper
+  caption="Slack fits the main index only by spending its last headroom, so it gets its own collection: the same 3 extra nodes as a re-shard, without rebuilding 64M chunks, and a source that can be switched off on its own."
+/>
+
+**How to read it:**
+
+- Each slot is one shard's 32 GB budget on a 64 GB node: coloured is used, grey is free, to scale.
+- A Slack chunk costs the same 1,352 B in memory as any other: INT8 vector, graph links, filter fields. Postings add the rest.
+- In the main index the shards end at 97%, so the next growth means re-sharding 71.2M chunks under load. In its own collection the main index is untouched and Slack has room.
+
+**The numbers:** (from the scale example's bytes per chunk)
+
+- Slack: 7.2M × 1,352 B = **9.7 GB**; postings 3.6M × 600 tokens × 4 B × 30% = **2.6 GB**; **12.3 GB** a replica.
+- One index: 112.1 + 12.3 = **124.4 GB**, ceil(124.4 ÷ 32) = 4 shards of **31.1 GB**; 5 shards hold 24.9 GB (78%) on 15 nodes.
+- Own collection: 1 shard of 12.3 GB (39%) × 3 replicas = 3 nodes × 1.20 USD × 24 = **86.4 USD a day**, about 2,600 USD a month.
+
+After launch (illustrative): 6,000 new threads a day and 4,000 that gain a reply or edit, each re-chunked whole: 10,000 × 2 = **20,000 chunks a day**, 8M tokens, **0.04 GPU-hours**. Events are pushed, so they cost no API calls.
+
+### Permissions: from channels to principals
+
+Slack's reader lists are channels. Each conversation type maps to principals on its chunks ([Role-Based Access in RAG](/ai-system-design/genai-system-design/role-based-access-in-rag) shows the filter that reads them), or to nobody.
+
+| Conversation | Principals on its chunks | Kept current by | Fails closed when |
+| --- | --- | --- | --- |
+| Public channel | `slack:members` (full members) and `slack:ch:<id>` | `channel_convert_to_private`, `channel_shared` events | Made private: hidden until its members load |
+| Private channel, app invited | `slack:ch:<id>` only | `member_joined_channel`, `member_left_channel`; hourly reconcile | Membership over 1 hour old, or the bot removed |
+| DM, group DM | Not indexed | Live search with the user's own token | User has not authorised the app: no DM results |
+| Shared with another company | Not indexed | `channel_shared` event | Event seen: its chunks deleted |
+
+- **A channel is a synthetic group:** its members live in the principal store, so a join writes one row, not every chunk in the channel.
+- **Guests** "have access to only the channels that you specify", so they get those channels' principals, never `slack:members`. An unmapped Slack account gets no Slack principals.
+- **Snapshot memberships:** 12,000 private channels (illustrative) at `conversations.members`' "100+ per minute" take **2 hours**.
+
+<Callout tone="red" title="What breaks">
+  A channel made private after the backfill. Its chunks still carry `slack:members`, so all 1 million users can read a channel that 40 people now may. Fix: treat `channel_convert_to_private` as a revocation: drop `slack:members` from the channel's chunks within seconds, then add members once `conversations.members` has loaded them.
+</Callout>
+
+### Content: what one chunk is
+
+- **The thread is the unit:** messages in order with author and time, split at message boundaries near 400 tokens, each chunk opening with the parent message (cut to 100 tokens) so a reply keeps its question. Unthreaded messages in one channel within 15 minutes form one unit (illustrative).
+- **Metadata:** source, channel id and type, thread timestamp, last message time, reply count; names and permalinks stay in the database, inside the 200 B budget.
+- **Noise:** drop `bot_message` ("A message was posted by an integration") except allowlisted bots, join and leave notices, emoji-only and "+1" replies, and `thread_broadcast` copies.
+- **Duplicates:** the archive's 3.0M chat exports may hold old Slack exports. Match on channel id and message timestamp, else a hash of normalised text, and keep the connector's copy: it carries live permissions. A pasted file link is indexed as words; the file comes through its own connector.
+- **Personal data:** run a detector such as Presidio on every chunk and redact; its README warns "there is no guarantee that Presidio will find all sensitive information", so the channel denylist from runbook step 1 still applies. Treat the text as untrusted ([Prompt Injection & Jailbreaks](/ai-system-design/genai-system-design/prompt-injection-and-jailbreaks)).
+
+<Callout tone="red" title="What breaks">
+  A reply to a two-year-old thread is embedded alone. The chunk says "yes, still true", and the question it answers sits in another chunk that is never retrieved with it. Fix: on any message event, rebuild the whole thread, upsert chunks with ids from the thread timestamp and chunk number, and delete chunk ids the new build no longer has.
+</Callout>
+
+### Quality: a new stratum, and the old ones must hold
+
+- **A Slack stratum:** 200 cases from logged questions whose answer lives in Slack, with personas, private-channel cases and look-alike unanswerables ([RAG Test Sets & Synthetic Data](/ai-system-design/genai-system-design/rag-test-sets-and-synthetic-data)). At a rate of 0.90, 1.96 × √(0.09 ÷ 200) = **±4.2 points**.
+- **Every old stratum, paired:** the same 1,200 cases with Slack off and on, compared question by question. With the per-question spread of the embedding switch, a 200-case source has a margin of **±0.034** on recall@5. The gate: no source's interval wholly below zero.
+- **Look-alikes are the risk:** a thread asking "is the supplier contract's notice period 60 days?" shares the clause's words and outranks it.
+
+**The numbers:** (recall changes and weights illustrative)
+
+- First run: contracts **−0.045 ± 0.034**, wholly below zero, so the gate fails. Every other source is inside its margin.
+- Fix: weight Slack's ranks by 0.5 in reciprocal rank fusion (RRF, k = 60): a Slack chunk at rank 1 scores 0.5 ÷ 61 = 0.0082, the same as a document at rank 62; and allow at most 2 Slack chunks among the prompt's 5.
+- Second run: contracts **−0.005 ± 0.034**, passing; the Slack stratum falls from 0.86 to 0.83, still above its 0.80 bar.
+- Citations show the thread's date; the prompt prefers a document over a chat when they disagree.
+
+## Trade-offs
+
+<Compare caption="Five choices when onboarding Slack to the archive, with this page's numbers.">
+
+| Decision | Option A | Option B | Guidance |
+| --- | --- | --- | --- |
+| Index or live | Index: 7.2M chunks, 20 days of calls, permissions copied | Live: no copy, 608 calls a minute against 400+ | Index the bulk; live where the app may not copy or the load is small |
+| Who builds the connector | Your own internal app: 50+ calls a minute | A distributed app outside the Marketplace: 1 a minute | Your own app for your own workspace, after counsel reads the terms |
+| Where the chunks live | Main index: re-shard to 5, 15 nodes | Own collection: 1 shard, 3 more nodes | Own collection: the same nodes, no rebuild, its own off switch |
+| Ranking | Slack weighted like any source | Slack ranks × 0.5, at most 2 of 5 chunks | Weight until every old stratum passes |
+| Launch | Everyone at once | Internal, opt-in, general, flag kept | Staged; the flag stays as the kill switch |
+
+</Compare>
+
+## Production systems
+
+Each checked at its source on 2 December 2026:
+
+- **Slack Web API:** limits are counted "per method, per workspace"; a 429 carries `Retry-After`.
+- **Slack Events API:** an event not acknowledged within three seconds is retried up to three times, and subscriptions are disabled when more than 95% of deliveries fail in an hour, so a daily reconcile catches what an outage drops.
+- **Slack Real-time Search** (`assistant.search.context`) reads private channels, DMs and group DMs with a user token only (`search:read.private`, `search:read.im`, `search:read.mpim`).
+- <TechIcon id="ai/microsoft" /> **SharePoint Online** meters each app per tenant from 1,200,000 to 6,000,000 RU a day by licence count. **Presidio** (Microsoft, MIT licence) detects personal data with named-entity models, patterns and checksums.
+- The [Enterprise AI Assistant](/genai-system-design/case-studies/conversational-assistant-design) case study makes the opposite call for 5,000 staff: all of Slack live, about 6.3 calls a minute at peak.
+
+## Failure modes & pitfalls
+
+- **Live search sized for a smaller company.** Symptom: answers silently lose Slack at peak. Fix: size the live path from your peak; index the bulk.
+- **A connector that guesses permissions.** Symptom: a channel made private or shared stays readable. Fix: map every type to principals or nobody; treat conversion and sharing events as revocations.
+- **Old strata never re-run.** Symptom: contract questions cite chat about the contract. Fix: paired runs on every stratum; weight and cap the new source.
+- **Replies embedded alone, caches outside the switch.** Symptoms: chunks that answer nothing; Slack answers after switch-off. Fix: rebuild whole threads; enabled sources in every cache key.
+- **The backfill on the live queue.** Symptom: lag on every other source. Fix: its own lane ([Index Freshness & Updates](/ai-system-design/genai-system-design/index-freshness-and-updates)).
+
+## Interview framework
+
+How to answer "You are asked to add 4 million Slack threads to a live RAG assistant. Walk me through it":
+
+1. **Index or live, per conversation type:** what the API may read, rate limits, terms; DMs live as the user.
+2. **Size it:** 7.2M chunks, 12.3 GB a replica, 3 nodes; 20 days of API calls, 2 GPU-hours.
+3. **Permissions:** channels to principals, guests, shared channels; unknown fails closed.
+4. **Content:** threads as units, noise, duplicates, personal data.
+5. **Quality:** a 200-case stratum, paired runs on every old one, source weighting.
+6. **Launch:** hidden backfill, persona tests, evaluation, internal, opt-in, general; a kill switch.
+
+**What interviewers listen for:** a decision per conversation type, permissions that fail closed, the old strata re-measured.
+
+**Red flags:** "export everything and embed it", one service account that reads every DM, no way to switch the source off.
+
+## Further reading
+
+- [Rate-limit changes for non-Marketplace apps (Slack, 2025)](https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps) · [Slack API Terms of Service](https://slack.com/terms-of-service/api) · [Web API rate limits](https://docs.slack.dev/apis/web-api/rate-limits)
+- [conversations.history](https://docs.slack.dev/reference/methods/conversations.history) · [conversations.replies](https://docs.slack.dev/reference/methods/conversations.replies) · [conversations.members](https://docs.slack.dev/reference/methods/conversations.members) · [conversations.join](https://docs.slack.dev/reference/methods/conversations.join) · [assistant.search.context](https://docs.slack.dev/reference/methods/assistant.search.context/)
+- [Events API](https://docs.slack.dev/apis/events-api/) · [message events and subtypes](https://docs.slack.dev/reference/events/message) · [member_joined_channel](https://docs.slack.dev/reference/events/member_joined_channel) · [channel_convert_to_private](https://docs.slack.dev/reference/events/message/channel_convert_to_private) · [channel_shared](https://docs.slack.dev/reference/events/channel_shared)
+- [Export your workspace data](https://slack.com/help/articles/201658943-Export-your-workspace-data) · [Slack's Discovery APIs](https://slack.com/intl/en-gb/help/articles/360002079527-A-guide-to-Slack's-Discovery-APIs) · [Data management in Slack Connect](https://slack.com/intl/en-nz/help/articles/115004152843-How-data-management-features-apply-to-Slack-Connect) · [Guest roles](https://slack.com/intl/en-sg/help/articles/202518103-Understand-guest-roles-in-Slack)
+- [Avoid getting throttled or blocked in SharePoint Online (Microsoft)](https://learn.microsoft.com/en-us/sharepoint/dev/general-development/how-to-avoid-getting-throttled-or-blocked-in-sharepoint-online) · [Presidio (GitHub)](https://github.com/microsoft/presidio)
+- Related pages: [RAG at Scale](/ai-system-design/genai-system-design/rag-at-scale) · [Data Sources & Connectors](/ai-system-design/genai-system-design/data-sources-connectors) · [Document Processing & Chunking](/ai-system-design/genai-system-design/document-processing-chunking) · [Metadata Extraction & Enrichment](/ai-system-design/genai-system-design/metadata-extraction-and-enrichment) · [Scaling Vector Search](/ai-system-design/genai-system-design/vector-search-at-scale) · [Access Control & Multi-Tenancy in RAG](/ai-system-design/genai-system-design/rag-access-control-multi-tenancy) · [Changing the Embedding Model in Production](/ai-system-design/genai-system-design/rag-scenario-embedding-model-change)
+- The other production scenarios: [Changing the Embedding Model](/ai-system-design/genai-system-design/rag-scenario-embedding-model-change), [Upgrading the Answer Model or Prompt](/ai-system-design/genai-system-design/rag-scenario-llm-upgrade), [Migrating the Vector Store](/ai-system-design/genai-system-design/rag-scenario-vector-store-migration), [A Document Must Disappear Everywhere](/ai-system-design/genai-system-design/rag-scenario-document-deletion)
+
+<InterviewQuestions>
+  <InterviewQuestion question="Should a RAG assistant index a source like Slack or search it live through the source's API?" category="Trade-offs" level="Mid">
+    - It depends on what the API lets the app read, its rate limits, the provider's terms and the freshness you need, so I decide per conversation type rather than for the whole source.
+    - Live search keeps the source's own permissions and needs no copy, but every question spends rate limit and adds latency. In the example a quarter of peak questions would need about 600 calls a minute, above the documented ceiling of 400 or more.
+    - Indexing gives fast filtered search under your own control, but you must copy permissions, deletes and edits and keep them current.
+    - For Slack I would index public channels and private channels that invite the app, search DMs live with the user's token, and leave channels shared with other companies out at launch.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do you map Slack's permission model onto chunks in a vector index?" category="Architecture" level="Senior">
+    - Each channel becomes a synthetic group principal whose members live in the principal store, loaded from the members list and kept current by join and leave events plus an hourly reconcile.
+    - Public channel chunks also carry a principal for full workspace members, which guests never get, because guests only see channels they were added to.
+    - DMs are not indexed; they are searched live with the user's own token.
+    - Everything unknown fails closed: an unmapped Slack account gets no Slack principals, a channel made private loses the all-members principal at once, a channel shared with another company is deleted from the index, and a stale membership hides the channel.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do you estimate the capacity cost of adding a new source to a large vector index?" category="Scaling" level="Mid">
+    - Count chunks from the documents and the chunker: 3.6 million threads at two chunks each is 7.2 million chunks.
+    - Multiply by the bytes each chunk keeps in memory, here 1,352 for an INT8 vector, graph links and filter fields, and add keyword postings: about 12.3 GB a replica.
+    - Compare with the shard budget. In the example the main index would sit at 97% of its budget, so the choice is a re-shard to five shards or a separate collection on three more nodes, about 86 US dollars a day either way.
+    - Then price the backfill by its real bottleneck, which for Slack is 20 days of API calls, not 2 hours of GPU time.
+  </InterviewQuestion>
+  <InterviewQuestion question="A new source made answers worse for questions about an existing source. What happened, and how do you catch it before launch?" category="Evaluation" level="Senior">
+    - The new chunks are look-alikes: a chat thread that asks about a contract clause shares its words and can outrank the clause itself, so recall on contract questions falls even though nothing in the contract changed.
+    - Before launch I run every existing stratum with the source off and on and compare question by question, with a margin per stratum, and block the launch if any interval sits wholly below zero.
+    - The fixes are source weighting in fusion, a cap on how many chunks one source can place in the prompt, and a prompt rule to prefer documents over chat, then the paired run again.
+    - The new source also gets its own stratum of about 200 cases so its own quality is measured.
+  </InterviewQuestion>
+  <InterviewQuestion question="How would you launch a new data source to a million users so you can undo it quickly?" category="Architecture" level="Mid">
+    - Backfill into a separate collection that no query reads, with a per-source flag off.
+    - Then run persona tests with canary channels and the evaluation set with the source on, then open it to an internal group, then an opt-in filter, then everyone.
+    - The flag stays as a kill switch that removes the source from every query within seconds without a re-index, while the connector keeps the collection current.
+    - The set of enabled sources goes into every cache key, so switching the source off also stops cached answers built from it.
+  </InterviewQuestion>
+  <InterviewQuestion question="What makes chat data harder to chunk than documents?" category="Concepts" level="Junior">
+    - Meaning is spread over many short messages: a reply such as "yes, still true" is useless without the question above it, so the thread, not the message or a fixed window, is the unit.
+    - I join a thread's messages in order with author and time, split at message boundaries, and repeat the parent message at the top of each chunk.
+    - Much of chat is noise: bot posts, join notices, emoji-only replies and broadcast copies of replies, which I filter out.
+    - Chat also changes after the fact, so any new reply or edit rebuilds the whole thread's chunks, and it holds personal data that needs detection and redaction.
+  </InterviewQuestion>
+</InterviewQuestions>

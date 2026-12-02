@@ -218,6 +218,9 @@ Three of these page someone, because users feel them within minutes: the share o
 
 ### Changing a running system
 
+The production scenarios walk the common changes end to end: [the embedding model](/ai-system-design/genai-system-design/rag-scenario-embedding-model-change), [the answer model or prompt](/ai-system-design/genai-system-design/rag-scenario-llm-upgrade), [the vector store](/ai-system-design/genai-system-design/rag-scenario-vector-store-migration), [a document that must disappear](/ai-system-design/genai-system-design/rag-scenario-document-deletion) and [a new data source](/ai-system-design/genai-system-design/rag-scenario-new-data-source).
+
+
 - **Version everything** an answer depends on (index, embedding model, reranker, prompt, model) and put the versions on every span ([LLMOps and Observability](/ai-system-design/genai-system-design/llmops-observability)).
 - **Shadow first:** copy live questions to the new index or prompt, compare recall, groundedness, latency and cost, show users nothing. **Then canary** a few percent, with the release gate the old version passed.
 - **Rollback is a pointer switch:** keep the old index serving until the new one has passed, and move an alias back if the canary fails ([Rollback & Blue-Green Deployment](/ai-system-design/genai-system-design/rollback-blue-green-deployment)). A re-embedded index cannot be rolled back by editing it in place.

@@ -228,7 +228,7 @@ From each product's documentation. All filter on metadata; they differ in how ke
 
 ### What is hard to change, and what is not
 
-- **The embedding model is the expensive choice.** Its vectors only compare with its own, so a switch re-embeds every chunk: 64M × 400 = **25.6 billion tokens**, 142.2 GPU-hours self-hosted or 25,600 × the price per million tokens on an API, with both indexes running side by side meanwhile.
+- **The embedding model is the expensive choice** ([Changing the Embedding Model](/ai-system-design/genai-system-design/rag-scenario-embedding-model-change) walks the switch). Its vectors only compare with its own, so a switch re-embeds every chunk: 64M × 400 = **25.6 billion tokens**, 142.2 GPU-hours self-hosted or 25,600 × the price per million tokens on an API, with both indexes running side by side meanwhile.
 - **Dimensions set the bill.** At float32, 64M vectors take 262.1 GB at 1,024 dimensions and 64M × 3,072 × 4 B = **786.4 GB** at 3,072 (OpenAI's large model, uncut). pgvector indexes `vector` only up to 2,000 dimensions; above that it needs `halfvec` or binary quantisation.
 - **The system of record is the other hard choice:** every index is rebuilt from it, so moving it is a data migration.
 - **The reranker and the LLM are cheap to change** behind an interface: a gateway for models, one `rerank(question, chunks)` function. Run the evaluation set before switching.
