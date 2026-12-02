@@ -32,7 +32,7 @@ A language model reads its instructions and its data as one stream of text.
 
 ### Direct injection and jailbreaks
 
-- The OWASP Top 10 for LLM Applications (2025) lists prompt injection first (LLM01).
+- The OWASP Top 10 for LLM Applications lists prompt injection first (LLM01) in both the 2025 and the current 2026 edition.
 - It defines **direct** injection as a user's own input changing the model's behaviour, and calls a **jailbreak** a form of prompt injection in which the attacker tries to make the model ignore its safety rules altogether.
 - At the level a defender needs, direct attacks come in a few families: telling the model its earlier instructions no longer apply; wrapping a forbidden request in role-play or fiction; hiding it in an encoding, another language or odd formatting; and escalating slowly over many turns so no single message looks bad.
 - Model providers train against each family, and attackers find new phrasings.
@@ -64,7 +64,7 @@ A language model reads its instructions and its data as one stream of text.
 - A language model has no second channel. The system prompt, the customer's message and a retrieved web page all arrive as tokens in one sequence, and the model decides from their content alone which ones to obey.
 - Greshake et al. put it as applications that "blur the line between data and instructions".
 - Delimiters, warnings and classifiers all make obeying the wrong text less likely, never impossible, and an attacker can retry thousands of variations against a filter that is right 99 % of the time.
-- OWASP's own guidance says it is unclear whether fool-proof prevention exists.
+- OWASP's 2026 guidance says "no reliable prevention mechanism exists today" and asks for its controls to be applied as defence in depth, "since no single control is sufficient".
 - So the design rule is to **assume the model will sometimes be fooled** and make sure a fooled model cannot do much harm.
 
 ## Architecture
@@ -204,7 +204,7 @@ A language model reads its instructions and its data as one stream of text.
 
 ## Further reading
 
-- [OWASP Top 10 for LLM Applications 2025: LLM01 Prompt Injection](https://genai.owasp.org/llmrisk/llm01-prompt-injection/)
+- [OWASP Top 10 for LLM Applications 2026: LLM01 Prompt Injection](https://genai.owasp.org/llm2026/llm012026-prompt-injection/) · [2025 edition](https://genai.owasp.org/llmrisk/llm01-prompt-injection/) · RAG-specific threats: [RAG Security & Red Teaming](/ai-system-design/genai-system-design/rag-security-and-red-teaming)
 - [Not What You've Signed Up For: Compromising Real-World LLM-Integrated Applications with Indirect Prompt Injection (Greshake et al., 2023)](https://arxiv.org/abs/2302.12173)
 - [Defending Against Indirect Prompt Injection Attacks With Spotlighting (Hines et al., 2024)](https://arxiv.org/abs/2403.14720)
 - [AgentDojo: A Dynamic Environment to Evaluate Prompt Injection Attacks and Defenses for LLM Agents (Debenedetti et al., 2024)](https://arxiv.org/abs/2406.13352)
