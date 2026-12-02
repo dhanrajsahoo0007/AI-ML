@@ -1,0 +1,20 @@
+title: Team-draft interleaving of two retrievers in one prompt
+alt: >-
+  A figure in five steps for the question "How do I reset my password if I lost my phone?". Step 1: two ranked lists
+  of five help-centre chunks. Retriever A, the current index, in violet: Change your password, Reset a forgotten
+  password, Update your phone number, Lost phone: use a backup code, Set up two-factor sign-in, with two of the chunks
+  the answer needs shaded. Retriever B, with new embeddings, in pink: Reset a forgotten password, Lost phone: use a
+  backup code, No backup codes: verify your ID, Change your password, Locked out after failed sign-ins, with three
+  needed chunks shaded. Step 2: team-draft interleaving fills a five-chunk prompt, a coin per round deciding who picks
+  first: round 1 B takes Reset a forgotten password and A takes Change your password; round 2 A takes Update your phone
+  number and B takes Lost phone: use a backup code; round 3 B takes No backup codes: verify your ID. Each row is tagged
+  with its team. Step 3: the answer cites chunks 1, 4 and 5, and the user clicks the citation of chunk 4, which is
+  highlighted. Step 4: the click goes to team B, so B wins this question 1 to 0. Step 5: over 10,000 questions with a
+  click, B wins 4,600, A wins 4,000 and 1,400 are ties, giving a preference of plus 0.03 for B and a z of 6.5; a
+  footnote explains the coin rule and says B's ranking and the tally are illustrative.
+caption: >-
+  Both retrievers fill one prompt, so the same user on the same question judges both; a click on a citation is credited
+  to the retriever that picked that chunk.
+tags: [rag, evaluation, experimentation, retrieval, genai]
+source: original
+created: 2026-12-01

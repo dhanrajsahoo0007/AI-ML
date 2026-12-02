@@ -1,0 +1,326 @@
+---
+title: "Online Evaluation & User Feedback for RAG"
+description: "Evaluating a live RAG system: user signals and their biases, sampled judging, A/B tests and interleaving, drift, review queues and privacy-safe logs."
+---
+
+The golden set says a change is safe to ship; live traffic says whether the system still answers well a month later, on questions nobody wrote down. This page runs that second loop for Brightpost's document archive. [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation) is the overview; [Online / Production Evaluation](/ai-system-design/genai-system-design/online-production-evaluation) is the general method.
+
+## Overview
+
+- **Signals come in two kinds.** Explicit ones (thumbs, reports) are clear and rare: about **21,000 a day** in 1,000,000 questions (illustrative rates). Implicit ones (citation clicks, copies, re-asks, escalations) are **13 times** as common and ambiguous.
+- **Every signal is biased.** Thumbs come from a self-chosen few; the first citation is clicked because it is first; leaving can mean the answer was enough.
+- **The judged sample measures the rate; the signals find the failures.** A random **1%** (10,000 answers, **65 USD** a day) gives the trend; flagged answers fill the review queue.
+- **Experiments need a metric with enough events.** A half-point fall in the re-ask rate needs about **34,000** questions an arm; a tenth off the thumbs-down rate needs **247,000**. **Interleaving** compares two retrievers inside one answer and needs far fewer.
+- **Questions, documents and the embedding model drift**, each with its own monitor.
+- **Every reviewed failure goes somewhere:** the golden set, a document owner's content-gap report, or the judge's calibration set. Logs keep the asker's access scope and expire.
+
+<KeyIdea>Online evaluation of RAG pairs an unbiased judged sample, which says how good the system is, with biased user signals, which say where to look; every failure people review is routed to the fix it needs, and the logs that feed it obey the same permissions as the documents.</KeyIdea>
+
+## Mental model
+
+- A city runs a bus network. A few riders fill in complaint forms: clear, rare, and written by the angriest riders.
+- Every card tap is recorded: abundant, but a short ride can mean a good bus or a rider who gave up.
+- Inspectors ride a random set of buses each day. Their reports are the only fair measure of how the network is doing.
+- To compare two timetables, the city alternates both on one street on one day and counts which buses riders pick.
+- Each problem goes to whoever can fix it: the driver, the planner or the road authority.
+
+## Core concepts
+
+On the help centre (3,600 chunks) a person can read every thumbs-down the day it arrives. The archive ([RAG at Scale](/ai-system-design/genai-system-design/rag-at-scale)) answers 1,000,000 questions a day, 700,000 of them after a search, so reading has to be chosen, and the choice is where bias gets in.
+
+### Explicit and implicit signals
+
+Compare the length of each bar with how much the row on its right lets you conclude.
+
+<AnimatedDiagram
+  spec="animated/rag/online-signals"
+  stepper
+  caption="The clearest signals are the rarest and every signal is biased in its own way, so signals choose what people review, and only the random judged sample says how often the system fails."
+/>
+
+**How to read it:**
+
+- Step 1: **explicit** signals are a user saying something on purpose: clear about the mood, vague about the cause.
+- Step 2: **implicit** signals are logged behaviour: far more answers, and none a label on its own.
+- Step 3 names what else each can mean; the next section gives the evidence.
+- Step 4 is the judged sample, chosen by a coin, not by the user.
+
+**The numbers:** (response rates illustrative; traffic and judge cost from the scale example)
+
+- Explicit: 14,000 + 6,000 + 1,000 = **21,000** a day, 2.1% of questions.
+- Implicit: 56,000 + 150,000 + 60,000 + 15,000 = **281,000**, 13.4 times as many.
+- Reading every thumbs-down at 2 minutes each: 6,000 × 2 = 12,000 minutes, **200 hours a day**.
+- If the judge finds 9% of answers failing (illustrative), that is 90,000 a day; 6,000 thumbs-downs could flag at most 6,000 ÷ 90,000 = **6.7%** of them.
+
+### What each signal means in a RAG system
+
+- **Thumbs.** The rate tracks who bothers as much as quality, and a thumbs-down can mean a wrong answer, a stale document or a disliked policy. Offer reason chips that map to stages: "wrong", "out of date", "not what I asked", "no source".
+- **Citation clicks.** Joachims et al. (SIGIR 2005) found clicks "informative but biased": a **trust bias** sends more clicks to highly ranked links even when they are less relevant, and a **quality bias** makes a click depend on the other results shown. A click can also mean doubt. Compare clicks only at the same position.
+- **Re-asks.** Hassan Awadallah et al. (CIKM 2013) found that "a similar query issued within a time interval that is short enough (such as five minutes) implies dissatisfaction", and that the next query predicted satisfaction better than clicks. Detect re-asks by question-embedding similarity within a session; a rewrite after an abstention is the clearest retrieval-miss signal there is.
+- **Leaving without action.** Li, Huffman and Tokuda (SIGIR 2009) define **good abandonment**: the need was met on the results page, with no click, which is what a RAG answer is for. In a 2026 study of generative AI search, Hwang et al. report that "53.2% of abandonments were successful and 6.5% of clicked queries were unsuccessful".
+- **Escalation** is the strongest failure sign, except where a person is always needed (a refund approval). **Copy** is common and ambiguous.
+
+### Joining a signal to its trace
+
+Log, per answer: the trace id, the question, the chunk ids with their document versions, the index, prompt and model versions, and the asker's access scope. Without chunk ids, nobody can tell whether retrieval or generation failed.
+
+<Callout tone="red" title="What breaks">
+  A team trains the reranker on citation clicks. Rank 1 gets the most clicks because it is rank 1, the model learns to keep whatever is already first, and recall@5 on the golden set falls while clicks rise. Fix: treat clicks as relative preferences between results the user saw, randomise order on a small slice, or compare rankers by interleaving (below).
+</Callout>
+
+## Architecture
+
+The hub's two-loop figure sketches the online half. Follow one answer from the user to the place its failure gets fixed.
+
+<AnimatedDiagram
+  spec="animated/rag/online-loop"
+  stepper
+  caption="Signals and a random sample feed one judge and one review queue, and each reviewed failure goes to the fix it needs: a golden question for the team, or a content-gap report for the document's owner."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Serve, and log with the access scope">
+    Each answer is logged with its chunk ids, versions and the asker's access scope; signals join it by trace id. Everything after reads this log.
+  </StepCard>
+  <StepCard n={2} title="Redact before anyone reads">
+    Names, emails and account numbers are replaced before a judge or a person sees the trace. Presidio's documentation gives "no guarantee" it finds everything, so reviewers can flag misses.
+  </StepCard>
+  <StepCard n={3} title="Sample: random plus targeted">
+    A random 1% measures the rate. Targeted strata add the answers users flagged and samples of re-asks, abstentions and escalations. Each answer keeps its inclusion probability, so rates can be re-weighted.
+  </StepCard>
+  <StepCard n={4} title="Judge off the request path">
+    The judge reads the logged chunks by id and version, not a fresh search, and scores faithfulness and relevance ([Faithfulness, Groundedness & Citations](/ai-system-design/genai-system-design/rag-faithfulness-and-groundedness)).
+  </StepCard>
+  <StepCard n={5} title="People review the lowest scores">
+    Reviewers name the first stage that failed; their verdicts also show whether the judge still agrees with people.
+  </StepCard>
+  <StepCard n={6} title="Each label goes to its fix">
+    Retrieval and generation failures become golden questions in their stratum ([RAG Test Sets](/ai-system-design/genai-system-design/rag-test-sets-and-synthetic-data)). Missing or stale documents go to a content-gap report for the owner: no prompt change can answer from a document that does not exist.
+  </StepCard>
+  <StepCard n={7} title="Drift is read from the same log">
+    New question clusters with weak retrieval scores are content gaps nobody has flagged yet.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (strata rates and review capacity illustrative; abstentions at the 4% rate [Agentic RAG](/ai-system-design/genai-system-design/agentic-rag) works out)
+
+- Targeted: 6,000 thumbs-down + 1,000 reports + 10% of 28,000 abstentions (2,800) + 5% of 60,000 re-asks (3,000) + 20% of 15,000 escalations (3,000) = **15,800** a day.
+- Judged: 10,000 + 15,800 = **25,800** a day × 0.00653 USD = **168 USD**, 2.7% of the 6,349 USD serving bill.
+- Review: 3 people × 6 hours × 30 items an hour = **540** a day, 2% of what the judge scores.
+- On the help centre the same loop has no sampler: a person reads every flagged answer.
+
+<Callout tone="red" title="What breaks">
+  The review queue leaks. A trace from the CEO's question quotes a board memo, scores low, and lands in front of a contractor reviewer who may not read that memo. Fix: store the asker's access scope with every trace, show a reviewer only traces whose cited documents they may read, and route the rest to reviewers who may ([Role-Based Access in RAG](/ai-system-design/genai-system-design/role-based-access-in-rag)).
+</Callout>
+
+## Technical mechanics
+
+### What to judge, and how precisely
+
+- **The random stratum sets the rate.** 10,000 answers at a 90% pass rate give 1.96 × √(0.09 ÷ 10,000) = **±0.59 points** a day; an hour's 417 give ±2.9. A source with 5% of traffic (illustrative) gets 500 a day, ±2.6, so oversample small sources and new features.
+- **Weight by inclusion probability.** An answer drawn at 1% counts 100 times; a thumbs-down, drawn with certainty, counts once. Without weights the targeted strata make the failure rate look several times worse.
+- **Judge what needs no reference:** faithfulness and relevance by the judge, citation validity in code; correctness stays a golden-set number ([Answer Quality](/ai-system-design/genai-system-design/rag-answer-quality-evaluation)).
+
+### Online experiments for RAG changes
+
+An A/B test splits users between the current system and the candidate ([A/B Testing for Prompts & Models](/ai-system-design/genai-system-design/ab-testing-prompts-models)); the question is which metric can see the change. Requests per arm for a yes-or-no metric: n = 7.849 × (p₁q₁ + p₂q₂) ÷ δ², where p₁ is the baseline, p₂ = p₁ + δ, q = 1 − p, and 7.849 = (1.960 + 0.842)² for a two-sided α of 0.05 and power 0.8.
+
+| Metric | Baseline | Change to detect | n per arm | Days at 10% of traffic an arm |
+| --- | --- | --- | --- | --- |
+| Re-ask rate | 6.0% | −0.5 points | 34,026 | 0.34 |
+| Thumbs-down rate | 0.6% | −0.06 points | 247,131 | 2.5 |
+| Judged pass rate | 90% | +1 point | 13,493 judged | 13.5 at 1% judged |
+
+**The numbers:** (baselines and effects illustrative; an arm gets 10% of 1,000,000 = 100,000 questions a day)
+
+- Re-ask: 7.849 × (0.06 × 0.94 + 0.055 × 0.945) ÷ 0.005² = 7.849 × 0.10838 ÷ 0.000025 = **34,026**.
+- Thumbs-down: 7.849 × (0.006 × 0.994 + 0.0054 × 0.9946) ÷ 0.0006² = **247,131**, seven times the re-ask figure: explicit signals are too rare to decide experiments.
+- Judged: 7.849 × (0.09 + 0.0819) ÷ 0.01² = **13,493**. Judge 13.5% of each arm for a day instead: 2 × 13,493 × 0.00653 = **176 USD**.
+- Users ask 5 questions a day; at a within-user correlation of 0.1 (illustrative) the design effect is 1 + 4 × 0.1 = 1.4: 34,026 becomes 47,636. Run whole weeks regardless.
+
+Guardrails carry the release gate's limits from [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation): p95 to the first token at most 1,211 ms, at most 0.0093 USD a searched question, the abstention rate, and zero citations outside the asker's access. CUPED, which adjusts each user's metric by their pre-experiment value, cut variance "by about 50%" at Bing (Deng et al., WSDM 2013): the same power with half the users.
+
+### Interleaving for retrievers
+
+A retriever change can be tested inside one answer: both retrievers fill the same prompt, and the same user on the same question decides. Watch which team each clicked chunk belongs to.
+
+<AnimatedDiagram
+  spec="animated/rag/online-interleaving"
+  stepper
+  caption="Both retrievers fill one prompt, so the same user on the same question judges both; a click on a citation is credited to the retriever that picked that chunk."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Two rankings for one question">
+    A is the current index; B uses new embeddings and has all three needed chunks in its top 5.
+  </StepCard>
+  <StepCard n={2} title="Team-draft fills the prompt">
+    Team-draft interleaving (Radlinski et al., 2008): each round a coin picks who chooses first, and each retriever takes its best chunk not yet in the prompt. With five slots the last coin gives one team a third chunk, which evens out over questions.
+  </StepCard>
+  <StepCard n={3} title="The answer cites; the user clicks">
+    The answer cites chunks 1, 4 and 5. The user opens the source of chunk 4.
+  </StepCard>
+  <StepCard n={4} title="Credit goes to the picker">
+    Chunk 4 was B's pick, so B wins this question. Questions without a click are ignored; equal credit is a tie.
+  </StepCard>
+  <StepCard n={5} title="The tally">
+    Chapelle et al. (ACM TOIS 2012) summarise an experiment as Δ = (wins + ½ ties) ÷ all − 0.5 and test it with a sign test.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (click and tie rates illustrative)
+
+- To detect a 52% preference: n = ((1.96 × 0.5 + 0.842 × √(0.52 × 0.48)) ÷ 0.02)² = (1.401 ÷ 0.02)² = **4,905** non-tie questions.
+- Clicks on 8% of searched answers, 70% of them decisive: 5.6% informative, so 4,905 ÷ 0.056 = **87,589** interleaved questions, 12.5% of one day's 700,000.
+- Both retrievers run: reranker and index at 0.000257 + 0.000494 = 0.000751 USD a question, **66 USD** extra. The prompt is still 5 chunks.
+- On Yahoo! data, interleaving needed over an order of magnitude fewer queries than Clicks@1 for all but one pair of rankers; on Bing, one judged query was worth about ten clicked interleaved queries.
+
+Crediting the model's citations instead of clicks gives a signal on every searched answer, but it measures what the model uses, and models use the start and end of the context best (Liu et al., 2023). It has not been validated the way click interleaving was, so check it against golden-set recall first. Interleaving compares rankings only; prompt and model changes need an A/B test.
+
+<Callout tone="red" title="What breaks">
+  The candidate retriever is wired without the permission filter. Its chunks are more often relevant, because it can see documents the asker may not read, it wins the interleaving, and every interleaved answer is a possible leak. Fix: both teams draw from the same filtered candidates, and a canary check fails the experiment on any citation outside the asker's scope.
+</Callout>
+
+### Drift: questions, documents, embeddings
+
+Quality can fall with no release, because three inputs move. The general detectors (PSI, centroid distance) are on [Drift Detection](/ai-system-design/genai-system-design/drift-detection).
+
+| Drift | What moves | Watch | Usually means |
+| --- | --- | --- | --- |
+| Questions | New topics, wording, languages | Share with a top reranker score under a floor; new clusters; abstentions per cluster | A content gap or a missing route |
+| Documents | Added, changed, deleted, re-permissioned | Freshness lag; citations to superseded versions | Stale answers and golden cases |
+| Embeddings | The model behind an endpoint, a tokenizer | A canary set re-embedded daily; index recall against exact search | Mixed vector spaces in one index |
+
+**The numbers:**
+
+- The question embeddings already exist: the 10,000 judged questions a day are a free drift sample.
+- At the help centre's change rate (12 of 1,200 articles a week, 1%), the archive changes 100,000 documents and 640,000 chunks a week.
+- Canary: 1,000 fixed texts (illustrative); one with a cosine under 0.999 to its stored vector means the embedder changed. Re-embedding 64 million chunks is a migration, not a fix ([Changing the Embedding Model](/ai-system-design/genai-system-design/rag-scenario-embedding-model-change)).
+
+### Routing what reviewers find
+
+Reviewers name the first stage that failed, as in the table on [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation), and the cause decides where the label goes. Shares are illustrative, of 540 reviews a day.
+
+| Cause | Share | A day | Goes to |
+| --- | --- | --- | --- |
+| Relevant section not retrieved | 30% | 162 | Golden set; retrieval backlog |
+| Retrieved, ranked below 5 | 15% | 81 | Golden set; a reranker test |
+| Chunks fine, answer wrong | 20% | 108 | Golden set; prompt or model |
+| Missing or stale document | 25% | 135 | Content-gap report for the owner |
+| Not a failure | 10% | 54 | Judge calibration set only |
+
+- **The golden set cannot take 351 cases a day.** Group failures by question cluster, admit one case per new cluster to its stratum, and retire old cases to keep strata balanced ([RAG Test Sets](/ai-system-design/genai-system-design/rag-test-sets-and-synthetic-data)).
+- **A content-gap report** goes to each owner weekly: the question cluster, how often it was asked, the nearest document and its version. Only owners can write the missing page.
+- **"Not a failure"** cases, where the judge or the user was wrong, are what the calibration set needs.
+
+### Privacy: what the log may hold, and for how long
+
+Logged questions carry personal data; logged answers quote documents with permissions. The GDPR asks for purpose limitation, data "limited to what is necessary" and kept "no longer than is necessary" (Article 5(1)(b), (c), (e)).
+
+- **Log chunk ids and versions, not chunk text.** The store re-checks access on every read, and a deleted document vanishes from every trace.
+- **Keep the access scope with the trace** and filter every view by it.
+- **Expire raw traces** (30 days, illustrative). A reviewed failure leaves as a de-identified golden case with a test persona.
+- **Know what your tools extend.** LangSmith keeps base traces 14 days by default and extended ones 180 days on its cloud, and an automation rule that upgrades retention upgrades the whole trace, so a rule that queues every thumbs-down can keep those traces longest.
+- **Erasure reaches derived data:** traces, review labels and the golden cases made from them.
+
+**The numbers:** (4 bytes a token, illustrative)
+
+- With chunk text: (700,000 × 2,815 + 300,000 × 315) tokens × 4 B = **8.3 GB a day**, 248 GB over 30 days.
+- With ids instead: 1,000,000 × 315 tokens × 4 B = **1.3 GB a day**, 38 GB over 30 days, and no restricted text outside the store.
+
+## Trade-offs
+
+<Compare caption="Choices for evaluating a live RAG system at 1,000,000 questions a day; figures are this page's illustrative ones.">
+
+| Decision | Option A | Option B | Guidance |
+| --- | --- | --- | --- |
+| What estimates the rate | User signals: free, 21,000 explicit a day | Judged random 1%: 65 USD a day | The sample for rates; signals to choose reviews |
+| Experiment metric | Thumbs-down: 247,131 an arm | Re-asks or a judged pass rate | Re-asks for speed, judged rate for quality |
+| Retriever comparison | A/B: absolute metrics, guardrails | Interleaving: paired, far fewer queries | Interleave to choose, A/B to ship |
+| Click credit | The user's citation clicks: 5.6% informative | The model's citations: every answer | User clicks; model credit only once validated |
+| Trace content | Chunk text: 8.3 GB a day, copies permissions | Ids and versions: 1.3 GB, store re-checks | Ids and versions |
+
+</Compare>
+
+## Production systems
+
+Each checked at its source on 2 December 2026.
+
+- **Bing, Yahoo! and ArXiv.org (Chapelle et al., 2012).** Both interleaving methods agreed with expert judgements whenever both outcomes were statistically significant, and absolute metrics "typically need orders of magnitude more data".
+- **Generative AI search (Hwang et al., 2026).** Models trained on judges' session labels score queries online; across about 4,000 production experiments this had about 2.5 times the binary sensitivity of Sessions per User.
+- **Dropbox Dash (2025).** Live traffic is continuously sampled and scored with the offline suites' metrics, off the request path; low-rated traces become "hard negatives" in the next dataset.
+- **Uber's Genie (2024).** Slack buttons (Resolved, Helpful, Not Helpful, Not Relevant) stream through Kafka into a Hive table and a dashboard. A separate app has an LLM judge score each knowledge-base document and suggest improvements.
+
+| Tool | Licence | Role in the loop |
+| --- | --- | --- |
+| <TechIcon id="ai/langsmith" /> LangSmith automation rules | A LangChain service | Filter, sampling rate (0–100%), then add to a dataset or annotation queue, run an online evaluator, extend retention |
+| <TechIcon id="ai/langfuse" /> Langfuse annotation queues | MIT, except `ee` folders | Experts score traces, observations or sessions against a score config; items added in the UI or by API |
+| Evidently | Apache 2.0 | Embedding drift by a classifier (default), drifted-component share, mean-embedding distance or MMD; its documentation marks this as coming to the new API |
+
+## Failure modes & pitfalls
+
+- **Thumbs-down read as the failure rate.** Fix: rates from the random sample, weighted.
+- **A reranker trained on raw clicks** learns position. Fix: interleaving or randomised slices.
+- **Abandonment read as failure.** Fix: judge a sample of abandoned sessions.
+- **Every failure sent to the prompt team.** Fix: route by cause; missing documents go to owners.
+- **Logs wider than the documents.** Fix: ids not text, access scopes, expiry.
+
+## Interview framework
+
+1. **Signals:** explicit and implicit, with a rate and a bias for each; signals pick reviews, never rates.
+2. **Sample:** a random 1% plus targeted strata, weighted, judged off the path; state the margin and cost.
+3. **Experiment:** a metric with enough events, the sample size from the formula, guardrails; interleaving for retrievers.
+4. **Drift:** questions, documents, embeddings, each with a monitor.
+5. **Close the loop:** review by cause; golden set, owners, judge calibration; logs with scopes and expiry.
+
+**What interviewers listen for:** an unbiased sample beside biased signals, a sample size with its inputs, and a content-gap path to document owners.
+
+**Red flags:** "we track thumbs-up rate", an A/B test on a metric too rare to move, and production logs that any engineer can read.
+
+## Further reading
+
+- [Large-Scale Validation and Analysis of Interleaved Search Evaluation (Chapelle, Joachims, Radlinski and Yue, ACM TOIS 2012)](https://www.cs.cornell.edu/people/tj/publications/chapelle_etal_12a.pdf) · How Does Clickthrough Data Reflect Retrieval Quality? (Radlinski, Kurup and Joachims, CIKM 2008)
+- [Accurately Interpreting Clickthrough Data as Implicit Feedback (Joachims et al., SIGIR 2005)](https://www.cs.cornell.edu/people/tj/publications/joachims_etal_05a.pdf) · [Good Abandonment in Mobile and PC Internet Search (Li, Huffman and Tokuda, SIGIR 2009)](https://research.google/pubs/good-abandonment-in-mobile-and-pc-internet-search/) · [Beyond Clicks: Query Reformulation as a Predictor of Search Satisfaction (Hassan Awadallah et al., CIKM 2013)](https://www.microsoft.com/en-us/research/?p=165714)
+- [Measuring User Success in Randomized Search Experiments (Hwang et al., 2026)](https://arxiv.org/abs/2611.01582) · [CUPED (Deng, Xu, Kohavi and Walker, WSDM 2013)](https://exp-platform.com/cuped/) · [Lost in the Middle (Liu et al., 2023)](https://arxiv.org/abs/2307.03172)
+- [Dropbox Dash evaluation blueprint](https://dropbox.tech/machine-learning/practical-blueprint-evaluating-conversational-ai-at-scale-dash) · [Uber Genie](https://www.uber.com/blog/genie-ubers-gen-ai-on-call-copilot/)
+- [LangSmith automation rules](https://docs.langchain.com/langsmith/rules) · [LangSmith retention](https://docs.langchain.com/langsmith/usage-and-billing) · [Langfuse annotation queues](https://langfuse.com/docs/evaluation/evaluation-methods/annotation-queues) · [Evidently embedding drift](https://docs.evidentlyai.com/metrics/customize_embedding_drift) · [Presidio](https://github.com/data-privacy-stack/presidio) · [GDPR Article 5](https://gdpr-info.eu/art-5-gdpr/)
+- On this site: [Human Evaluation & Feedback](/ai-system-design/genai-system-design/human-evaluation-and-feedback) · [RAG in Production](/ai-system-design/genai-system-design/rag-production-operations)
+- The other evaluation pages: [RAG Evaluation (overview)](/ai-system-design/genai-system-design/rag-evaluation), [Evaluating Retrieval](/ai-system-design/genai-system-design/rag-retrieval-evaluation), [Faithfulness, Groundedness & Citations](/ai-system-design/genai-system-design/rag-faithfulness-and-groundedness), [Answer Quality](/ai-system-design/genai-system-design/rag-answer-quality-evaluation), [RAG Test Sets & Synthetic Questions](/ai-system-design/genai-system-design/rag-test-sets-and-synthetic-data), [Robustness](/ai-system-design/genai-system-design/rag-robustness-evaluation)
+
+<InterviewQuestions>
+  <InterviewQuestion question="What is the difference between explicit and implicit feedback in a RAG product, and why is the thumbs-down rate a poor quality metric?" category="Concepts" level="Junior">
+    - Explicit feedback is something the user says on purpose: a thumbs, a rating, a problem report. Implicit feedback is behaviour: clicking a citation, copying the answer, asking again within minutes, leaving, or asking for a person.
+    - Only a few per cent of users give explicit feedback, and they are not a random sample, so the thumbs-down rate measures who bothers as much as quality. In the example, 6,000 thumbs-downs a day could flag at most 6.7% of 90,000 failing answers.
+    - I use signals to choose which answers people review, and a random judged sample to measure the failure rate.
+  </InterviewQuestion>
+  <InterviewQuestion question="How would you choose which live answers an LLM judge scores, at 1 million questions a day?" category="Evaluation" level="Mid">
+    - A random 1%, 10,000 answers a day for about 65 USD, sets the rate: at a 90% pass rate that is plus or minus 0.6 points a day.
+    - Targeted strata add every thumbs-down and problem report and samples of re-asks, abstentions and escalations, about 15,800 more, so the review queue sees likely failures.
+    - Each answer keeps its inclusion probability, so rates are re-weighted and the targeted strata do not inflate them; small sources and new features are oversampled. The judge reads the logged chunks by id and version, off the request path.
+  </InterviewQuestion>
+  <InterviewQuestion question="You want to test a new reranker on live traffic. Which metric do you use, and how many questions do you need?" category="Trade-offs" level="Senior">
+    - First interleave: both rankers fill the same prompt by team-draft and citation clicks are credited to the ranker that picked the chunk. Detecting a 52% preference takes about 4,905 decisive questions; with 5.6% of answers decisive that is about 88,000 interleaved questions, under a day.
+    - Then an A/B test for what interleaving cannot see: latency, cost and abstentions as guardrails. The primary metric needs enough events: a half-point fall in a 6% re-ask rate needs about 34,000 questions an arm, while a tenth off a 0.6% thumbs-down rate needs about 247,000.
+    - I would adjust for users asking several questions, use pre-experiment data to cut variance, and run whole weeks.
+  </InterviewQuestion>
+  <InterviewQuestion question="How does team-draft interleaving work, and why is it more sensitive than comparing click rates between two groups?" category="Concepts" level="Mid">
+    - Each round a coin picks which system chooses first, and each adds its best result not yet in the list; every result carries the team that picked it. A click is credited to that team, the system with more credit wins the query, and queries without clicks are ignored.
+    - It is a paired comparison: the same user on the same query sees both systems, so differences between users and queries cancel. Chapelle et al. found it needed over an order of magnitude fewer queries than an absolute click metric in most comparisons.
+    - It only says which ranking is preferred, not how good either is, and it cannot compare prompts or models.
+  </InterviewQuestion>
+  <InterviewQuestion question="Judged faithfulness has slipped for two weeks with no release. What do you check?" category="Failure modes" level="Senior">
+    - The instrument first: did the judge model, its prompt or the claim splitter change?
+    - Then three kinds of drift. Questions: new clusters with low reranker scores and more abstentions, which are content gaps. Documents: freshness lag and citations to superseded versions. Embeddings: a fixed canary set re-embedded and compared with stored vectors, which catches a changed model behind the same endpoint.
+    - Then read the reviewed failures by cause, because a missing document goes to its owner, not to the prompt team.
+  </InterviewQuestion>
+  <InterviewQuestion question="Design the path from a user's thumbs-down to a fix in a RAG system, including privacy." category="Architecture" level="Senior">
+    - The click joins its trace: question, chunk ids and versions, model, prompt and index versions, and the asker's access scope. Personal data is redacted before a judge or a person reads it.
+    - It is judged, and low scores go to a review queue that shows a reviewer only traces whose documents they may read. The reviewer names the first failing stage.
+    - Retrieval and generation failures become golden questions, one per new cluster; missing or stale documents go into a weekly content-gap report for the owner; false alarms join the judge's calibration set.
+    - Traces hold ids, not chunk text, and expire after a fixed period; erasure reaches labels and golden cases made from them.
+  </InterviewQuestion>
+</InterviewQuestions>
