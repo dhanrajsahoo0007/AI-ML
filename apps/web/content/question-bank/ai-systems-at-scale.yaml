@@ -1,1 +1,595 @@
-[]
+# AI Systems at Scale: incident-style scenario questions on LLM, RAG, agent and ML systems, with probing follow-ups.
+# All answers are written by TokensToScale. Format: eight bold labels in each scenario answer (Short answer, What breaks
+# first, Root cause, Two ways to fix it, What I would pick, How you would see it in production, What sets a senior answer
+# apart, Watch out for); four or five follow-ups in the order bottleneck, failure, correctness, tradeoff, operations.
+# Throughput, memory, timing and price figures are stated assumptions, not measurements of any product.
+# `category: ai-systems-at-scale`, `subcategory` from taxonomy.yaml. Do not change the id of a published question.
+
+# --- serving-capacity ---
+- id: aiscale-long-prompts-queue-ahead-of-short-chat-turns
+  q: "Your contract-review product runs chat and a new whole-contract summary feature on one pool of 6 GPU replicas. Chunked prefill is already on and average load is 50 percent. Chat time to first token was 0.4 seconds before the summary feature. A customer uploads 30 contracts and it reaches about 10 seconds. Why, and what do you change?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: serving-capacity
+  topics:
+    - /ai-system-design/genai-system-design/llm-serving-inference
+    - /ai-system-design/genai-system-design/llm-inference-engine
+    - /ai-system-design/genai-system-design/streaming-and-time-to-first-token
+  refs:
+    - title: "vLLM docs: optimization and tuning (chunked prefill)"
+      url: "https://docs.vllm.ai/en/latest/configuration/optimization.html"
+  a: |-
+    **Short answer.** Give long requests their own pool, routed on prompt tokens plus `max_tokens`, so chat time to first token (the wait for the first word) depends only on chat work.
+
+    **What breaks first.** Prefill tokens. Prefill is when a replica (one running copy of the model) reads the prompt; decode writes output tokens. Assume per replica 10,000 prefill tokens a second and 40 output tokens a second per stream; chat at 40 requests a second with 500-token prompts and 200-token answers; summaries at 0.5 a second on average with 20,000-token prompts and 1,200-token outputs; a router that spreads requests evenly by count; and the 30 uploads arriving within a few seconds.
+
+    - Average prefill: 40 × 500 + 0.5 × 20,000 = 30,000 of 6 × 10,000 = 60,000 tokens a second.
+    - One summary is 20,000 ÷ 10,000 = 2 seconds of prefill. The burst puts 5 on each replica: 100,000 tokens, 10 seconds.
+    - Per replica, chat adds 3,333 tokens a second (20,000 ÷ 6) and normal summaries 1,667 (10,000 ÷ 6), so the backlog shrinks at 5,000 a second and clears in 20 seconds.
+    - 20 × 40 = 800 chat turns wait. The first waits 10 seconds, and the wait falls 0.5 seconds each second. The slowest 5 percent of the minute's 2,400 turns arrive in the first 3 seconds, so the one-minute p95 is 10 − 1.5 = 8.5 seconds.
+
+    **Root cause.** The queue counts requests in arrival order, while the scarce resource is prefill tokens: one summary equals 40 chat prompts. Chunked prefill runs decode steps between pieces of a long prompt, so started streams flow. On its own it does not change who starts next. If the engine serves waiting prompts first come, first served, a chat turn waits for every prompt token ahead of it. The 50 percent average hides 2-second lumps.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Length-aware scheduling | Long means over 4,000 tokens of prompt plus `max_tokens`. Short goes first; long keeps about 30 percent of prefill so it cannot starve. | Needs an engine priority policy or a per-replica gateway queue; whether a short prompt can pass a running long prefill depends on the engine. Memory and the token budget stay shared. The burst's last summary finishes prefill at 100,000 ÷ 5,000 = 20 seconds, not 10. |
+    | Separate pools | Short pool: 4 replicas plus a spare, a 1,000-token output cap. Long pool: 2 replicas, a bounded queue, and a concurrency cap in cache tokens (at an assumed 128 KiB a token, 15 summaries fill a 40 GiB cache). | 7 replicas, 17 percent more spend. The long pool idles at 50 percent, yet the burst takes 600,000 ÷ (20,000 − 10,000) = 60 seconds to clear. |
+
+    **What I would pick.** Separate pools. They isolate prefill and attention-cache memory (the KV cache, which stores keys and values for every running token), each pool is tuned on its own, and they need nothing special from the engine. It costs one extra replica, two if summaries must survive a replica loss (8 against 6, 33 percent more), and slower bulk work. Length-aware scheduling is the first-hour fix, and the choice below about 4 replicas, where each pool cannot have a spare.
+
+    **How you would see it in production.** Metric: queued prefill tokens per replica, beside chat time to first token p95. After the split it is a routing check. Threshold: over 10,000 tokens, 1 second of work, on a chat replica for 3 seconds. Alert: "chat replica r3: 1.2 s of prefill queued, largest prompt 20,000 tokens".
+
+    **What sets a senior answer apart.**
+
+    - Measures the queue in tokens and shows why 50 percent utilisation fits the incident.
+    - Routes on prompt plus `max_tokens`: output length is unknown at admission.
+
+    **Watch out for.** "Turn on chunked prefill": it is already on. "Add replicas": 8 replicas still get about 4 summaries each, 8 seconds of queue instead of 10.
+  followUps:
+    # probe: bottleneck
+    - q: "Chat traffic grows ten times to 400 requests a second and the short pool grows with it. With the 1,000-token output cap already in place, what limits the pool next?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/capacity-planning-and-cost-estimation]
+      a: |-
+        **Short answer.** Seats, and long answers take them. Under the cap a full-length answer still holds a seat 5 times as long as a normal one. Set the cap per product and meter seat-seconds per tenant.
+
+        **Why.** Prefill needs 400 × 500 = 200,000 tokens a second, 20 replicas. A 200-token answer at 40 tokens a second holds a seat 5 seconds, so seats need 400 × 5 = 2,000 streams: 32 replicas at an assumed 64 streams each. Seats bind first.
+
+        A 1,000-token answer holds a seat 1,000 ÷ 40 = 25 seconds. Assume 10 percent of turns (40 a second) run to the cap. They hold 40 × 25 = 1,000 seats against 360 × 5 = 1,800 for the rest: 10 percent of requests hold 1,000 ÷ 2,800 = 36 percent of seats, and the pool needs 2,800 ÷ 64 = 44 replicas instead of 32.
+
+        The fix: cap each product at what its answers need. If those turns run to a 500-token cap, they hold 40 × 12.5 = 500 seats, 2,300 in all, 36 replicas. Meter seat-seconds per tenant, because that is what a long answer consumes.
+
+        **Watch out for.** Counting active streams without their length. The stream count cannot tell you that 10 percent of traffic holds over a third of the seats.
+    # probe: failure
+    - q: "One of the two long-pool replicas dies while it holds 15 summaries. What happens over the next few minutes?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/load-balancing-autoscaling]
+      a: |-
+        **Short answer.** The survivor runs at 100 percent with about 35 seconds of retries queued until a replacement arrives.
+
+        **Why.** Long traffic is 0.5 × 20,000 = 10,000 prompt tokens a second, one replica's whole capacity. Assume a 10-second health check and a 3-minute cold start. The 15 cut streams retry, plus 2 or 3 uploads sent to the dead replica before removal (0.5 a second × half × 10 s): about 350,000 tokens, 35 seconds of prefill.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 s | Replica dies, 15 streams cut | Summaries stop |
+        | 0 to 10 s | Half of new summaries still go to it | 2 or 3 uploads fail |
+        | 10 s | Router removes it, retries arrive | About 35 s wait |
+        | 10 s to 3 min | Queue does not drain, grows with any burst | Chat unaffected |
+        | 3 min | Replacement clears the backlog in 35 s or more | Normal waits |
+
+        Bound the long-pool queue at about 60 seconds of work; beyond that, refuse with retry-after.
+
+        **Watch out for.** Spilling summaries into the chat pool unless chat goes first there: one summary prefill puts 2 seconds ahead of chat.
+    # probe: correctness
+    - q: "A summary request waits 30 seconds in the long pool, the browser times out and retries. Can the same contract be summarised twice and billed twice?"
+      level: Senior
+      topics: [/system-design/patterns/idempotency]
+      a: |-
+        **Short answer.** Yes, unless the job has an identity. Key each summary, keep a keyed job alive when the browser leaves, and bill per completed job.
+
+        **Why.** When the browser gives up, the first request is still queued or running. Without a key, the retry is a second request costing 20,000 prompt tokens, 1,200 output tokens and a seat for 1,200 ÷ 40 = 30 seconds. Duplicates lengthen the queue, which causes more timeouts and more duplicates.
+
+        - For a live chat stream, pass the disconnect from client to gateway to engine and cancel, so the engine can free the seat and the cache blocks.
+        - For a keyed job, keep its place in the queue when the browser disconnects. Cancel only on an explicit cancel or when its deadline passes.
+        - Key on tenant, document id, document version, prompt version and model version. A retry with the same key attaches to the job in flight or returns the stored result.
+        - Submit the job and poll for the result, so no connection must survive the queue.
+        - Bill per completed job id, never per HTTP attempt.
+
+        **Watch out for.** Cancelling a keyed job on disconnect. The retry finds nothing in flight, rejoins the back of the queue, times out and is cancelled again, so the summary may never finish.
+    # probe: tradeoff
+    - q: "Why not keep one pool and lower the per-iteration token budget, so a long prefill takes smaller bites?"
+      level: Mid
+      topics: [/ai-system-design/genai-system-design/llm-inference-engine]
+      a: |-
+        **Short answer.** A smaller budget changes how smoothly running streams flow. On its own it does not change who starts next, so it does not fix the wait, and it costs throughput.
+
+        **Why.** The per-step token budget caps the prompt tokens a replica processes in one step alongside decoding. At least one engine documents it as a trade: small values give better inter-token latency (the gap between output tokens), large values better time to first token and throughput.
+
+        Smaller bites do not by themselves reorder the queue. If the engine starts waiting prompts in arrival order, a chat turn behind a 20,000-token prompt still waits for all of it. Some engine versions can start short prompts beside a long one; check yours.
+
+        Assume each step emits one token per running stream: at 40 tokens a second, about 40 steps a second, each carrying 10,000 ÷ 40 = 250 prompt tokens. Halving that to 125 doubles the steps for a 20,000-token prompt, from 80 to 160. Each step has fixed overhead, so prefill throughput falls and the queue grows.
+
+        Use the knob per pool: small on the chat pool for smooth streams, large on the long pool for throughput.
+
+        **Watch out for.** Tuning the budget while watching only inter-token latency. That number improves while chat time to first token gets worse.
+    # probe: operations
+    - q: "How do you roll out the pool split without causing a second incident?"
+      level: Mid
+      a: |-
+        **Short answer.** Classify in shadow first, start the long pool before moving traffic, move long requests in steps, and shrink the chat pool last.
+
+        **Why.**
+
+        1. Shadow-classify for a day: log which pool each request would go to, without changing routing. Look for short prompts with a very large `max_tokens` that would land in the wrong pool.
+        2. Start the 2 long replicas and let them finish warm-up before any traffic moves.
+        3. Move 10 percent of long requests. Watch chat time to first token p95 and long-pool queue time for an hour, then move the rest.
+        4. Only then shrink the chat pool from 6 to 5 replicas. Rollback is one routing flag that sends everything back to the shared pool.
+        5. Keep the queued-prefill-tokens alert on both pools after the change.
+
+        **Watch out for.** Shrinking the chat pool in the same change as the split. If the routing rule is wrong, chat loses capacity while the long requests are still in its pool, and the incident returns in a worse form.
+
+- id: aiscale-traffic-doubles-faster-than-gpu-cold-start
+  q: "A shopping assistant runs on 20 GPU replicas that serve 100 requests a second, and the evening peak is 70. After a TV mention traffic doubles to 140 within two minutes. A new replica takes about seven minutes to serve. The autoscaler works as designed and users still see failures for more than eight minutes. What should the design have been?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: serving-capacity
+  topics:
+    - /ai-system-design/genai-system-design/load-balancing-autoscaling
+    - /ai-system-design/genai-system-design/capacity-planning-and-cost-estimation
+  refs:
+    - title: "Ray Serve docs: advanced autoscaling"
+      url: "https://docs.ray.io/en/latest/serve/advanced-guides/advanced-autoscaling.html"
+  a: |-
+    **Short answer.** A ramp faster than the cold start can only be met by capacity that is already loaded. Keep a warm pool with headroom for the largest expected ramp, pre-scale for planned events, and shed as the backstop.
+
+    **What breaks first.** Time. Assume a replica (one copy of the model on 4 GPUs) serves 5 requests a second and a new one needs 420 seconds: node 120, image 60, weights 140 (140 GB at 1 GB/s), GPU load 70 (at 2 GB/s), warm-up 30. Assume the autoscaler acts 90 seconds after overload starts, and clients time out after 30 seconds.
+
+    - Demand, 70 + 70 × t ÷ 120, passes 100 at t = 51 s. The autoscaler acts at 141 s and new replicas serve at 561 s.
+    - Shortfall: 0.5 × 40 × 69 = about 1,400 requests on the ramp, and 40 × 440 = 17,600 after it. About 19,000 requests have no capacity.
+    - Refused, they fail for 561 − 51 = 510 seconds, 8.5 minutes. Queued, they wait up to 19,000 ÷ 100 = 190 seconds against the 30-second timeout, so the fleet serves people who left and the failure lasts until the backlog drains.
+
+    **Root cause.** A reactive autoscaler is late by its reaction time plus the cold start, and the 2-minute ramp is shorter than the 7-minute cold start. Half of the cold start is moving 140 GB twice, store to node and node to GPU, which no metric can speed up. Queue depth is the right signal and still fires after demand has arrived.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Warm pool of loaded replicas | 10 extra loaded, warmed replicas across zones: 30 in all, 150 a second, 93 percent busy at the spike (8 would only match 140). When idle they run pre-emptible batch work on the same model. | At an assumed 3 USD per GPU-hour, 40 GPUs × 3 × 720 hours = 86,400 USD a month, 50 percent on top of the 80-GPU base fleet (172,800 USD). A spike above about 2.1 times still exceeds it. |
+    | Pre-scale and shed | Scale 15 minutes before planned campaigns, and on session starts, which lead model calls by an assumed 30 to 60 seconds. In the gap, refuse free tier with retry-after. | Cheap for planned events. An unplanned spike still refuses about 13,400 requests: a scale-up started at t = 0 serves at 420 s, so 1,400 + 40 × 300 fail. The lead removes the 141 seconds of reaction delay, not the 7-minute cold start. |
+
+    **What I would pick.** The warm pool, doing batch work so the money is not idle. Priced plainly, 86,400 ÷ 13,400 is about 6.4 USD per saved request at one spike a month. That pays only if batch work fills the pool, spikes are frequent, or a lost session is worth that much. Here there is a second reason: without the pool, losing the largest zone (7 replicas) at peak leaves 65 of capacity for 70 of demand. If none of these hold, pre-scale and shed.
+
+    **How you would see it in production.** Metric: minutes until demand exceeds loaded capacity at the current growth rate, against measured time-to-ready of a new replica. Threshold: the first is smaller while demand is above 85 percent of capacity. Alert: "assistant fleet: 92 req/s rising 35 per minute, capacity 100, new replicas need 7 min; shedding free tier".
+
+    **What sets a senior answer apart.**
+
+    - Prices the pool per saved request and says when pre-scale and shed is the better answer.
+    - Buys headroom, not a match: matching demand never drains a backlog.
+    - Checks that the fleet minus its largest zone, including that zone's share of the pool, still covers peak.
+
+    **Watch out for.** "Scale on queue depth instead." It is the right signal and still 7 minutes late. Letting the queue absorb the spike is worse.
+  followUps:
+    # probe: bottleneck
+    - q: "The product grows ten times. A doubling now needs at least 80 new replicas at once. What fails next?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/gpu-tpu-resource-management]
+      a: |-
+        **Short answer.** The weight store and GPU supply. A large scale-up is slower than a small one, and the GPUs may not be there on demand.
+
+        **Why.** 80 replicas pulling 140 GB each at 1 GB/s want 80 GB/s. Assume the store and network give 10 GB/s in total. Each download then takes 140 × 80 ÷ 10 = 1,120 seconds, about 19 minutes instead of 140 seconds. Cold start now grows with the size of the scale-up.
+
+        GPU supply is the second wall. 80 × 4 = 320 GPUs on demand in one region may not exist. Quota and stock set the ceiling, so capacity must be reserved ahead.
+
+        Fixes: weights on node-local disk or a cache per zone, staggered pulls, reserved capacity, more than one region. A warm pool at this size, 100 replicas with headroom, costs 400 GPUs × 3 USD × 720 hours = 864,000 USD a month, so forecasting and a cheaper degraded mode, such as a smaller model that is already loaded, start to pay for themselves.
+
+        **Watch out for.** Measuring cold start with one replica. A single pull says nothing about 80 pulls sharing the same store.
+    # probe: failure
+    - q: "A zone holding 7 of the 20 replicas fails at the evening peak. Is that the same problem, and what does the timeline look like?"
+      level: Senior
+      topics: [/system-design/patterns/bulkheads-and-cell-architecture]
+      a: |-
+        **Short answer.** Yes, harsher: capacity drops at once from 100 to 13 × 5 = 65 requests a second against 70 of demand.
+
+        **Why.** Assume 6-second streams: at peak each replica serves 70 ÷ 20 = 3.5 a second and holds 21, so 147 are cut. Until the router drains the zone, 7 ÷ 20 = 35 percent of new requests fail too, about 245. Admission refuses 10 req/s of free tier (5 over capacity, 5 to clear those 400 retries in 80 seconds), then 8, which keeps survivors near 95 percent.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 s | Zone lost, 147 streams cut | Answers stop |
+        | 0 to 10 s | Router still sends to the zone | 35 percent fail |
+        | 10 s | Zone drained, free tier refused at 10 req/s | "Busy, try again" |
+        | 30 s | Controller requests 7 replicas elsewhere, maybe scarce | No change |
+        | 7.5 min | Replacements serve | Refusals stop |
+
+        With the warm pool spread 10 per zone, a lost zone leaves 20 replicas, 100 for 70.
+
+        **Watch out for.** Keeping the pool in one zone. A zone loss, pool share included, must still leave enough for peak.
+    # probe: correctness
+    - q: "During the spike the new replicas started from the model tag 'latest', which had moved since the fleet was deployed. What goes wrong?"
+      level: Senior
+      a: |-
+        **Short answer.** Scale-up became an unplanned release. New replicas serve different weights or a different chat template, and no evaluation gate ran.
+
+        **Why.** If the autoscaler added 10 replicas, 10 of 30, a third of traffic, now run another version. Answers depend on which replica a request hits, and one conversation can switch versions between turns. No evals and no canary ran. Any response cache shared across replicas now mixes answers from two versions.
+
+        Fix: start replicas from an immutable digest recorded in the deployment, covering weights, tokenizer, chat template and engine image. The autoscaler may only clone the version that is running. A new version goes through the normal rollout.
+
+        Detect: export the model digest as a label on every replica, and alert when a pool reports more than one digest outside a rollout window.
+
+        **Watch out for.** Pinning only the weights. A changed tokenizer, chat template or engine image alters answers just as much.
+    # probe: tradeoff
+    - q: "Why not skip the warm pool and overflow to a hosted model API during the gap?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/llm-gateway]
+      a: |-
+        **Short answer.** It is a real option with no idle GPUs, and it works only if the second path already carries a small share of daily traffic. A path used only in emergencies fails when you need it.
+
+        **Why.** Overflow costs per token, only during the spike, far less than 86,400 USD a month. The problems:
+
+        - Limits. Hosted APIs enforce request and token limits per account, and a provider may also throttle a sudden rise from zero. Going from 0 to 40 requests a second in a minute may be refused.
+        - Parity. A different model means different prompts, tool behaviour and quality for 40 of 140 requests a second, about 29 percent of users. None of it was tested if the path only runs in emergencies.
+        - Data handling. Sending shopping conversations to a third party needs the contract and user terms in place first.
+
+        So keep the second model on a few percent of daily traffic, which keeps prompts, parity and the switch tested. For limits, agree a ceiling that covers the full 40 requests a second in advance, and prove it with a planned burst.
+
+        **Watch out for.** Testing the overflow once at launch. Prompts drift, limits change, and the first real spike finds the breakage.
+    # probe: operations
+    - q: "How do you know the cold start is still seven minutes six months from now?"
+      level: Mid
+      a: |-
+        **Short answer.** Measure it on every scale-up, drill it weekly, and alert when it drifts.
+
+        **Why.**
+
+        - Record time-to-ready per stage (node, image, download, GPU load, warm-up) on every scale-up and keep the p95.
+        - Run a weekly drill that starts one replica from nothing on a fresh node and compares each stage with its budget: 120, 60, 140, 70 and 30 seconds. Monthly, start 8 at once, since many pulls share one store.
+        - Alert when p95 time-to-ready passes 8 minutes. The usual causes are a larger image, a new weight format or a slower store.
+        - Feed the measured number into the warm pool size and the exhaustion alert, so neither relies on a stale estimate.
+        - Give the number an owner, like any other capacity input.
+
+        **Watch out for.** Measuring on a node that already has the image. That skips the node and image stages, 3 of the 7 minutes, and leads to a warm pool that is too small.
+
+- id: aiscale-context-growth-fills-kv-cache-and-preempts
+  q: "A coding assistant runs on 10 GPU replicas, each set to 100 concurrent requests. A release starts attaching open files, so average context grows from 2,500 to 8,000 tokens. Request rate is unchanged, GPU utilisation is 100 percent, yet streams stall for seconds and throughput falls. What is the real limit, and what do you do?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: serving-capacity
+  topics:
+    - /ai-system-design/genai-system-design/llm-inference-engine
+    - /ai-system-design/genai-system-design/capacity-planning-and-cost-estimation
+    - /ai-system-design/genai-system-design/gpu-tpu-resource-management
+  refs:
+    - title: "vLLM docs: optimization and tuning (pre-emption and KV cache)"
+      url: "https://docs.vllm.ai/en/latest/configuration/optimization.html"
+    - title: "Efficient Memory Management for Large Language Model Serving with PagedAttention (SOSP 2023)"
+      url: "https://arxiv.org/abs/2309.06180"
+  a: |-
+    **Short answer.** The limit is tokens held in attention-cache memory, not seats. Cap attached context and the seat cap now, then admit by tokens and buy replicas or shrink context.
+
+    **What breaks first.** Attention-cache memory. The attention cache, or KV cache, holds keys and values for every token of every running request. Assume 32 layers, 8 key-value heads of size 128 (keys and values shared across groups of attention heads) and 16-bit values: one token takes 2 × 32 × 8 × 128 × 2 bytes = 128 KiB. Assume each replica, one 80 GB GPU, keeps 40 GiB for the cache after weights, activations and a safety margin: 40 GiB ÷ 128 KiB = 327,680 tokens. Assume each replica takes 5 requests a second with 400-token answers decoded at 20 tokens a second, so 5 × 20 s = 100 seats are full, and reads prompts (prefill) at 50,000 tokens a second.
+
+    - Prefill: 5 × 2,500 = 12,500 tokens a second before, 5 × 8,000 = 40,000 after: 80 percent, tight but under.
+    - Memory: 100 × 2,500 = 250,000 tokens before, 76 percent of the pool; 100 × 8,000 = 800,000 after, 2.4 times the pool. Only 327,680 ÷ 8,000 = 40 streams fit, 36 with a 10 percent reserve.
+    - Contexts grow while decoding, so the pool runs dry mid-answer. At least one widely used engine then pre-empts running requests and recomputes them later; others may queue at admission. If the engine starts a request only when its prompt fits, about 60 seats are really waiting and first-token time rises.
+    - Each recompute repeats about 8,000 prefill tokens, so 1.25 pre-emptions a second use the 10,000 tokens of headroom.
+    - Fleet: 1,000 streams ÷ 36 = 28 replicas (87 percent full), or 29 to survive one loss (84 percent), with prefill at 50 ÷ 28 × 8,000 = 14,300 tokens a second.
+
+    **Root cause.** The seat limit was sized for 2,500-token contexts; the release multiplied tokens per request by 3.2 and nobody treated it as a capacity change. Pre-emption turns the memory shortage into a compute shortage: the GPU redoes prefill, so utilisation reads 100 percent while useful throughput falls.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Cache-aware admission, then buy capacity | Admit only if prompt plus an expected answer fits in free cache, keeping a 10 percent reserve; otherwise wait briefly or 429 with retry-after. Route to the emptiest replica. | At an assumed 3 USD per GPU-hour, 18 more replicas cost 18 × 3 × 720 = 38,880 USD a month (19 and 41,040 USD to survive a loss). Answer reservations are guesses: too high wastes cache, too low brings pre-emption back. |
+    | Shrink cache per request | Send snippets instead of whole files. Store the shared system prompt once with prefix caching. | A quality risk that needs an eval, a smaller feature, and weeks of work. |
+
+    **What I would pick.** Cache-aware admission. First hour: cap attached context with a server-side flag, or roll the release back, and lower the seat cap to 36, 64 percent fewer streams per replica. Token-based admission then turns thrashing into a visible, bounded queue or refusal for any context mix. Shrinking context decides how many of the 18 replicas to buy.
+
+    **How you would see it in production.** If the engine exports them (at least one does): cache usage and pre-emption count per replica. Threshold: usage above 90 percent for 2 minutes, or over 5 pre-emptions a minute (normal is zero). Alert: "replica r7: KV cache 97 percent, 42 pre-emptions last minute, average context 8,100 tokens (2,500 last week)".
+
+    **What sets a senior answer apart.**
+
+    - Sizes from the distribution: five 60,000-token requests fill 92 percent of a pool.
+    - Asks which requests the engine pre-empts. If the newest, new users pay for old ones.
+
+    **Watch out for.** "Add replicas with the same settings" or "raise the seat limit". Without token admission, uneven load makes replicas thrash.
+  followUps:
+    # probe: bottleneck
+    - q: "Traffic grows ten times and you run about 290 replicas with token-based admission. What fails next?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/load-balancing-autoscaling]
+      a: |-
+        **Short answer.** Placement. Sending every request to the single emptiest replica breaks at this size: the reports are seconds old, so all gateways pick the same replica and overfill it.
+
+        **Why.** One 60,000-token context holds 60,000 × 128 KiB = 7.3 GiB, 18 percent of a 40 GiB pool. A replica that gets four of them in the same few seconds is at 73 percent before any normal traffic. Comparing two random replicas and sending to the emptier one spreads the herd and still avoids full replicas.
+
+        Prefix-cache affinity pulls the other way. Sending a session back to the replica that holds its prefix saves prefill but concentrates load. Break affinity when the target is above 85 percent cache usage.
+
+        Cost also becomes visible per token. If 10,000 streams each grow by 1,000 tokens, that is 10 million tokens ÷ 294,912 usable per replica (after the 10 percent reserve) = about 34 more replicas.
+
+        **Watch out for.** Fleet-wide cache usage as the only signal. An average of 70 percent can hide ten replicas at 99 percent.
+    # probe: failure
+    - q: "One of 29 replicas dies while every KV pool is 84 percent full. What happens to the others?"
+      level: Senior
+      a: |-
+        **Short answer.** Very little, because the reserve absorbs it. At 25 replicas, 98 percent full, the same event would spread pre-emption across the fleet.
+
+        **Why.** Assume a 10-second health check. About 1,000 ÷ 29 = 35 streams and 276,000 tokens of context are lost, and the clients retry. Each of 28 survivors takes 276,000 ÷ 28 = about 9,900 tokens, 3 percent of a pool, so 84 percent becomes about 87, inside the 10 percent reserve. Prefilling them takes each survivor 9,900 ÷ 50,000 = 0.2 seconds.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 s | Replica dies, 35 streams stall | Answers stop |
+        | 0 to 10 s | New requests sent to it fail | Broken streams, retries |
+        | 10 s | Router marks it down; retries land on 28 replicas, cache 84 to 87 percent | Waiting for a first token |
+        | 10 to 11 s | Prompts prefilled again | First tokens return |
+        | about 2 min | Replacement ready (assumed) | Normal |
+
+        At 98 percent, survivors would pass 100 percent and start pre-empting.
+
+        **Watch out for.** Treating the reserve as waste and raising the seat cap to fill it. The reserve is what absorbs a neighbour's death.
+    # probe: correctness
+    - q: "A pre-empted request is recomputed later. Can the user get duplicated or changed text, or be billed twice?"
+      level: Senior
+      a: |-
+        **Short answer.** Inside the engine it should not, if the engine resumes by rebuilding the cache for the prompt plus the tokens already generated. The real risk is one layer up, where a timeout turns a stall into a second generation.
+
+        **Why.** An engine that recomputes after pre-emption can rebuild the cache with one prefill over prompt and output so far, then continue. Then the user sees a stall, not a restart. Confirm this for your engine version before relying on it.
+
+        Above the engine, a gateway or client sees a silent stream, hits an idle timeout (say 15 seconds) and retries on another replica. Now two generations exist, and with sampling they differ. A client that appends on retry shows the first 300 tokens followed by a fresh answer. Output tokens are metered for both attempts unless metering keys on a request id and the first attempt is cancelled.
+
+        Fixes: cancel the first attempt on retry, send a keep-alive on the stream during stalls, set the idle timeout above the worst expected stall, make clients replace text on retry, and remove the stalls with cache-aware admission.
+
+        **Watch out for.** Fixing it only in the client. The duplicate GPU work and the double bill stay until the first attempt is cancelled.
+    # probe: tradeoff
+    - q: "Why not reserve KV blocks for prompt plus max_tokens on every request, so pre-emption can never happen?"
+      level: Mid
+      a: |-
+        **Short answer.** It works, and it brings back the waste that paged cache memory removed. Concurrency falls by about a third.
+
+        **Why.** Take the 8,000 as the prompt here, and assume `max_tokens` is 4,000 and a typical answer 400 tokens. Each request reserves 12,000 tokens and uses 8,400, so 3,600 ÷ 12,000 = 30 percent of the reserved cache sits idle. Concurrency falls from 327,680 ÷ 8,400 = 39 to 327,680 ÷ 12,000 = 27 per replica, and 1,000 streams need about 37 replicas instead of 28.
+
+        The middle path: reserve prompt plus the p95 answer length. With an 800-token p95 that is 8,800 tokens, 37 per replica, or 33 with a 10 percent reserve. Accept rare pre-emption and alert on it.
+
+        Also cap `max_tokens` per product, so the worst case is not 4,000 tokens for a feature whose answers are a few hundred.
+
+        **Watch out for.** Reserving the mean with no pool reserve, and never revisiting it. The total holds only while answers stay independent; one prompt change that makes every answer longer empties the reserve on every replica at once.
+    # probe: operations
+    - q: "How would you have caught this before the release reached users?"
+      level: Mid
+      a: |-
+        **Short answer.** Treat tokens per request as a capacity input. Load test with the new context distribution and canary the client release against one replica.
+
+        **Why.**
+
+        - Load test with the new distribution, not last month's. Pass criteria: zero pre-emptions at target concurrency and cache usage under 90 percent.
+        - Canary the new client on one replica and watch cache usage and pre-emptions before the rest.
+        - Make tokens per request a reviewed number. A change of more than 20 percent in average or p95 context triggers a new replica count. This release was a 220 percent jump, from 2,500 to 8,000.
+        - Put tokens resident per replica against pool size on the main dashboard, next to latency.
+
+        **Watch out for.** A load test that replays old prompts. It passes, because the old prompts were 2,500 tokens, and the release goes out with a capacity plan that is already wrong.
+
+- id: aiscale-one-tenant-inside-rpm-limit-takes-gpu-fleet
+  q: "Your internal inference platform serves 200 teams on 20 shared GPU replicas and limits each team to 600 requests a minute. At 14:00 one team starts a document backfill that stays inside its limit, and within a minute every other team's requests time out. How did one tenant take the fleet, and how do you isolate tenants?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: serving-capacity
+  topics:
+    - /ai-system-design/genai-system-design/gpu-tpu-resource-management
+    - /ai-system-design/genai-system-design/rate-limiting-throttling
+    - /genai-system-design/case-studies/llm-platform-gateway
+  refs:
+    - title: "Databricks engineering: reliable LLM inference at scale"
+      url: "https://www.databricks.com/blog/reliable-llm-inference-scale"
+  a: |-
+    **Short answer.** The limit counted requests while GPUs spend tokens, and nothing separated tenants after admission. Add priority classes with token-weighted fair queuing.
+
+    **What breaks first.** Prefill capacity. Assume each replica prefills (reads prompts) at 10,000 tokens a second, holds 64 streams and decodes 40 output tokens a second per stream, so 20 replicas prefill 200,000 a second. Assume interactive requests have 1,000-token prompts and 200-token answers, the backfill has 30,000-token prompts and 2,000-token outputs, and clients time out at 20 seconds.
+
+    - Normal: 100 requests a second × 1,000 = 100,000 tokens, 50 percent.
+    - Backfill: 10 a second × 30,000 = 300,000, 150 percent of the fleet.
+    - Demand is 400,000 against 200,000, so the backlog grows 200,000 tokens a second. After 20 seconds 4 million tokens wait, 20 seconds of fleet work, so every new interactive request waits past its timeout; the first time out at about 40 seconds.
+    - If the engine serves first come, first served, interactive gets 100,000 ÷ 400,000 = 25 percent of service.
+    - Seats look fine: 10 × 50 s + 100 × 5 s = 1,000 of 20 × 64 = 1,280. Memory does not: at an assumed 128 KiB a token one backfill context holds 3.7 GiB, and its 500 streams are 25 per replica, 92 GiB, beyond one GPU.
+
+    **Root cause.** One backfill request carries 30 times the prompt and 10 times the output of an interactive one. After admission nothing isolates tenants: all work sits in one arrival-ordered queue, so the heaviest sender sets everyone's wait.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Per-tenant token-rate quotas | A token bucket per tenant on prompt tokens. Cap 10,000 a second, 5 percent of fleet prefill, then 429. | Static: assume the job is 100,000 documents, 3 billion prompt tokens. At the cap it takes 300,000 seconds, 83 hours, while an assumed 150,000 idle tokens a second at night would finish it in 5.6 hours. Oversubscribed: 200 caps add up to ten times the fleet. |
+    | Priority classes with fair queuing | Interactive first, up to 80 percent of each replica's budget. Batch gets the rest, at least 20 percent. Inside a class, tenants take turns by tokens served. The backfill gets 100,000 a second, a third of demand. | Tenant queues live in the gateway, which releases to each replica only what it can start in the next second. If the engine cannot serve the interactive class first between prefill chunks, batch needs its own replicas, with a boundary that moves with interactive load. Batch also needs a cap in cache tokens per replica. |
+
+    **What I would pick.** Classes with fair queuing. The scheduler never idles a GPU while work waits, so the backfill gets night capacity, and interactive is protected without guessing a cap that is both safe and useful. A token quota well above normal use stays as a last-resort limit and a check on tenants who label batch as interactive. Unlike the contract-review case, where long work was a permanent product feature worth its own pool, this is one tenant's one-off job. It gives up simplicity and any promise to batch.
+
+    **How you would see it in production.** Metric: each tenant's share of fleet prompt tokens, beside interactive queue wait p95. Threshold: one tenant above 30 percent for 30 seconds while that wait is above 1 second. Alert: "tenant docs-backfill uses 75 percent of fleet prompt tokens inside its request limit; interactive p95 queue wait 6 s". The alert explains the incident; the scheduler prevents it.
+
+    **What sets a senior answer apart.**
+
+    - Separates a cap (a ceiling), a share (what a tenant gets under contention) and a reservation (capacity someone pays for).
+    - Puts isolation in the scheduler, not only at admission.
+
+    **Watch out for.** "Lower the request limit." Holding a 30,000-token sender to 5 percent of the fleet needs about 20 requests a minute, below the 30 an average team already sends.
+  followUps:
+    # probe: bottleneck
+    - q: "The platform grows to 2,000 tenants on 200 replicas. What fails next in this design?"
+      level: Senior
+      topics: [/system-design/patterns/bulkheads-and-cell-architecture]
+      a: |-
+        **Short answer.** Promises and the scheduler. Guarantees for every tenant add up to the whole fleet, and one central fair-queuing scheduler becomes a single point of failure.
+
+        **Why.** If each of 2,000 tenants is promised 1,000 tokens a second, that is 2 million, the entire 200 × 10,000 fleet with nothing left for bursts. Guarantees must be a paid tier, and everyone else shares what is left.
+
+        Fair queuing wants one view of 2,000 tenant queues and 200 replicas. A single scheduler is not slow at 1,000 requests a second. It is a single point of failure, and with several gateway instances no one of them sees a tenant's whole load. Shard instead: give each tenant a fixed subset of replicas, for example 8 of 200 chosen by hashing the tenant, and run fair queuing per replica. A bad tenant can then fill at most 8 ÷ 200 = 4 percent of the fleet, and two tenants rarely share all 8.
+
+        Counters break too. Token buckets kept separately in N gateway instances let a tenant use N times its allowance, unless the count is shared or each gateway enforces 1 ÷ N of it.
+
+        **Watch out for.** Sharding without fair queuing inside each replica. The noisy tenant then still hurts every tenant that shares its 8 replicas.
+    # probe: failure
+    - q: "A zone failure removes 6 of the 20 replicas while the backfill is running. What should happen, step by step?"
+      level: Senior
+      a: |-
+        **Short answer.** Batch absorbs the loss; interactive is slow for under a minute.
+
+        **Why.** Capacity falls to 140,000 prompt tokens a second; interactive needs 100,000 of its 112,000 ceiling (80 percent). The zone cuts 6 ÷ 20 of 500 interactive streams, 150, and until the router removes it 30 percent of new interactive requests fail, about 300. Their 450 retries are 450,000 tokens: a request behind them waits 450,000 ÷ 112,000 = 4 seconds, and the 12,000 spare clears them in about 37.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 s | Zone lost, 150 interactive streams cut | Broken answers |
+        | 0 to 10 s | Router still sends to the zone | About 300 fail |
+        | 10 s | Retries first, batch at its 20 percent floor | Interactive waits up to 4 s |
+        | about 50 s | Retries cleared, batch at 40,000 | Interactive normal |
+        | about 8 min | Replacements ready (assumed cold start) | Batch back to 100,000 |
+
+        Without classes, interactive gets its 25 percent arrival share: 35,000 against 100,000 needed.
+
+        **Watch out for.** Letting retries of batch work in at interactive priority. A retry keeps the class of the original request.
+    # probe: correctness
+    - q: "You charge quota at admission from prompt tokens plus max_tokens. What goes wrong with the accounting, and can a tenant be throttled for work it never received?"
+      level: Senior
+      a: |-
+        **Short answer.** Yes. `max_tokens` is an upper bound, so charging it in full throttles tenants for output they never got. Reserve an estimate and refund the difference.
+
+        **Why.** A request with `max_tokens` 4,000 that produces 300 tokens is charged 13 times its real output. Teams that set a high limit "to be safe" are throttled far below their quota. If quota weights output, for example prompt plus 4 × output tokens because output holds a seat longer, the over-charge grows 4 times.
+
+        Charge prompt tokens at admission, since they are known exactly once tokenised. Reserve an output estimate and refund reserved minus actual on completion. A request refused by the engine or cut mid-stream is charged only for what was generated. A retry with the same idempotency key is not charged again if the first attempt never ran.
+
+        Fair queuing must count tokens served, not tokens requested. Otherwise a tenant whose work is being shed looks heavy and is pushed further back.
+
+        Audit daily: compare each tenant's metered tokens with engine-reported tokens and alert above a 1 percent difference.
+
+        **Watch out for.** Settling refunds only in a nightly batch. The bucket stays drained all day, so the throttling is real even if the bill is corrected later.
+    # probe: tradeoff
+    - q: "Why not give the backfill team dedicated replicas and keep the shared pool simple?"
+      level: Mid
+      a: |-
+        **Short answer.** Dedicated replicas are the cleanest isolation and too expensive for a one-off job. Use reservations for the few large, steady tenants that pay for them, and shared classes for everyone else.
+
+        **Why.** A dedicated pool gives the tenant its own queue, cache memory and failure domain. It is right for a tenant that pays for it or has a compliance reason.
+
+        The cost here: 300,000 tokens a second needs 30 replicas, more than the whole shared fleet of 20, and they sit idle when the backfill ends. A realistic 5 replicas give 50,000 tokens a second, a sixth of what the job asked for. Under fair queuing the shared fleet gives it 100,000 by day and more at night.
+
+        Dedicated pools also do not share headroom. One spare per tenant for 200 tenants is 200 spares, where a shared pool needs a few.
+
+        **Watch out for.** Lending a reservation's idle capacity to others without a way to take it back in seconds. The owner's first burst then finds its own replicas busy.
+
+- id: aiscale-unbounded-llm-queue-serves-abandoned-requests
+  q: "A support-chat API runs on 10 GPU replicas that complete 50 requests a second, and peak demand is 45. A driver fault takes 3 replicas out for ten minutes. Requests wait in an unbounded queue and clients give up after 30 seconds. Service stays down for at least half an hour. Walk me through why, and design the admission control."
+  level: Mid
+  category: ai-systems-at-scale
+  subcategory: serving-capacity
+  topics:
+    - /ai-system-design/genai-system-design/rate-limiting-throttling
+    - /system-design/patterns/back-pressure
+    - /ai-system-design/genai-system-design/load-balancing-autoscaling
+  refs:
+    - title: "Google SRE book: Addressing Cascading Failures"
+      url: "https://sre.google/sre-book/addressing-cascading-failures/"
+  a: |-
+    **Short answer.** Bound the queue by time measured in tokens: admit only if a request's estimated wait plus its own prefill fits the first-token budget, refuse the rest at once with 429 and retry-after, and cancel in the engine when a client leaves.
+
+    **What breaks first.** The queue. Assume each replica holds 30 streams of about 6 seconds each (a 1,500-token prompt read in about 1 second, called prefill, then a 250-token answer decoded at 50 tokens a second), so it serves 5 requests a second, and it prefills up to 10,000 tokens a second. Assume the app retries once after a timeout and the gateway does not pass disconnects on.
+
+    - Ten replicas give 50 a second; seven give 35. Excess is 45 − 35 = 10 a second.
+    - Queue wait is queue length ÷ 35. It reaches the 30-second timeout at 30 × 35 = 1,050 queued requests, at t = 105 seconds.
+    - Every request arriving after that is abandoned before it reaches a GPU. From about 135 seconds the fleet is 100 percent busy and delivers nothing.
+    - Once every request times out, retries push arrivals to 90 a second, above even the restored 50, so the queue never drains by itself. Ignoring retries, 10 × 600 = 6,000 are queued when the replicas return, draining at 5 a second: 1,200 seconds. A 10-minute dip becomes a 30-minute outage.
+
+    **Root cause.** A queue only helps with bursts shorter than the client timeout. This fleet has no spare: at 45 of 50, losing one replica already means 100 percent. Under sustained overload, first in, first out serves the oldest request, the one least likely to still have a client. The engine never hears that the client left, so each dead request still costs a full 1,500-token prefill and a 6-second seat.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Bounded queue with deadline admission | Estimate wait as queued tokens ÷ the replicas' token rate, not a request count. Admit only if that wait plus the request's own 1 second of prefill fits the 2-second first-token budget: a 1-second queue, about 35 chat requests. Otherwise 429 with retry-after. Drop expired requests before prefill; cancel in the engine on disconnect. | 10 ÷ 45 = 22 percent of users get a fast error for ten minutes. |
+    | Degrade work per request | Keep admitting but make requests cheaper: cap answers at 120 tokens, send fewer retrieved passages, or use a smaller model already loaded. | A 120-token answer takes about 2.4 + 1 = 3.4 seconds, so seats allow 7 × 30 ÷ 3.4 = about 62 a second. But every request still needs its 1,500-token prefill: capacity is 7 × 10,000 ÷ 1,500 = about 47, just enough. Every user gets a worse answer. |
+
+    **What I would pick.** The bounded queue with a deadline, always on. It limits damage for any overload and leaves no stale backlog. Degrading can sit on top. It gives up 22 percent of requests during the dip, and chooses time to first token over utilisation.
+
+    **How you would see it in production.** Metrics: refusal rate at admission, and goodput, the share of completions delivered to a still-connected client. Threshold: over 1 percent of requests refused for 1 minute (overload), goodput under 95 percent for 1 minute, or p95 queue wait above the 1-second bound (admission is not working). Alert: "support API: 3 of 10 replicas down, refusing 22 percent of requests, goodput 99 percent".
+
+    **What sets a senior answer apart.**
+
+    - Estimates wait in tokens: one 30,000-token request is 20 chat turns.
+    - Cancels inside the engine when the client leaves, and checks what the engine frees on cancel.
+    - Judges the design by recovery time.
+
+    **Watch out for.** Bounding the queue by request count. 35 queued chat requests are 1 second of work; 35 queued 30,000-token requests are 35 × 30,000 ÷ 70,000 = 15 seconds of the 7 replicas' prefill.
+  followUps:
+    # probe: bottleneck
+    - q: "Demand grows ten times and during a dip you now refuse 100 requests a second. What becomes the bottleneck?"
+      level: Senior
+      topics: [/system-design/patterns/circuit-breaker-and-retries]
+      a: |-
+        **Short answer.** The refusal path, the clients that come back, and the wait estimate. Refusing must be nearly free, retries must spread out, and admission must look at each replica.
+
+        **Why.**
+
+        - Refusal cost. At 100 refusals a second, each must cost about a millisecond and no GPU. Decide before tokenising, even before reading a large body, on a cheap estimate such as bytes ÷ 4 for tokens.
+        - Clients. 100 refused requests a second with the same retry-after come back as one wave. Add jitter and require client retry budgets, for example retries at most 10 percent of requests.
+        - The estimate. With 100 replicas, one global queue hides imbalance. Admit per replica on its own queued tokens, or compare two replicas and pick the shorter queue.
+        - Health checks. Refusals must not count as failures. Otherwise the load balancer ejects replicas that are shedding correctly and pushes their load onto the rest.
+
+        **Watch out for.** Refusing with a generic server error that clients retry at once. Use 429 with retry-after, so well-behaved clients wait.
+    # probe: failure
+    - q: "The three replicas come back after ten minutes. How does recovery differ between the unbounded queue and the bounded one?"
+      level: Mid
+      a: |-
+        **Short answer.** Unbounded: waits stay abnormal for 20 more minutes even without retries, and with them the queue never drains. Bounded: back within seconds.
+
+        **Why.** Unbounded: 6,000 stale requests go first and drain at 5 a second. A new request is served inside its 30-second timeout only once the queue is under 30 × 50 = 1,500, after (6,000 − 1,500) ÷ 5 = 900 seconds, 15 minutes; the queue is empty after 20. Bounded: the queue never holds over 1 second of work, about 35 requests.
+
+        | Time | What happens (bounded) | What the user sees |
+        | --- | --- | --- |
+        | 0 s | 3 replicas lost, capacity 35, about 81 streams cut (45 × 6 ÷ 10 = 27 each) | Broken answers |
+        | 0 to 1 s | 81 retries fill the bound at once | Slower first token |
+        | 1 s | Refuses 10 req/s, retry-after 5 s plus jitter | 22 percent get a fast "busy" |
+        | 10 min 30 s | Replicas ready, capacity 50 | Refusals stop |
+        | 10 min 40 s | Retries absorbed by 5 req/s spare | p95 first token under 2 s |
+
+        **Watch out for.** Giving returning replicas their full share at once. Ramp it over about 30 seconds.
+    # probe: correctness
+    - q: "A request times out at the load balancer after 30 seconds and the model finishes it at second 34. What has gone wrong, and who pays?"
+      level: Senior
+      a: |-
+        **Short answer.** The timeouts are in the wrong order. The outer layer gave up first, so the server did the full work for nobody, the client probably retried, and the work was done twice.
+
+        **Why.** A study of real inference incidents reports this pattern: frontend timeouts while the backends later returned success. If metering happens at the engine, the customer is also charged for an answer never delivered. Meter on delivery, or mark undelivered completions as not billable.
+
+        Order the timeouts so the inner layer gives up first. Carry the remaining deadline in the request, have the engine drop work past it, and set the load balancer timeout a little above the application deadline.
+
+        Streaming helps. A first token inside 2 seconds keeps idle timeouts at intermediaries from firing; a hard limit on total request time still needs raising or a submit-and-poll job. Long jobs that are not streamed should be submitted and polled, so a retry fetches the result instead of recomputing it.
+
+        **Watch out for.** Raising the load balancer timeout to 60 seconds. The mismatch moves, users wait longer, and the GPU work is still wasted when they leave.
+    # probe: tradeoff
+    - q: "Why not cap output length for everyone instead of refusing anyone?"
+      level: Mid
+      a: |-
+        **Short answer.** A cap cuts decode, but every request still pays its full prefill, so it buys little capacity, and none in a larger dip. Use it as a first step for low tiers, on top of the bounded queue, never instead of it.
+
+        **Why.** Capping answers at 120 tokens shortens a seat from 6 to 3.4 seconds, but prompt reading does not change. With 7 replicas at an assumed 10,000 prefill tokens a second, capacity stops at 7 × 10,000 ÷ 1,500 = 47 a second, barely above 45. Lose 4 replicas instead of 3 and it is 6 × 10,000 ÷ 1,500 = 40, below demand: the queue grows again, and only refusal bounds it.
+
+        Other costs come from how models write:
+
+        - The model does not see the cap, so answers stop mid-sentence and structured output breaks parsers. Ask for brevity in the prompt as well.
+        - A cut answer invites "continue", a second request that pays a full prefill over the prompt plus the history.
+        - Every user gets a worse answer to spare 22 percent a fast error. For paid support that may be the wrong trade.
+
+        **Watch out for.** Counting the seat saving from a lower `max_tokens` as capacity. If prefill is the limit, the cap frees seats that nobody can fill.
+    # probe: operations
+    - q: "When you must refuse 22 percent of traffic, how do you choose which requests?"
+      level: Mid
+      topics: [/genai-system-design/case-studies/chatgpt-style-chat-service]
+      a: |-
+        **Short answer.** By tier first, then by cost, then in proportion to each tenant's excess, and only at admission.
+
+        **Why.**
+
+        - Tier. Refuse batch and free traffic before paid interactive traffic, and internal evals before customers.
+        - Cost. One 30,000-token request frees as much prefill as 20 chat turns of 1,500 tokens, so refusing a few large low-priority requests saves many small ones.
+        - Do not cut an interactive stream that has started: the tokens already produced are wasted and the user has half an answer. Shed interactive work only at admission. Batch work is different: it can be paused and resumed.
+        - Fairness. Refuse in proportion to each tenant's excess over its share, so one tenant's burst does not push refusals onto everyone.
+        - Visibility. Return 429 with retry-after and a reason code, and export refusals by tier, so the decision can be checked afterwards.
+
+        **Watch out for.** Shedding at random. It looks fair, and it refuses paid users while internal evals keep running.
