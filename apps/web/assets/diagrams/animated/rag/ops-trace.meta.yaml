@@ -1,0 +1,19 @@
+title: One weak answer as a trace
+alt: >-
+  A trace waterfall on a millisecond axis from 0 to 2,200 milliseconds, one row per span with its attributes on the
+  right. The root span rag.question runs 2,092 milliseconds and carries the trace id, the user's scope hash and index
+  version v42. Short spans follow: router 5 milliseconds with route search, cache lookup 5 milliseconds with a miss,
+  embeddings 20 milliseconds with 15 input tokens, then the highlighted filter and search span of 40 milliseconds whose
+  red attribute says only 3 chunks survived the permission filter, fewer than k of 5, across all 4 shards. The rerank
+  span of 120 milliseconds, also in red, read 3 candidates and its top score was 0.41. Build prompt takes 2
+  milliseconds with prompt version v17 and 1,200 context tokens. The model span runs from 192 to 1,692 milliseconds with
+  1,415 input and 300 output tokens, and a dashed line marks the first token at 592 milliseconds. The last span, the
+  answer check, is red: groundedness 0.38, so the answer was held and the query retried. A note says the symptom is in
+  the last span and the cause is the filter four spans earlier; gen_ai names follow OpenTelemetry and app names are the
+  application's own. Values are illustrative.
+caption: >-
+  A weak answer shows up in the last span, but the trace shows its cause four spans earlier: the permission filter left
+  fewer chunks than the prompt needs.
+tags: [rag, tracing, observability, operations, genai]
+source: original
+created: 2026-12-01

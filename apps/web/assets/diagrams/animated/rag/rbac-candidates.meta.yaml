@@ -1,0 +1,19 @@
+title: The same question, three candidate lists
+alt: >-
+  A layout figure in four steps for the question "What is the plan for the Q3 acquisition?". Each list row shows a
+  rank, a chunk title, who may read it and a similarity score. Step 1, unfiltered, for comparison only: Memo §2 offer
+  (board/exec, 0.91), Model: deal (finance/CEO, 0.88), Memo §3 plan (board/exec, 0.86), Model: savings
+  (finance/CEO, 0.83), Press policy §2 (all staff, 0.79), Memo §1 intro (board/exec, 0.77), All-hands notes (all
+  staff, 0.71), Press policy §4 (all staff, 0.69); 5 of the 8 are restricted for the intern. Step 2, the CEO's filter
+  on 4 principals: the same 8 rows pass and the reranker keeps rows 1 to 5. Step 3, the intern's filter on 4
+  principals: only all-staff chunks are candidates: Press policy §2, All-hands notes, Press policy §4, Brand guide,
+  Travel policy, Expense FAQ, Holiday calendar and Office moves, scores 0.79 down to 0.45; no restricted chunk
+  appears, and the reranker keeps rows 1 and 3, the two press-policy chunks. Step 4: the CEO's prompt holds 5 chunks, 200 + 5 × 400 + 15 = 2,215 tokens, and
+  its answer cites the memo, the model and the press policy; the intern's prompt holds 2 chunks, 1,015 tokens, and
+  its answer finds no plan and cites the press policy.
+caption: >-
+  The intern's list is not the CEO's list with rows hidden; it is a different search, so restricted chunks are never
+  candidates and the gaps fill with all-staff chunks.
+tags: [rag, access-control, retrieval, genai]
+source: original
+created: 2026-12-01

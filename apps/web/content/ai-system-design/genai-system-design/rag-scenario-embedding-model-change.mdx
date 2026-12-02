@@ -1,0 +1,325 @@
+---
+title: "Changing the Embedding Model in Production"
+description: "When a new embedding model is worth re-embedding 64 million chunks, and how to switch a live RAG system: dual writes, shadow reads, a canary, a rollback."
+---
+
+A better embedding model is out, or the provider has set a date to retire yours. This page is the decision and the runbook for Brightpost's archive (10 million documents, 64 million chunks, 1 million users): when the switch is worth it, what it costs, and how to make it with no downtime and no recall regression.
+
+## Overview
+
+- **The situation:** the archive runs on embedding model A (1,024 dimensions). Candidate B scores better, costs less, or A has a retirement date.
+- **Vectors from two models are not comparable,** so every chunk is embedded again: 64M × 400 = **25.6 billion tokens**, **142.2 GPU-hours** (356 USD) on your GPUs, or **3,328 USD** at one hosted model's list price.
+- **The embedding is the cheap part.** A second index of **112.1 GB a replica** on 12 more nodes for the 28 days both run costs **9,677 USD**, 27 times the GPU bill.
+- **Decide with your own questions:** switch when the paired gain clears its noise margin, no source gets worse, and the gain pays back in time.
+- **Run it as blue-green for vectors:** version, dual write, rate-limited backfill, parity, shadow, canary, alias swap, rollback window, delete. **21 days to cut-over, 35 to the end.**
+- **Everything tuned on the old scores moves:** cache thresholds, score fusion, the answer gate, alerts.
+
+<KeyIdea>Changing the embedding model migrates every vector and every threshold tuned on them, so decide it with a paired measurement on your own questions and run the two indexes side by side: the old index is your only rollback.</KeyIdea>
+
+## Mental model
+
+- A library moves to a new classification scheme. An old shelf mark means nothing in the new one, so half the books cannot carry new marks while readers use the old catalogue.
+- The library relabels every book in a back room, keeps the old catalogue open, lets a few readers try the new one, then changes the signs. The old labels stay in a drawer for a month.
+- Labels are vectors, the catalogue is the index, the drawer is the rollback window. The expense is not the labels; it is running two catalogues while the new one is checked.
+
+## Core concepts
+
+### Why the switch cannot happen in place
+
+- Each model places text in its own space, so the cosine between a B question and an A chunk means nothing. The search still returns 5 chunks, with no error.
+- So model B needs a new index of every chunk, built beside the live one ([Embedding Generation Pipeline](/ai-system-design/genai-system-design/embedding-generation-pipeline) draws the pattern on the help centre).
+- **On the help centre** that is 1.44 million tokens, 0.19 USD at 0.13 USD a million, and 22 MB of index. Rebuild, compare, swap.
+- **At the archive** it is 25.6 billion tokens and a second index of 112.1 GB a replica on 12 nodes. The second index, not the tokens, turns a swap into a project.
+
+### When to change: the triggers
+
+<Compare caption="What can start a switch, what to measure, and the bar to clear. Thresholds are illustrative.">
+
+| Trigger | Measure | Switch when |
+| --- | --- | --- |
+| The provider retires model A | Days to the retirement date against the runbook's 35 days plus evaluation | Start as soon as the date is known; the date cannot move |
+| A better model | Paired recall@5 per source on your golden set | The gain clears its margin and pays back (the rule below) |
+| Cost or latency | Index nodes after a change in dimensions; price per million tokens; embedding p95 | The saving repays the one-off cost inside the horizon |
+| A new language or modality | Recall on a golden slice for it | Model A fails the slice and B passes |
+| Longer inputs | Share of chunks over A's input limit | Any source is cut off silently |
+| Data residency | Where the provider processes text | A rule forbids it: self-host |
+
+</Compare>
+
+- **Not enough on its own:** a leaderboard rank or a launch post. A public score averages other people's documents ([Evaluating Retrieval in RAG](/ai-system-design/genai-system-design/rag-retrieval-evaluation) explains why); shortlist from it, decide on your questions.
+
+### The decision rule
+
+Three tests in order: is the gain real, is any source worse, does it pay back. Step through one worked case.
+
+<AnimatedDiagram
+  spec="animated/rag/emb-switch-decision"
+  stepper
+  caption="The switch is worth it only when the gain clears its noise margin, no source is measurably worse, and the second index's running cost pays back well inside the horizon."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="The paired gain on 1,000 questions: +0.030, margin ±0.015">
+    Both models answer the same golden questions; the bar is the mean per-question change in recall@5 with its 95% margin. It clears zero. An average can still hide a source that got worse.
+  </StepCard>
+  <StepCard n={2} title="Per source: tickets fell 0.01, inside its ±0.034 margin">
+    No interval sits wholly below zero, so no source is measurably worse; tickets is the slice to watch in the canary. A real gain may still cost too much.
+  </StepCard>
+  <StepCard n={3} title="The one-off cost: 10,032 USD, 96% of it the second index">
+    Embedding is the short bar; twelve more index nodes for 28 days are the long one.
+  </StepCard>
+  <StepCard n={4} title="Payback: 113 days at the lower bound, 56 at the mean">
+    A question that now gets its evidence is worth at least what answering it costs. Decide on the lower bound.
+  </StepCard>
+  <StepCard n={5} title="Switch: every test passes inside the 180-day horizon">
+    A failed test means wait: keep the side index and labels for the next candidate.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (recall changes, the horizon and the 28 days illustrative)
+
+- Paired comparison, as on the evaluation page: 45 questions improve, 15 get worse, 940 tie; mean 30 ÷ 1,000 = **0.030**, margin 1.96 × 0.243 ÷ sqrt(1,000) = **±0.015**. Per source: 1.96 × 0.243 ÷ sqrt(200) = **±0.034**.
+- One-off: 142.2 GPU-hours × 2.50 = **356 USD**; second index 12 nodes × 1.20 USD × 24 h = 345.6 USD a day × 28 = **9,677 USD**; total **10,032 USD**.
+- Value: 700,000 searched questions a day × 0.015 = **10,500** more get their evidence; × 0.00846 USD = **88.8 USD a day**; 10,032 ÷ 88.8 = **113 days**. At the mean, 21,000 a day and **56 days**.
+
+<Callout tone="red" title="What breaks">
+  Pricing only the embedding. A team approves 356 USD of GPU time, then the second index runs for a month and the bill is 28 times higher. Fix: price the days both indexes run, and shorten them (one replica during the backfill, a rollback window sized to how fast problems show up).
+</Callout>
+
+### Testing the candidate before committing
+
+- **Build a side index:** the golden set's relevant chunks plus **1,280,000 random distractors**, as many as one question's permission filter leaves, so B meets as many look-alikes as in production. 1.28M × 400 = 512M tokens: **2.8 GPU-hours, 7 USD**.
+- **Pool B's results before scoring.** The labels were pooled from A's results, so B's unlabelled hits count as misses until judged ([Evaluating Retrieval in RAG](/ai-system-design/genai-system-design/rag-retrieval-evaluation) measures that error).
+- **Check dimensions against memory.** At 3,072 dimensions INT8 vectors take 64M × 3,072 B = 196.6 GB; a replica 196.6 + 8.2 + 12.8 + 25.6 = 243.2 GB, ceil(243.2 ÷ 32) = **8 shards, 24 nodes**: twice the index bill.
+- **Check the input limit, prefixes and latency.** A limit below the longest chunk cuts text silently; asymmetric models need their query and passage prefixes ([Embedding Models & Selection](/ai-system-design/genai-system-design/embedding-models-and-selection)); question embedding must stay inside its 20 ms p50 and 40 ms p95.
+
+## Architecture
+
+### The plan: blue-green for vectors
+
+Two indexes run side by side until the new one has earned the traffic. Step through the eight moves; the boxes never move.
+
+<AnimatedDiagram
+  spec="animated/rag/emb-switch-bluegreen"
+  stepper
+  caption="The old index keeps serving and keeps receiving writes until the new one has passed parity, shadow and canary, so the cut-over and the rollback are both one alias change."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Today: every vector tagged with model A; questions reach v1 through an alias">
+    Chunk rows in PostgreSQL hold text, hash and model A vector; v1's vectors carry model name and version. The alias names an index and its question model as one pair.
+  </StepCard>
+  <StepCard n={2} title="Dual write: changed chunks go through both models into v1 and v2">
+    Every new or edited chunk is embedded twice, so v2 never falls behind on fresh documents. The older 64M are still missing.
+  </StepCard>
+  <StepCard n={3} title="Backfill: 64M chunk rows re-embedded on 4 of 8 GPUs, a low-priority lane">
+    The job reads the database, not v1, and upserts by chunk id and model version, so a restart resumes and a retry never duplicates. A finished job proves nothing about the index it built.
+  </StepCard>
+  <StepCard n={4} title="Parity: counts per source and recall@100 against exact search">
+    v2 must hold as many chunks as v1 in every source and find the exact top 100 as often. Then the golden set runs on the full index.
+  </StepCard>
+  <StepCard n={5} title="Shadow: live questions run on v2 with model B; users see nothing">
+    The logs give overlap with v1's results, empty-result rate, latency and B's score distribution, which every threshold needs.
+  </StepCard>
+  <StepCard n={6} title="Canary: 5%, then 25%, then 50% of users on v2">
+    A share of users, sticky per user, gets v2. Abstentions, thumbs-down, groundedness and p95 are compared with the rest; tickets is watched closely.
+  </StepCard>
+  <StepCard n={7} title="Cut-over: the alias points at v2 and model B; v1 stays current for rollback">
+    One configuration change moves the index and the question model together. Dual writes continue, so v1 is current if the alias moves back.
+  </StepCard>
+  <StepCard n={8} title="Retire: after 14 days, delete v1 and stop model A">
+    v1 and its 12 nodes go. Keep A's vectors in the database until B has run a full reporting cycle.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (the change rate and GPU split are illustrative)
+
+- Two indexes: 2 × 112.1 = **224.2 GB a replica**, 12 + 12 = **24 nodes**, 345.6 USD a day more from step 3 to step 8.
+- Dual writes: 1% of chunks a week, the help centre's rate: 640,000 × 400 = 256M tokens, **1.4 GPU-hours** a week.
+- Backfill: 142.2 GPU-hours ÷ 4 GPUs = **35.6 hours**. Shadow questions at peak: 40.5 × 15 tokens = 608 tokens a second, about 1% of one GPU.
+
+<Callout tone="red" title="What breaks">
+  The alias moves to v2 but the query service still embeds questions with model A. Every search compares A questions with B chunks, returns 5 confident results and fails no check. Fix: make the index and its query model one versioned setting that changes together, log both on every trace span, and fail a search whose question vector and index disagree on the model version.
+</Callout>
+
+### Two indexes or two named vectors
+
+- <TechIcon id="oss/qdrant" /> **Two collections and an alias**, as drawn. In Qdrant "all changes of aliases happen atomically", so no request is caught half-way, and rollback is a pointer move.
+- **Two named vectors on one point.** From Qdrant v1.18.0 a named vector can be added to an existing collection without recreating it; existing points have no value for it until upserted again. Payload and filter fields are stored once, but every point carries both vectors until model A's is removed.
+
+## Technical mechanics
+
+### The runbook
+
+Each step has one owner, a check that must pass before the next step starts, and a way back.
+
+| # | Step | Owner | Check to pass | Rollback point |
+| --- | --- | --- | --- | --- |
+| 1 | Pin and version | Search team | Every vector and every trace span carries model name and version | Nothing has changed |
+| 2 | Test the candidate | Evaluation owner | The decision rule passes on the side index | Drop the side index |
+| 3 | Create v2, dual write | Ingestion team | Daily write counts equal in v1 and v2 | Stop writing to v2 |
+| 4 | Backfill at a rate limit | Platform team | Live ingestion lag inside its target; dead-letter queue empty | Pause; resume from the last chunk id |
+| 5 | Parity | Evaluation owner | Counts per source equal; recall@100 against exact search on target; golden set per source matches step 2 | Fix and re-run; no user saw v2 |
+| 6 | Shadow | Search team | Empty-result rate and p95 inside budget; thresholds re-set from B's scores | Stop the copy |
+| 7 | Canary | Search team, on-call | Abstentions, thumbs-down, groundedness and p95 no worse than the control at each share | Send the canary back to v1 |
+| 8 | Cut over | On-call | The paging alerts stay quiet for 24 hours | Move the alias back; v1 is current |
+| 9 | Retire | Platform team | 14 days with no rollback | Rebuild v1 from model A's vectors kept in the database |
+
+### The timeline and the bill
+
+Here is the runbook on a calendar. Compare the GPU bars with the band underneath.
+
+<AnimatedDiagram
+  spec="animated/rag/emb-switch-timeline"
+  stepper
+  caption="The GPUs are busy for a day and a half; the calendar and the bill are set by how long two indexes must run while the new one proves itself."
+/>
+
+**How to read it:**
+
+- One bar per phase on a 36-day axis: pink uses GPUs, lime is a check, violet is the old index kept for rollback.
+- Dashed lines mark the cut-over (day 21) and the deletion (day 35); the band is every day two indexes run.
+
+**The numbers:** (phase lengths illustrative; rates from the scale example)
+
+- GPU work: 2.8 (side index) + 142.2 (backfill) + 1.4 a week of dual writes = about **151 GPU-hours, 378 USD**. Parity: 1,000 questions × 26.2 s of exact search = **7.3 hours**.
+- Two indexes, day 7 to day 35: **9,677 USD**, about 26 times the GPU work.
+- On a hosted API the backfill is 25,600 million tokens × the price per million. OpenAI's pricing page on 2 December 2026 listed text-embedding-3-small at 0.02 USD and -3-large at 0.13 USD: **512 USD** or **3,328 USD**. Its Batch API accepts embedding requests at a 50% discount, within 24 hours and at most 50,000 inputs a batch: **1,280 batches**.
+
+<Callout tone="red" title="What breaks">
+  The backfill shares the live ingestion queue. Sixty-four million rows land ahead of today's edits, and freshness lag goes from seconds to days while the GPUs look healthy. Fix: a separate low-priority lane with its own rate limit, and an alert on live lag that pauses the backfill ([Index Freshness & Updates](/ai-system-design/genai-system-design/index-freshness-and-updates)).
+</Callout>
+
+### Shortcuts and their limits
+
+- **Shorter vectors from the same model.** If model A was trained to be shortened (Matryoshka representation learning), cut the float32 copy on SSD, normalise and rebuild: no GPU, no new space. At 512 dimensions a replica holds 32.8 + 8.2 + 12.8 + 25.6 = 79.3 GB, **3 shards, 9 nodes**, 86.4 USD a day less. Kusupati et al. report "up to 14x smaller embedding size for ImageNet-1K classification at the same level of accuracy"; OpenAI's `dimensions` parameter shortens text-embedding-3 vectors "without the embedding losing its concept-representing properties".
+- **A different quantisation.** INT8 to binary is a rebuild from the same float32 copy ([Scaling Vector Search](/ai-system-design/genai-system-design/vector-search-at-scale) gives the recall cost).
+- **A compatible family.** Voyage AI states that "All embeddings created with the 4 series are compatible with each other", so the question model can change within that family without re-embedding chunks.
+- **An adapter instead of a re-embed (research).** Drift-Adapter (Vejendla, EMNLP 2025) maps the new model's question vectors into the old space and keeps the old index. On MTEB text corpora and a CLIP image upgrade with 1M items it recovers "95-99% of the retrieval recall (Recall@10, MRR) of a full re-embedding", adding under 10 microseconds a query. Backward-compatible training (Shen et al., CVPR 2020) trains the new model to match the old space, shown on face recognition. Both are bridges: the chunks still carry model A's vectors.
+- **Hot sources first.** Order the backfill by source and retrieval frequency, so parity and shadow start on finished sources. The cut-over still waits for every chunk.
+- Every shortcut is measured on the golden set like a full switch.
+
+### What else breaks
+
+Everything tuned on model A's scores moves with the vectors. Check each group before the cut-over.
+
+<AnimatedDiagram
+  spec="animated/rag/emb-switch-ripple"
+  stepper
+  caption="A new model moves every score as well as every vector, so each threshold tuned on the old scores is wrong on the new ones, without an error."
+/>
+
+**How to read it:**
+
+- Steps 1 to 4: what is embedded again, what is re-tuned, what is flushed or rebuilt, what stays.
+- A cosine of 0.92 from model A and from model B are not the same closeness. Re-set each threshold from B's scores in the shadow logs to keep the same precision on labelled pairs, not the same number.
+
+**The numbers:**
+
+- Question vectors, if enrichment stores 3 a chunk: 192M × 15 tokens (illustrative length) = 2.88B tokens, **16.0 GPU-hours**, 40 USD more.
+- Rank fusion (RRF, k = 60) reads only ranks, so it survives the switch; fusion that weights raw scores must be tuned again.
+- The exact top 100 behind index recall: **7.3 hours** to recompute for v2.
+
+<Callout tone="red" title="What breaks">
+  The semantic cache keeps its 0.92 threshold. If model B scores look-alike questions higher, "change my password" now clears the bar for a cached "reset my password" answer, and the wrong answer is served in 25 ms. Fix: put the model version in the cache key so the cut-over starts it empty, and set the new threshold from labelled pairs scored by B ([Semantic Caching](/ai-system-design/genai-system-design/semantic-caching)).
+</Callout>
+
+### When the provider retires your model
+
+- **OpenAI** gives generally available models "At least 6 months" of notice, unless safety or compliance require faster. Its first embedding models (`text-similarity-*`, `text-search-*`, `code-search-*`) had notice on 6 July 2023 and shut down on 4 January 2024.
+- **Microsoft Foundry** sets a GA model's retirement date at launch, 18 months out under its standard lifecycle, sends notice at least 60 days before, and says retirement dates "aren't extendable"; retired models return `410 Gone`. Embedding models "have extended timelines": text-embedding-3-small, -3-large and ada-002 retire on 9 February 2028 there. Cohere's embed v3 models on Foundry were deprecated on 15 November 2026 and retire on 15 February 2027.
+- **Why start early:** after the date the provider cannot embed questions either, so the old index stops answering, not only the backfill. This runbook takes 35 days with its evaluation; 60 days' notice leaves 25 for a failed canary or a slow labelling round. Put lifecycle dates on a dashboard and start the evaluation when one appears.
+
+## Trade-offs
+
+<Compare caption="Six choices in an embedding-model switch, with the archive's numbers.">
+
+| Decision | Option A | Option B | Guidance |
+| --- | --- | --- | --- |
+| What starts it | A retirement date | A measured gain | Test candidates continuously; never start later than the notice allows |
+| Re-embed or adapt | Full re-embed: 10,032 USD, 35 days | An adapter on the old index: no backfill | Re-embed; an adapter only as a bridge |
+| v2 replicas before the canary | 3: 345.6 USD a day | 1: 4 nodes, 115.2 USD a day | One copy for backfill and shadow; add copies before users arrive |
+| Rollback window | 14 days: 4,838 USD | 7 days: 2,419 USD | As long as slow signals (weekly reports, feedback) take to show |
+| Where to backfill | Own GPUs: 356 USD | Hosted API: 512 to 3,328 USD, rate limits | Own GPUs at this volume, if residency rules allow either |
+| One collection or two | Named vectors: payload stored once | Two collections and an alias | Two when rollback must be one pointer move |
+
+</Compare>
+
+## Production systems
+
+Each checked at its source on 2 December 2026:
+
+- <TechIcon id="ai/openai" /> **OpenAI** and <TechIcon id="ai/microsoft-azure" /> **Microsoft Foundry** publish lifecycle pages with notice periods and dates, quoted above; read them into your own calendar.
+- <TechIcon id="oss/qdrant" /> **Qdrant** switches aliases atomically and, from v1.18.0, adds named vectors to a live collection. <TechIcon id="ai/voyage-ai" /> **Voyage AI** states that embeddings from its 4 series are compatible with each other.
+- The general release pattern is on [Rollback & Blue-Green Deployment](/ai-system-design/genai-system-design/rollback-blue-green-deployment); index snapshots and lineage on [Data Versioning & Lineage](/ai-system-design/genai-system-design/data-versioning-lineage).
+
+## Failure modes & pitfalls
+
+- **Index and question model out of step.** Symptom: confident, vague answers after the cut-over. Fix: one versioned setting for both.
+- **Cut-over before the backfill finishes.** Symptom: older documents never appear. Fix: count parity per source.
+- **Labels pooled only from model A.** Symptom: B scores worse than it is. Fix: pool B's results before scoring.
+- **Old thresholds kept.** Symptom: cache false hits, a jump in abstentions. Fix: re-set each one from the shadow logs.
+- **Dual writes stopped at the cut-over.** Symptom: a rollback serves week-old documents. Fix: write to v1 until it is deleted.
+## Interview framework
+
+How to answer "You are asked to change the embedding model on a live RAG system. Walk me through it":
+
+1. **Why it is hard:** spaces never mix; 25.6B tokens to re-embed and a second 112.1 GB index.
+2. **Decide with data:** paired recall@5 per source, its margin, payback against the one-off cost.
+3. **Test on a side index** with distractors, pooling the new model's results.
+4. **Run blue-green:** version, dual write, rate-limited backfill, parity, shadow, canary, alias swap, rollback window, delete.
+5. **Re-tune** thresholds set on the old scores; flush caches keyed to old vectors.
+6. **Calendar and bill:** 21 days to cut-over, 35 to the end, about 10,000 USD, mostly the second index.
+
+**What interviewers listen for:** the index and question model switched together, a rollback that stays current, the second index priced.
+
+**Red flags:** re-embedding in place, deciding from a leaderboard, no plan for thresholds.
+
+## Further reading
+
+- [Deprecations (OpenAI)](https://developers.openai.com/api/docs/deprecations) · [Batch API (OpenAI)](https://developers.openai.com/api/docs/guides/batch) · [Embeddings guide (OpenAI)](https://developers.openai.com/api/docs/guides/embeddings) · [Pricing (OpenAI)](https://developers.openai.com/api/docs/pricing)
+- [Foundry Models lifecycle and support policy (Microsoft)](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirements) · [Model retirement schedule (Microsoft)](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule)
+- [Qdrant collections: aliases and named vectors](https://qdrant.tech/documentation/concepts/collections/) · [Voyage AI embeddings](https://docs.voyageai.com/docs/embeddings)
+- [Drift-Adapter: Near Zero-Downtime Embedding Model Upgrades (Vejendla, 2025)](https://arxiv.org/abs/2509.23471) · [Towards Backward-Compatible Representation Learning (Shen et al., 2020)](https://arxiv.org/abs/2003.11942) · [Matryoshka Representation Learning (Kusupati et al., 2022)](https://arxiv.org/abs/2205.13147)
+- Related pages: [Embedding Models & Selection](/ai-system-design/genai-system-design/embedding-models-and-selection) · [Embedding Generation Pipeline](/ai-system-design/genai-system-design/embedding-generation-pipeline) · [Evaluating Retrieval in RAG](/ai-system-design/genai-system-design/rag-retrieval-evaluation) · [RAG in Production](/ai-system-design/genai-system-design/rag-production-operations) · [The Production RAG Stack](/ai-system-design/genai-system-design/rag-production-stack)
+- The other production scenarios: [Upgrading the Answer Model or Prompt](/ai-system-design/genai-system-design/rag-scenario-llm-upgrade), [Migrating the Vector Store](/ai-system-design/genai-system-design/rag-scenario-vector-store-migration), [A Document Must Disappear Everywhere](/ai-system-design/genai-system-design/rag-scenario-document-deletion), [Onboarding a New Data Source](/ai-system-design/genai-system-design/rag-scenario-new-data-source)
+
+<InterviewQuestions>
+  <InterviewQuestion question="Why can you not switch embedding models by re-embedding only new documents?" category="Concepts" level="Junior">
+    - Each model places text in its own vector space, so a question embedded by the new model cannot be compared with chunks embedded by the old one; the similarity scores mean nothing.
+    - Mixing the two in one index returns results with no error, which makes the failure silent.
+    - So every chunk is re-embedded into a new index, 64 million chunks and 25.6 billion tokens in the example, and the question model changes at the same moment as the index.
+  </InterviewQuestion>
+  <InterviewQuestion question="A new embedding model tops a public leaderboard. How do you decide whether to switch?" category="Model Selection" level="Mid">
+    - The leaderboard only shortlists it; I measure it on our own golden questions against the current model, question by question, with recall at the prompt's k per source.
+    - I switch when the lower bound of the paired gain is above zero, no source is measurably worse, and the gain pays back the one-off cost within a set horizon.
+    - The one-off cost includes the days a second index runs, not only the embedding: in the example about 9,700 of 10,000 US dollars.
+    - Other triggers count too: a retirement date, a cheaper or smaller model, a new language, longer inputs or a residency rule.
+  </InterviewQuestion>
+  <InterviewQuestion question="How would you test a candidate embedding model before re-embedding 64 million chunks?" category="Evaluation" level="Mid">
+    - I build a side index of the golden set's relevant chunks plus random distractors, about as many as one user's permission filter leaves, so the candidate faces realistic competition for a few GPU-hours.
+    - I pool and label the candidate's top results first, because labels pooled from the old model count its new hits as misses.
+    - I compare recall per source with paired differences, and check dimensions against index memory, the input limit against chunk length, required prefixes and question latency.
+  </InterviewQuestion>
+  <InterviewQuestion question="Walk me through changing the embedding model on a live RAG system with no downtime." category="Architecture" level="Senior">
+    - First every vector and trace carries the model name and version, and the alias names an index together with its question model.
+    - Then a new index receives dual writes for changed chunks while a rate-limited backfill re-embeds every row from the system of record on a low-priority lane.
+    - Parity checks compare counts per source and recall against exact search; shadow reads run live questions on the new index; a canary moves 5%, 25% and 50% of users.
+    - The cut-over is one alias change; the old index keeps receiving writes through a rollback window, then is deleted.
+    - In the example that is 21 days to cut-over and 35 to the end.
+  </InterviewQuestion>
+  <InterviewQuestion question="After an embedding model switch, what else in a RAG system needs attention besides the vectors?" category="Failure modes" level="Senior">
+    - Every threshold set on the old scores: the semantic cache's similarity threshold, score-based fusion weights, the answer gate's minimum score, the rerank gate and drift alerts, because a cosine of 0.9 means something different in the new space.
+    - Caches keyed to old vectors or index versions, stored question vectors from enrichment, query embeddings in logs, and the exact top-100 samples used for index recall.
+    - Rank-based fusion, the keyword index, the reranker and the LLM do not change, but I re-run the evaluation set across the whole pipeline before the cut-over.
+  </InterviewQuestion>
+  <InterviewQuestion question="Your embedding provider announces it will retire your model. What do you do?" category="Trade-offs" level="Senior">
+    - I start immediately, because after the date the provider cannot embed questions either, so the old index stops working, not only the backfill.
+    - Notice periods vary: OpenAI promises at least six months for generally available models, and Microsoft Foundry at least 60 days, with retirement dates it will not extend.
+    - I run the same evaluation and blue-green runbook, choose a replacement on our golden set rather than the provider's suggestion alone, and keep lifecycle dates on a dashboard so the next one is seen early.
+  </InterviewQuestion>
+</InterviewQuestions>

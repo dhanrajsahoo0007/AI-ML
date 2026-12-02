@@ -1,0 +1,18 @@
+title: Moving the archive's vectors to a dedicated engine
+alt: >-
+  An architecture diagram built in eight steps. Step 1: ingestion commits changed chunks to PostgreSQL, which holds 64
+  million chunk rows and a pgvector index, and questions, 40.5 a second at peak, reach a search service that queries
+  pgvector. Step 2: PostgreSQL's change log, an outbox, feeds an indexer that copies each stored vector into a new
+  store of 12 nodes and 112.1 GB a replica, the accent. Step 3: a backfill reads all rows from PostgreSQL and upserts
+  the same vectors into the new store at 2,000 a second, 8.9 hours. Step 4: a parity check compares the new store with
+  the exact top 100 from PostgreSQL, measuring overlap and recall. Step 5: the search service sends a shadow copy of
+  each question to the new store while users still get pgvector's results. Step 6: a canary sends 5%, then 25%, then
+  50% of users to the new store. Step 7: all reads go to the new store, and pgvector, still current because it lives
+  in PostgreSQL, is the rollback. Step 8: after 14 days the HNSW index is dropped from PostgreSQL; the vector column
+  stays.
+caption: >-
+  The system of record feeds both stores, so the new one fills without re-embedding and the old one stays current as
+  the rollback until its index is dropped.
+tags: [rag, vector-search, migration, deployment, genai]
+source: original
+created: 2026-12-01

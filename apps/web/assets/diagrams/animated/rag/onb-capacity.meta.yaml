@@ -1,0 +1,17 @@
+title: Index memory and shards before and after Slack
+alt: >-
+  Rows of shard slots, each slot standing for the 32-gigabyte budget of one shard, its used part coloured and its free part grey,
+  to scale, revealed in four steps. First, today: the main index holds 112.1 gigabytes a replica in 4 shards of
+  28.0 gigabytes, 88% of the budget, 3 replicas each, 12 nodes. Second, what Slack adds a replica: 7.2 million chunks
+  at 1,352 bytes each for the INT8 vector, graph links and filter fields, 9.7 gigabytes, plus 2.6 gigabytes of keyword
+  postings, 12.3 gigabytes in all. Third, Slack inside the main index: 124.4 gigabytes in 4 shards of 31.1 gigabytes,
+  97% of the budget, drawn red because no headroom is left; re-sharded to 5 shards they hold 24.9 gigabytes each, 78%,
+  on 15 nodes. Last, the highlighted choice: Slack in its own collection, the main index unchanged at 4 shards of 28.0
+  gigabytes and one Slack shard of 12.3 gigabytes, 39% of a budget, with 3 replicas, 12 plus 3 equals 15 nodes, 86.4 US
+  dollars a day more.
+caption: >-
+  Slack fits the main index only by spending its last headroom, so it gets its own collection: the same 3 extra nodes
+  as a re-shard, without rebuilding 64M chunks, and a source that can be switched off on its own.
+tags: [rag, vector-search, capacity, sharding, genai]
+source: original
+created: 2026-12-01

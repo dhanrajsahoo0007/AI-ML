@@ -1,0 +1,17 @@
+title: What depends on the vector space
+alt: >-
+  A highlighted box at the top, the vector space moving from model A to model B, changes every vector and every score
+  scale. Arrows lead down to four columns, revealed one per step. Re-embed: 64 million chunk vectors (25.6 billion
+  tokens), 192 million question vectors if enrichment stores them (2.88 billion tokens), and stored query vectors in
+  logs, clusters and tests. Re-tune thresholds set on model A's scores: the semantic cache's hit threshold of 0.92 and
+  strict threshold of 0.96, score fusion (rank-based RRF with k of 60 survives, weights on raw scores do not), the
+  answer gate's lowest score to answer, and the rerank gate and alert baselines. Flush or rebuild: the embedding cache
+  keyed by model version, the retrieval cache keyed by index version, the answer cache with the index version in its
+  key, and the exact top-100 sets, which take 7.3 hours to recompute. Unchanged: the keyword index with 25.6 GB of
+  postings, the reranker, which reads text, the LLM and prompts, and the chunk text and access lists in PostgreSQL.
+caption: >-
+  A new model moves every score as well as every vector, so each threshold tuned on the old scores is wrong on the new
+  ones, without an error.
+tags: [rag, embeddings, migration, caching, genai]
+source: original
+created: 2026-12-01

@@ -1,0 +1,18 @@
+title: Shipping a new answer model or prompt at the archive
+alt: >-
+  An architecture diagram built in seven steps. Step 1: questions, 57.9 a second at peak, go to search, which builds
+  a prompt from the same 5 chunks for every model, then to a bundle router; a registry gives the router pinned model
+  IDs and prompt versions, and the router sends 100% of questions to bundle 41, model A with prompt p12. Step 2:
+  bundle 42, model B with prompt p13, appears as the accent below a guardrails card that runs the judge and checks
+  citations, p95 latency and cost; the router copies 5% of searched questions, 35,000 a day, to bundle 42, whose
+  answers go only to the guardrails, which also sample bundle 41. Step 3: a canary sends 1% of users, sticky by user,
+  to bundle 42 and 99% to bundle 41. Step 4: the canary ramps through 5%, 25% and 50%. Step 5: a guardrail trips and a
+  red rollback edge runs from the guardrails to the router, which sends 100% back to bundle 41. Step 6: at the
+  cut-over on day 15 the router sends 100% to bundle 42, with a dashed rollback edge to bundle 41, which stays
+  callable. Step 7: after 14 days with no rollback, bundle 41 is released.
+caption: >-
+  Each stage moves only the router's weights, so the old bundle keeps serving until the new one has earned the
+  traffic, and the rollback is the same one change in reverse.
+tags: [rag, llm, deployment, canary, genai]
+source: original
+created: 2026-12-01

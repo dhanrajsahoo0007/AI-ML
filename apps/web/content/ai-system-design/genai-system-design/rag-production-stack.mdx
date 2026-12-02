@@ -1,0 +1,314 @@
+---
+title: "The Production RAG Stack: Real Products, Layer by Layer"
+description: "The real products behind production RAG, layer by layer: connectors, parsers, embedding models, vector search, rerankers, LLMs, caches and evaluation."
+---
+
+The other RAG pages teach the mechanisms. This one names the products teams build with, says what kind of thing each is, and shows how they fit together. It is a map of the market, not a ranking.
+
+## Overview
+
+- Production RAG has about **ten layers**: connectors, parsing, chunking, embedding, vector search, keyword search, reranking, the LLM, caching, and evaluation with guardrails.
+- Each layer has **open-source** products you run and **managed services** a vendor runs; several are both.
+- Products that look alike are often different **kinds** of thing. FAISS is a library, Chroma an embedded database, Pinecone a hosted service: comparing them head to head misleads.
+- Brightpost's archive sets the bar: **64 million vectors**, **112.1 GB** of index a replica, **40.5 searches a second** at peak.
+- Two choices are **hard to undo**: the embedding model (a change re-embeds **25.6 billion tokens**) and the system of record. The reranker and LLM swap easily behind an interface.
+- Facts were checked at each product's own documentation or repository on 2 December 2026. Names, licences and owners change; check again.
+
+<KeyIdea>Pick products by layer and by kind, against your own numbers: first ask what the layer must hold and serve, who will run it and what it locks in, then compare the products that pass.</KeyIdea>
+
+## Mental model
+
+- Fitting out a restaurant kitchen is layered: a delivery dock, cold storage, prep benches, ovens, the pass where plates are checked.
+- A home oven, a commercial oven and a caterer all "bake", but they are different kinds of answer to different volumes.
+- The plumbing and floor plan are hard to change; the ovens can be swapped over a weekend.
+
+Here is the stack in five bands, with real products in each box. Step through one band at a time.
+
+<AnimatedDiagram
+  spec="animated/rag/stack-layers"
+  stepper
+  caption="Every layer has several real products to choose from; the names change, but the layers and the order data flows through them do not."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Ingest: 10M documents become 64M chunks">
+    Connectors pull files and change events, a parser extracts text and tables, a framework cuts chunks, an embedding model turns each into a vector.
+  </StepCard>
+  <StepCard n={2} title="Index: a database of record first, then the indexes">
+    Rows and vectors land in PostgreSQL first; its change log feeds both indexes, which can be rebuilt from it ([Scaling Vector Search](/ai-system-design/genai-system-design/vector-search-at-scale)).
+  </StepCard>
+  <StepCard n={3} title="Query: 40.5 searches a second, 100 candidates reranked to 5">
+    A cache answers repeats. On a miss the retriever runs keyword and vector search and a reranker reads the top 100 with the question.
+  </StepCard>
+  <StepCard n={4} title="Answer: one model call, checked before it leaves">
+    The top 5 chunks go to the LLM, a hosted API or an open model on vLLM. Output guardrails check the draft before the user sees it.
+  </StepCard>
+  <StepCard n={5} title="Operate: trace every stage, judge a sample">
+    Spans go to a tracing tool, evaluation scores a sample, and a red-team scanner attacks every release. None of them sits on the request path.
+  </StepCard>
+</StepCards>
+
+**The numbers:**
+
+- 10,000,000 documents × 6.4 chunks = **64,000,000 vectors**; at 1,024 dimensions and INT8 in memory, one replica holds **112.1 GB**, so **4 shards × 3 replicas = 12 nodes**.
+- 1,000,000 questions a day peak at **57.9 a second**; after the router, **40.5 a second** reach search. Judging 1% of answers is **10,000** a day.
+
+## Core concepts
+
+### Three kinds of vector search product
+
+Readers often ask "FAISS, Chroma or Pinecone?". The figure puts each in its own column.
+
+<AnimatedDiagram
+  spec="animated/rag/stack-vector-kinds"
+  stepper
+  caption="FAISS, Chroma and Pinecone are different kinds of thing: each column adds what the one before it leaves to you."
+/>
+
+**How to read it:**
+
+- **A library** (<TechIcon id="oss/meta" title="FAISS (Meta)" /> FAISS from Meta's FAIR group, hnswlib, Google's ScaNN) is code inside your process that builds and searches an index. FAISS saves an index with `write_index` and skips vectors by id with an `IDSelector`. No metadata store, network API or replication.
+- **An embedded database** (Chroma, LanceDB, sqlite-vec) adds storage and metadata filters, still in your process. Chroma's persistent client writes to a local path and filters with `where`; <TechIcon id="oss/sqlite" /> sqlite-vec is a SQLite extension, still "pre-v1". Chroma also runs as a server or as Chroma Cloud, the third column.
+- **A server or service** (Qdrant, Pinecone, Milvus, Weaviate, pgvector, Elasticsearch, OpenSearch, Redis, MongoDB) runs on its own machines behind an API, with durable storage, shards and replicas.
+
+**The numbers:** the help centre's 3,600 vectors (22 MB) fit any column. The archive's 112.1 GB a replica needs 4 shards × 3 copies: a library can be the engine inside that, but you write the sharding, replication, filtering and API.
+
+<Callout tone="red" title="What breaks">
+  A prototype on FAISS or embedded Chroma ships unchanged, and the first restart, second server or permission filter becomes custom code. Fix: choose the production column early and keep the prototype's calls behind the same interface.
+</Callout>
+
+### Open source, source-available, managed
+
+The licence decides what you may do; hosting decides who is paged at night. Licences are from each repository's LICENSE file.
+
+- **Permissive open source** (Apache 2.0, MIT, the PostgreSQL licence): FAISS, Qdrant, Milvus, Chroma, LanceDB, pgvector, OpenSearch, LangChain, LlamaIndex, Haystack, vLLM.
+- **Several licences at once.** Elasticsearch defaults to a choice of AGPL 3.0, SSPL 1 and the Elastic License 2.0; Redis from version 8 offers RSALv2, SSPLv1 or AGPLv3 (7.2 and earlier stay BSD). Weaviate's code is under BSD-3-Clause or the Weaviate License, except its `wl` directory, which is enterprise-licensed only.
+- **Source-available** (Elastic License 2.0): Arize Phoenix and Airbyte's core. You may self-host them, but ELv2 forbids offering the software to others "as a hosted or managed service".
+- **Managed**: Pinecone's database (also Bring Your Own Cloud, "deploying in your own cloud account") and the hosted embedding, rerank and LLM APIs.
+- **Model weights have licences too.** BGE-M3 and multilingual-e5-large are MIT; Jina's reranker v2 checkpoint is CC BY-NC 4.0, "for research and evaluation purposes".
+
+## Architecture
+
+### Three reference stacks
+
+The same layers, filled three ways. Step through one stack at a time and compare rows.
+
+<AnimatedDiagram
+  spec="animated/rag/stack-reference"
+  stepper
+  caption="The layers stay the same in all three stacks; what changes is who runs each one and how far it has to scale."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Prototype: one process on a laptop">
+    A framework reads the files, nomic-embed-text runs through Sentence Transformers, and Chroma or FAISS holds the vectors in the same process. The parts fit because nothing leaves the machine; nothing handles permissions or a second user.
+  </StepCard>
+  <StepCard n={2} title="Managed production: every layer is a hosted service">
+    Hosted parsing, embedding, search, reranking, LLM and tracing. The parts fit because each speaks HTTPS and bills by use; the team writes glue, not infrastructure. The cost: a bill that grows with traffic, and data that leaves your network.
+  </StepCard>
+  <StepCard n={3} title="Self-hosted at the archive: 64M chunks on your own machines">
+    Every part is open and runs in your network, so data never leaves it; PostgreSQL is the record and the indexes follow it. The price is a team that runs twelve index nodes and a GPU fleet.
+  </StepCard>
+</StepCards>
+
+**The numbers:**
+
+- Prototype: 3,600 chunks × 6,144 B (1,536 float32 numbers) = **22 MB**, in one process.
+- Self-hosted: **112.1 GB** a replica, **12** index nodes; the reranker reads 40.5 × 100 = **4,051** pairs a second at peak, ÷ 1,800 a second a GPU (the ms-marco-MiniLM-L6-v2 card, measured on a V100) = 2.25, so **3** GPUs.
+- Embedding the archive once on your GPUs: 25.6B tokens ÷ 50,000 a second a GPU = **142.2 GPU-hours**, **17.8 hours** on 8 GPUs (illustrative rate).
+
+Real systems mix columns, for example a hosted LLM over a self-hosted index.
+
+### The cloud's own RAG services
+
+Each large cloud sells a service that runs ingestion, chunking, embedding, the index and retrieval for you.
+
+- <TechIcon id="ai/amazon-bedrock" /> **Amazon Bedrock Knowledge Bases** writes to a store you pick: OpenSearch, Amazon S3 Vectors, Aurora PostgreSQL, Neptune Analytics, Pinecone, Redis Enterprise Cloud or MongoDB Atlas. See [A RAG assistant on AWS](/cloud/aws/ai-ml#a-rag-assistant-on-aws).
+- <TechIcon id="ai/microsoft-azure" /> **Azure AI Search**, which Microsoft's docs now title "Foundry IQ (Azure AI Search)", runs full-text and vector queries "in parallel" and merges them with reciprocal rank fusion (RRF). See [AI & ML on Azure](/cloud/azure/ai-ml).
+- <TechIcon id="ai/vertex-ai" /> **Google's RAG Engine**, which its docs now call "a component of Gemini Enterprise Agent Platform" (earlier under Vertex AI), handles ingestion, chunking, embedding, indexing into a "corpus" and retrieval. See [AI & ML on Google Cloud](/cloud/gcp/ai-ml).
+
+Check each one's limits on corpus size, filters and parsers against your numbers before committing 64 million chunks.
+
+## Technical mechanics
+
+Layer by layer. Where another page compares products in depth, this one names them and links there.
+
+### Connectors, parsing and frameworks
+
+- **Connectors.** <TechIcon id="oss/airbyte" /> Airbyte offers over 700 connectors, self-hosted or in its cloud. <TechIcon id="oss/apache-kafka" /> Apache Kafka carries change events, which Debezium captures from databases. LlamaIndex ships data connectors; the Unstructured platform lists "35+ connectors". See [Data Sources & Connectors](/ai-system-design/genai-system-design/data-sources-connectors).
+- **Parsing and OCR.** <TechIcon id="oss/apache" title="Apache Tika (Apache Software Foundation)" /> Apache Tika reads over a thousand file types; Docling (MIT) recovers layout, reading order and tables; <TechIcon id="ai/unstructured" /> Unstructured partitions documents into elements; LlamaParse is a hosted service; a vision-language model reads scans as images. [Document Parsing & Layout Extraction](/ai-system-design/genai-system-design/document-parsing-and-layout) compares them.
+- **Frameworks.** <TechIcon id="oss/langchain" /> LangChain, <TechIcon id="ai/llamaindex" /> LlamaIndex and <TechIcon id="oss/haystack" /> Haystack (deepset) chunk text and run retrieval pipelines, wrapping most products on this page. They save glue code and add a layer to debug ([Document Processing & Chunking](/ai-system-design/genai-system-design/document-processing-chunking)).
+
+### Embedding models
+
+The model sets the vector's size and the longest chunk it reads. "Shortenable" means the provider documents smaller outputs from the same model (Matryoshka training).
+
+| Model | Provider, hosting | Dimensions | Max input (tokens) | Shortenable |
+| --- | --- | --- | --- | --- |
+| text-embedding-3-small / -large | <TechIcon id="ai/openai" /> OpenAI, hosted API | 1,536 / 3,072 | 8,192 | Yes, `dimensions` |
+| embed-v5.0-pro / -fast | <TechIcon id="ai/cohere" /> Cohere, hosted (also Microsoft Foundry, SageMaker) | 2,048 default; 256 to 1,536 | 128k | Yes |
+| voyage-4-large, voyage-4, voyage-4-lite | <TechIcon id="ai/voyage-ai" /> Voyage AI (part of MongoDB), hosted | 1,024 default; 256, 512, 2,048 | 32,000 | Yes, `output_dimension` |
+| gemini-embedding-2 | <TechIcon id="oss/google-gemini" /> Google, hosted | 3,072 default; 768, 1,536 suggested | 8,192 | Yes, `output_dimensionality` |
+| <TechIcon id="ai/baai" title="BGE (BAAI)" /> BGE-M3 | BAAI, open (MIT) | 1,024 | 8,192 | No; also sparse output |
+| multilingual-e5-large | <TechIcon id="ai/microsoft" /> Microsoft's E5 authors, open (MIT) | 1,024 | 512 | No; needs prefixes |
+| nomic-embed-text-v1.5 | Nomic, open (Apache 2.0) | 768; 512 to 64 | 8,192 | Yes |
+| Qwen3-Embedding-0.6B | <TechIcon id="oss/qwen" /> Qwen, open (Apache 2.0) | up to 1,024; 32 to 1,024 | 32k | Yes |
+
+<TechIcon id="oss/hugging-face" title="Sentence Transformers (Hugging Face)" /> **Sentence Transformers** (Apache 2.0, now under Hugging Face) runs the open models and cross-encoder rerankers. A 400-token chunk fits every model above. How to choose is on [Embedding Models & Selection](/ai-system-design/genai-system-design/embedding-models-and-selection).
+
+### Vector search servers and services
+
+From each product's documentation. All filter on metadata; they differ in how keyword and vector results combine.
+
+| Product | Licence, hosting | Index types (examples) | Keyword and hybrid |
+| --- | --- | --- | --- |
+| Pinecone | Managed; Bring Your Own Cloud | Not a user setting in the docs checked | Keyword and semantic search; narrow one ranking with a filter, or fuse several |
+| <TechIcon id="oss/qdrant" /> Qdrant | Apache 2.0; Qdrant Cloud | HNSW; scalar, binary, product quantisation | Sparse vectors and BM25 text queries, fused with RRF or DBSF |
+| Weaviate | BSD-3-Clause or Weaviate License (`wl` excepted); Weaviate Cloud | HNSW, flat, dynamic, HFresh | BM25F and vector, fused (relative score by default) |
+| <TechIcon id="oss/milvus" /> Milvus | Apache 2.0; Zilliz Cloud | FLAT, IVF, HNSW, DISKANN, SCANN, GPU_CAGRA | Built-in BM25 function writes sparse vectors |
+| <TechIcon id="oss/postgresql" /> pgvector | PostgreSQL licence; any Postgres | HNSW, IVFFlat; `vector` indexed to 2,000 dims | Postgres full-text search beside it |
+| <TechIcon id="oss/elasticsearch" /> Elasticsearch | AGPL, SSPL or ELv2; Elastic Cloud | HNSW, quantised by default | BM25 and vectors merged by the RRF retriever |
+| <TechIcon id="oss/opensearch" /> OpenSearch | Apache 2.0; AWS managed | HNSW and IVF through faiss (the default engine), Lucene | Hybrid query with a normalisation or rank step |
+| <TechIcon id="oss/redis" /> Redis | RSALv2, SSPLv1 or AGPLv3; Redis Enterprise Cloud | FLAT, HNSW, SVS-VAMANA | `FT.HYBRID` command |
+| <TechIcon id="oss/mongodb" /> MongoDB Vector Search | Atlas; also self-managed | HNSW (ANN) and exact | Vector plus full-text search |
+
+- **Scale differs by design.** pgvector scales "horizontally with replicas" and points to Citus or PgDog for sharding. Shard counts are on [Scaling Vector Search](/ai-system-design/genai-system-design/vector-search-at-scale); HNSW and IVF on [Vector Databases](/ai-system-design/genai-system-design/vector-databases).
+- **Filters are not all equal.** pgvector filters after the approximate scan: a condition matching 10% of rows returns about 4 rows at the default `ef_search` of 40, unless iterative scans are on. Test every engine at the archive's 2%.
+
+### Keyword search and hybrid
+
+- **Search engines** (Elasticsearch, OpenSearch) score words with BM25 and keep vector fields beside them, so one engine runs both halves.
+- **Vector databases with keyword search built in:** Weaviate, Milvus, Qdrant, Pinecone and Chroma, as in the table. BGE-M3 returns a sparse vector beside the dense one. Fusion is on [Hybrid Search & Re-ranking](/ai-system-design/genai-system-design/hybrid-search-and-reranking).
+
+### Rerankers
+
+- **Hosted:** Cohere Rerank (`rerank-v5.0-pro` and `-fast`, 32k-token context) and Voyage AI's `rerank-3` and `rerank-3-lite` (32,000 tokens).
+- **Open cross-encoders:** `cross-encoder/ms-marco-MiniLM-L6-v2` (Apache 2.0; 1,800 documents a second on a V100 in its card) and `BAAI/bge-reranker-v2-m3` (Apache 2.0, multilingual), both run through Sentence Transformers.
+- <TechIcon id="ai/jina-ai" /> **Jina rerankers:** Jina AI is now part of Elastic; its open v2 checkpoint is CC BY-NC 4.0.
+
+### LLMs and serving
+
+- **Hosted models:** <TechIcon id="oss/anthropic" /> Anthropic's current Claude models are Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5; Haiku is described for "high-volume, latency-sensitive tasks such as classification, extraction, and routing". <TechIcon id="ai/openai" /> OpenAI's GPT and <TechIcon id="oss/google-gemini" /> Google's Gemini models fill the same role. Names change every few months: read the provider's models page.
+- **Open weights:** OpenAI's gpt-oss-120b and gpt-oss-20b (Apache 2.0), and families such as <TechIcon id="oss/qwen" /> Qwen, <TechIcon id="oss/meta" title="Llama (Meta)" /> Llama and <TechIcon id="oss/mistral-ai" /> Mistral.
+- **Serving open weights:** <TechIcon id="ai/vllm" /> vLLM (Apache 2.0; an "OpenAI-compatible API server") and SGLang on your GPUs; <TechIcon id="oss/ollama" /> Ollama (MIT) on a laptop ([LLM Serving & Inference](/ai-system-design/genai-system-design/llm-serving-inference)). An [LLM Gateway](/ai-system-design/genai-system-design/llm-gateway) keeps the provider a configuration value.
+
+### Caching
+
+- **<TechIcon id="oss/redis" /> Redis as a cache** for exact answers and embeddings; **RedisVL** (MIT) adds a `SemanticCache`.
+- **GPTCache** (MIT, from Zilliz) is a semantic-cache library, but its README says "we no longer add support for new API or models".
+- **Provider prompt caching:** OpenAI's is "enabled by default" (from 1,024 tokens on GPT-5.6 and later); Anthropic's default lifetime is 5 minutes. Cache placement and leaks: [RAG in Production](/ai-system-design/genai-system-design/rag-production-operations), [Semantic Caching](/ai-system-design/genai-system-design/semantic-caching).
+
+### Evaluation, observability and guardrails
+
+- **Ragas** (Apache 2.0) and **DeepEval** (Apache 2.0, "similar to Pytest") score retrieval and answers; <TechIcon id="oss/snowflake" title="TruLens (Snowflake)" /> **TruLens** (MIT) scores the "RAG triad". See [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation).
+- <TechIcon id="ai/langfuse" /> **Langfuse** (MIT core, now part of ClickHouse) and **Arize Phoenix** (ELv2) trace with OpenTelemetry; <TechIcon id="ai/langsmith" /> **LangSmith** (LangChain) traces and evaluates as cloud, hybrid or self-hosted. <TechIcon id="oss/opentelemetry" /> <TechIcon id="oss/opentelemetry" /> **OpenTelemetry**'s GenAI conventions name the spans.
+- <TechIcon id="oss/nvidia" title="NeMo Guardrails (NVIDIA)" /> **NeMo Guardrails** (NVIDIA, Apache 2.0) puts programmable checks around the model; <TechIcon id="oss/nvidia" title="garak (NVIDIA)" /> **garak** (NVIDIA) scans for vulnerabilities; <TechIcon id="ai/microsoft" title="PyRIT (Microsoft)" /> **PyRIT** (Microsoft, MIT) and **promptfoo** (MIT) run red-team attacks in CI. See [RAG Security & Red Teaming](/ai-system-design/genai-system-design/rag-security-and-red-teaming).
+
+## Trade-offs
+
+### The questions that decide a layer
+
+<Compare caption="Seven questions that narrow the choice for vector search and embeddings, with the archive's numbers.">
+
+| Question | Why it decides | The archive's answer |
+| --- | --- | --- |
+| How many vectors, in what format? | Sets RAM, shards and which kind of product fits | 64M × 1,024 dims; 112.1 GB a replica, 12 nodes |
+| How narrow are the filters? | Narrow filters break post-filtering | 2% of chunks per user; test the engine at 2% |
+| Is keyword search needed? | Error codes and names need BM25; one engine or two | Yes: hybrid in one engine, or OpenSearch beside the vector store |
+| Who runs it? | A bill or an on-call rota | 12 nodes and GPUs: a platform team, or a managed service |
+| Where must data live? | Residency can rule out a hosted API | Check each vendor's regions, or self-host |
+| How is it billed? | Per token, per query, per node or per GPU hour | 25.6B tokens to embed once; 40.5 searches a second at peak |
+| What does it lock in? | Vectors from one model only work with that model | Changing models re-embeds all 64M chunks |
+
+</Compare>
+
+### What is hard to change, and what is not
+
+- **The embedding model is the expensive choice** ([Changing the Embedding Model](/ai-system-design/genai-system-design/rag-scenario-embedding-model-change) walks the switch). Its vectors only compare with its own, so a switch re-embeds every chunk: 64M × 400 = **25.6 billion tokens**, 142.2 GPU-hours self-hosted or 25,600 × the price per million tokens on an API, with both indexes running side by side meanwhile.
+- **Dimensions set the bill.** At float32, 64M vectors take 262.1 GB at 1,024 dimensions and 64M × 3,072 × 4 B = **786.4 GB** at 3,072 (OpenAI's large model, uncut). pgvector indexes `vector` only up to 2,000 dimensions; above that it needs `halfvec` or binary quantisation.
+- **The system of record is the other hard choice:** every index is rebuilt from it, so moving it is a data migration.
+- **The reranker and the LLM are cheap to change** behind an interface: a gateway for models, one `rerank(question, chunks)` function. Run the evaluation set before switching.
+- **Keep an interface in front of every layer** (`embed`, `search`, `rerank`, `generate`) so a swap touches one module, and store the model name and version with every vector.
+
+## Production systems
+
+The market moves quickly. Changes recorded on 2 December 2026, in each vendor's or project's words:
+
+- **Acquisitions.** MongoDB announced on 24 February 2025 that it "has acquired Voyage AI"; Voyage models "will remain available" through voyage.ai, AWS Marketplace and Azure Marketplace. Elastic completed its acquisition of Jina AI on 9 October 2025. ClickHouse acquired Langfuse on 16 January 2026: "Langfuse stays open source and self-hostable". In March 2026 promptfoo announced it "has agreed to be acquired by OpenAI" and "will remain open source".
+- **Renames.** Atlas Vector Search is documented as "MongoDB Vector Search", also for self-managed deployments. Azure AI Search pages are titled "Foundry IQ (Azure AI Search)". Google's RAG Engine sits under the Gemini Enterprise Agent Platform.
+- **Moves and archives.** Ragas moved to `vibrantlabsai/ragas`, NeMo Guardrails to `NVIDIA-NeMo/Guardrails`, PyRIT to `microsoft/PyRIT`. LlamaIndex's `llama_cloud_services` was archived for new SDKs; Hugging Face's Text Generation Inference is "in maintenance mode"; Protect AI's LLM Guard is archived and "no longer under active development".
+- **Licences.** From Redis 8, Redis Open Source is under a choice of RSALv2, SSPLv1 or AGPLv3; 7.2 and earlier stay BSD.
+- **Full designs that use these layers:** [Design an AI Answer Engine](/genai-system-design/case-studies/ai-answer-engine) and [Design an Enterprise AI Assistant](/genai-system-design/case-studies/conversational-assistant-design).
+
+## Failure modes & pitfalls
+
+- **Comparing different kinds.** Symptom: a benchmark of FAISS against a managed database decides the stack. Fix: compare products of the same kind, on your data, with your filters.
+- **Prototype store in production.** Symptom: an in-process store loses data on restart or cannot serve a second instance. Fix: move to a server before launch, behind the same interface.
+- **Embedding model changed in place.** Symptom: recall collapses after an upgrade, because new question vectors meet old chunk vectors. Fix: version vectors by model; build the new index beside the old one and swap.
+- **Licence or status read too late.** Symptom: a component does not allow the hosted product you planned, or its repository is archived. Fix: read every LICENSE file and repository status before shipping, and again each quarter.
+- **Vendor names in application code.** Symptom: changing the LLM touches fifty files. Fix: one interface per layer, configuration for the provider.
+
+## Interview framework
+
+How to answer "Which products would you use to build this RAG system?":
+
+1. **Size first:** 64M vectors, 112.1 GB a replica, 40.5 searches a second at peak.
+2. **Name the layers** before any product.
+3. **Pick the kind** for vector search: library, embedded database, or server or service.
+4. **Name two products per layer** and the deciding question: filters, hybrid, who runs it, residency, billing.
+5. **Name what is hard to change** (embedding model, system of record) and how you would migrate.
+6. **Put an interface in front** of each layer and measure every swap with the evaluation set.
+
+**What interviewers listen for:** kinds before brands, numbers before features, a migration plan for the embedding model.
+
+**Red flags:** "the best vector database", FAISS described as a database, no plan for licences or for a model change.
+
+## Further reading
+
+- [FAISS (GitHub)](https://github.com/facebookresearch/faiss) · [hnswlib](https://github.com/nmslib/hnswlib) · [Chroma docs](https://docs.trychroma.com/docs/overview/introduction) · [LanceDB indexing](https://docs.lancedb.com/indexing) · [sqlite-vec](https://github.com/asg017/sqlite-vec)
+- [Pinecone hybrid search](https://docs.pinecone.io/guides/search/hybrid-search) · [Qdrant hybrid queries](https://qdrant.tech/documentation/concepts/hybrid-queries/) · [Weaviate vector indexes](https://docs.weaviate.io/weaviate/concepts/vector-index) · [Milvus indexes](https://milvus.io/docs/index-explained.md) · [pgvector](https://github.com/pgvector/pgvector)
+- [OpenSearch k-NN methods and engines](https://docs.opensearch.org/latest/mappings/supported-field-types/knn-methods-engines/) · [Elasticsearch hybrid search](https://www.elastic.co/docs/solutions/search/hybrid-semantic-text) · [Redis vector search](https://redis.io/docs/latest/develop/ai/search-and-query/vectors/) · [MongoDB Vector Search](https://www.mongodb.com/docs/atlas/atlas-vector-search/vector-search-overview/)
+- [OpenAI embeddings](https://developers.openai.com/api/docs/guides/embeddings) · [Cohere Embed](https://docs.cohere.com/docs/cohere-embed) · [Voyage AI embeddings](https://docs.voyageai.com/docs/embeddings) · [Gemini embeddings](https://aistudio.google.com/docs/embeddings) · [BGE-M3](https://huggingface.co/BAAI/bge-m3) · [Sentence Transformers](https://github.com/huggingface/sentence-transformers)
+- [Cohere Rerank](https://docs.cohere.com/docs/rerank) · [Voyage rerankers](https://docs.voyageai.com/docs/reranker) · [ms-marco-MiniLM-L6-v2](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2) · [bge-reranker-v2-m3](https://huggingface.co/BAAI/bge-reranker-v2-m3)
+- [vLLM](https://github.com/vllm-project/vllm) · [Claude models overview](https://platform.claude.com/docs/en/about-claude/models/overview) · [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching) · [RedisVL](https://github.com/redis/redis-vl-python) · [GPTCache](https://github.com/zilliztech/GPTCache)
+- [Amazon Bedrock Knowledge Bases vector stores](https://docs.aws.amazon.com/bedrock/latest/userguide/knowledge-base-setup.html) · [Azure AI Search hybrid search](https://learn.microsoft.com/en-us/azure/search/hybrid-search-overview) · [Google RAG Engine overview](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/rag-engine/rag-overview)
+- [MongoDB acquires Voyage AI](https://www.mongodb.com/press/mongodb-announces-acquisition-of-voyage-ai) · [Elastic completes acquisition of Jina AI](https://ir.elastic.co/News--Events/news/news-details/2025/Elastic-Completes-Acquisition-of-Jina-AI-a-Leader-in-Frontier-Models-for-Multimodal-and-Multilingual-Search/default.aspx) · [Langfuse joins ClickHouse](https://langfuse.com/blog/joining-clickhouse) · [Promptfoo joining OpenAI](https://www.promptfoo.dev/blog/promptfoo-joining-openai)
+
+<InterviewQuestions>
+  <InterviewQuestion question="What is the difference between FAISS, Chroma and Pinecone?" category="Concepts" level="Junior">
+    - They are different kinds of product. FAISS is a library: code inside your process that builds and searches an index, with no metadata store, network API or replication.
+    - Chroma is an embedded database: it adds storage on local disk and metadata filters, still inside your process, and it can also run as a server or as Chroma Cloud.
+    - Pinecone is a hosted service: the vendor runs the index behind an API, with keyword and semantic search.
+    - So the question is which kind the system needs, then which product of that kind.
+  </InterviewQuestion>
+  <InterviewQuestion question="Which embedding model would you choose for a RAG system, and what does the choice lock in?" category="Trade-offs" level="Mid">
+    - I would shortlist a hosted model and an open one, check dimensions, maximum input length and whether the output can be shortened, and measure recall on our own questions.
+    - The choice locks in every stored vector: vectors only compare with vectors from the same model, so changing models re-embeds every chunk, 25.6 billion tokens for 64 million chunks of 400 tokens.
+    - Dimensions also set memory: 64 million float32 vectors take 262 GB at 1,024 dimensions and 786 GB at 3,072.
+    - I store the model name and version with every vector and plan a side-by-side re-index from the start.
+  </InterviewQuestion>
+  <InterviewQuestion question="When would you use pgvector instead of a dedicated vector database?" category="Architecture" level="Mid">
+    - pgvector keeps vectors in PostgreSQL beside the rows they describe, so filters are SQL and a write is one transaction, which suits a corpus that fits a few nodes.
+    - Its limits matter: indexes take `vector` up to 2,000 dimensions, a filter is applied after the approximate scan unless iterative scans are on, and sharding needs Citus or another tool.
+    - At 64 million vectors and 12 index nodes I would keep PostgreSQL as the system of record and run a dedicated engine beside it, built from its change log.
+  </InterviewQuestion>
+  <InterviewQuestion question="Compare a managed RAG stack with a self-hosted one for 10 million documents." category="Trade-offs" level="Senior">
+    - Managed means hosted parsing, embedding, vector search, reranking and LLM APIs: little infrastructure work, a bill that grows with use, and data that leaves the network.
+    - Self-hosted means open components such as Qdrant or Milvus, an open embedding model on our GPUs, a cross-encoder and vLLM: data stays inside, cost is per node and GPU, and a team runs 12 index nodes and a GPU fleet.
+    - Residency rules, traffic and the team's skills decide; many systems mix the two, for example a hosted LLM over a self-hosted index.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do you keep a RAG stack easy to change as products come and go?" category="Architecture" level="Senior">
+    - I put an interface in front of each layer, such as embed, search, rerank and generate, and keep vendor names in configuration, with a gateway for models.
+    - I keep the documents, chunks and embeddings in a system of record so any index can be rebuilt.
+    - Every swap runs the evaluation set first, and I check licences and repository status when choosing and again regularly, because products are renamed, acquired and archived.
+  </InterviewQuestion>
+  <InterviewQuestion question="What questions decide which vector search product to use?" category="Concepts" level="Mid">
+    - How many vectors and in what format, which sets memory, shards and whether a library or embedded database is enough.
+    - How narrow the filters are and whether the engine filters during the search, whether keyword search is needed in the same engine, who runs it, where the data must live, and how it is billed.
+    - For an archive of 64 million vectors that means about 112 GB a replica on 12 nodes, a 2% permission filter tested on each candidate, and hybrid search.
+  </InterviewQuestion>
+</InterviewQuestions>

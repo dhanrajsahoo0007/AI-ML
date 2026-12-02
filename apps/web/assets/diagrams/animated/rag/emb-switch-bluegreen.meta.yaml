@@ -1,0 +1,18 @@
+title: Blue-green for vectors at the archive
+alt: >-
+  An architecture diagram built in eight steps. Step 1: PostgreSQL holds 64 million chunk rows and feeds a change log
+  to ingestion, which sends changed chunks through embedding model A, 1,024 dimensions, into index v1 of 112.1 GB a
+  replica; questions, 40.5 a second at peak, reach v1 through an alias that names an index together with the model that
+  embeds its questions. Step 2: ingestion also sends every changed chunk through candidate model B into a new index v2,
+  the accent, of the same size. Step 3: a backfill job reads all rows from PostgreSQL and re-embeds them with model B on
+  4 of 8 GPUs, at a limited rate. Step 4: a parity check compares v1 and v2 by counts per source and recall at 100
+  against exact search. Step 5: a shadow step copies live questions, runs them on v2 with model B and logs the
+  comparison while users still see v1. Step 6: the alias sends a canary of 5%, then 25%, then 50% of users to v2.
+  Step 7: the alias points at v2 and model B for everyone, and v1, still receiving dual writes, stays as the rollback.
+  Step 8: after 14 days v1 is deleted and model A stops.
+caption: >-
+  The old index keeps serving and keeps receiving writes until the new one has passed parity, shadow and canary, so the
+  cut-over and the rollback are both one alias change.
+tags: [rag, embeddings, migration, deployment, genai]
+source: original
+created: 2026-12-01

@@ -1,0 +1,19 @@
+title: Four judge biases, with a test and a fix for each
+alt: >-
+  Four rows revealed one a step, each with four columns: the test, what a biased judge does, the fix and what one
+  study measured. Position: the same pair of answers is judged in both orders and the answer shown first wins both
+  times; the fix is to judge both orders and count a win only when they agree; MT-Bench found GPT-4 consistent on
+  65.0% of pairs and Claude-v1 on 23.8% with the default prompt. Length: an answer padded with a list that repeats it
+  scores higher; the fix is a rubric line saying length earns nothing, a padding test and length-controlled win rates;
+  padding fooled GPT-3.5 and Claude-v1 on 91.3% of 23 answers and GPT-4 on 8.7%. Self-preference: answers from the
+  judge's own model family win more often; the fix is a judge from another family or a panel of small judges from
+  several families; the win rate was about 10% higher for GPT-4 and 25% for Claude-v1, not proven to be a bias. No
+  reference: the wrong answer Choose Change password is marked correct because it is fluent and on topic; the fix,
+  highlighted, is to give the judge the reference answer and a rubric naming every required step; wrong math answers
+  passed 14 of 20 times, and 3 of 20 with a reference.
+caption: >-
+  Each bias has a cheap test you can run on your own judge, and a fix; for correctness the strongest is the reference
+  answer, which turns a plausibility check into a comparison.
+tags: [rag, evaluation, llm-as-judge, answer-quality, genai]
+source: original
+created: 2026-12-01

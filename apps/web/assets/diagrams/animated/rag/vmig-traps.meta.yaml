@@ -1,0 +1,20 @@
+title: One question on two stores
+alt: >-
+  A table of five chunks retrieved for one question, built in five steps, with the filter "department equals Legal,
+  not shared with contractors, status not superseded, distance at most 0.35" written above it. Each row shows the
+  chunk, its department, its access groups, its status, its cosine distance from 0.21 to 0.31, and whether the old
+  store (pgvector in PostgreSQL) and the new store (Qdrant, with the filter translated word for word) return it. Step 1:
+  the old store returns A and E; A is returned by both and D, superseded, is filtered out by both. Step 2: E's
+  department is written LEGAL; the old citext column ignores case, the new exact match drops it, marked red. Step 3: C
+  is shared with legal and contractors; the old overlap test excludes it, but the new "except" condition passes it
+  because one of its groups is outside the list, a permission leak marked red and highlighted. Step 4: B has no status;
+  the SQL "not equal" comparison is null and drops it, while the new must-not condition is true for a missing field and
+  returns it, marked red. Step 5: three horizontal axes share one position per chunk: pgvector's cosine distance from 0
+  to 1, Qdrant's cosine score from 1 to 0, and Elasticsearch's score from 1 to 0.5; a dashed line marks one answer gate,
+  which reads distance at most 0.35, score at least 0.65, and score at least 0.825.
+caption: >-
+  A filter translated word for word from SQL loses one chunk, leaks another and admits a third, and a score threshold
+  copied unchanged means something else on the new scale.
+tags: [rag, vector-search, migration, filtering, genai]
+source: original
+created: 2026-12-01

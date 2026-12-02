@@ -1,0 +1,19 @@
+title: Launching Slack as a source in six stages
+alt: >-
+  An architecture diagram in six steps whose boxes never move. Top row: Slack's Web and Events APIs, a connector that
+  turns threads into chunks, a separate Slack collection of 7.2 million chunks and 12.3 gigabytes, and a box of source
+  flags. Middle row: persona tests, a principal store of channel members, the search service, and the main index of 64
+  million chunks. Bottom row: the evaluation set, internal users, opt-in users and all users. Step 1: the backfill and
+  live events fill the Slack collection while every user's query still goes only to the main index, because the Slack
+  flag is off. Step 2: the connector loads channel memberships into the principal store, which feeds the search
+  service, and persona tests probe the Slack collection with canary channels. Step 3: the evaluation set of 1,200
+  existing cases plus 200 Slack cases runs through the search service with Slack on, for evaluation only. Step 4: the
+  flag lists 2,000 internal users, whose searches also reach the Slack collection. Step 5: any user can switch Slack on
+  for their own questions. Step 6: Slack is on for all 1 million users, and the flag is now the kill switch, which
+  takes Slack out of every query within 30 seconds.
+caption: >-
+  Slack lives in its own collection behind a per-source flag, so each stage changes only who is sent to it, and
+  switching it off takes seconds with no re-index.
+tags: [rag, connectors, deployment, evaluation, genai]
+source: original
+created: 2026-12-01

@@ -1,0 +1,285 @@
+---
+title: "A Document Must Disappear Everywhere"
+description: "Remove one document from every index, cache, summary, memory, eval set and backup of a live RAG system on a deadline, and prove it is gone."
+---
+
+A court order names a contract, a customer asks to be erased, a confidential file leaks, or a retention period ends. This page is the decision and the runbook for Brightpost's archive (10 million documents, 64 million chunks, 1 million users): where one document's copies live, how to find them with one query, and how to remove them on a deadline and prove it.
+
+## Overview
+
+- **The situation:** one document, or every document about one person, must stop being served and then stop existing in every store built from it.
+- **One 17-chunk contract leaves 393 copies** in the live system: 85 rows in the system of record, 306 entries across 3 index replicas, the source file and its parsed form. Caches, memory, evaluation sets, logs and backups add more.
+- **Deleting is not removing.** Engines mark a deleted entry and hide it; the bytes stay until a merge rewrites the segment, **about 20 weeks** at the archive's change rate.
+- **Design for it:** every derived artefact carries the document id, deletion is an event on the change log, and a deletion ledger is replayed on every restore.
+- **Run it on a clock (illustrative):** stop serving in 15 minutes, purge in 24 hours, compact in 7 days, backups expire by day 35, proof filed.
+- **This page is not legal advice.** It quotes the GDPR where the engineering depends on it; whether a document is deleted, redacted or kept is for your legal team.
+
+<KeyIdea>A document is gone only when every artefact derived from it has been found by its id and removed, including the bytes a delete merely marked, the caches and summaries that quote it and the backups that could bring it back; so build the lineage before the first request arrives.</KeyIdea>
+
+## Mental model
+
+- A food maker recalls one batch of soup. It pulls the cans from every shelf within hours, then empties the warehouses, then traces the ready meals made from that batch.
+- It can, because every can and every ready meal carries the batch code. Without one it recalls everything, or guesses. At the end it files a recall report for the regulator.
+- Shelves are the indexes and caches, warehouses the system of record and backups, ready meals the summaries, memories and evaluation sets, the batch code the document id, the report the proof.
+
+## Core concepts
+
+### Four situations, four different jobs
+
+The same pipeline handles all four, but each sets a different scope and a different pace.
+
+<Compare caption="What starts a deletion, what it covers and what sets the pace. Archive volumes marked illustrative are not from a source.">
+
+| Situation | Scope | What sets the pace | Delete, redact or keep | At the archive |
+| --- | --- | --- | --- | --- |
+| Legal takedown (court order, rights holder's notice) | Named documents and copies | The order's terms | Delete; keep the order and proof | One contract: 393 live copies |
+| Erasure request under the GDPR | Every document about one person | "Without undue delay" (Art. 17); a reply within one month (Art. 12(3)) | Delete or redact, unless an exception applies; legal decides | 40 tickets about one customer (illustrative): 120 chunks |
+| Leaked confidential file | One file, and who saw it | Every hour it stays retrievable | Stop serving, delete, scope the exposure | About 40 retrieval-log rows to read |
+| Retention period ends | Documents by date, every day | A schedule you set | Delete in bulk | 548 tickets and emails a day: 1,644 chunks (illustrative) |
+
+</Compare>
+
+- **Person, not document.** Find a person's documents by exact identifiers (email, customer id) in the keyword index and the entity tags from [Metadata Extraction & Enrichment](/ai-system-design/genai-system-design/metadata-extraction-and-enrichment); vector search finds documents that sound alike, not every one that names them.
+- **Redaction is a new version:** ingest version n+1, delete every artefact of version n. Same pipeline.
+- **Bulk is the steady state.** If the 1.0 million tickets and emails span 5 years evenly (illustrative), retention deletes 200,000 a year, 548 a day.
+
+### Should we do it, and when?
+
+Split the job into a part you can undo and a part you cannot.
+
+- **Stop serving at once, on any credible request.** A deny-list entry on the document id hides it from every search within minutes, and can be removed if the request fails.
+- **Delete for good only after the scope is confirmed** by the legal or privacy owner: the request, the documents, the outcome. Hard deletes, compaction and backups cannot be undone, so a wrong document id is a data-loss incident.
+- **Targets (illustrative, Brightpost's own, not legal deadlines):** stop serving within **15 minutes**, purge derived data within **24 hours**, compact within **7 days**, backups out of rotation by **day 35**, proof filed when the last check passes.
+
+### What the GDPR says, and what it does not
+
+This is not legal advice; it is the text your design has to meet, from the official Regulation (EU) 2016/679.
+
+- **Article 17(1):** the data subject has the right to obtain erasure "without undue delay and the controller shall have the obligation to erase personal data without undue delay where one of the following grounds applies" (among them: no longer necessary, consent withdrawn, unlawful processing).
+- **Article 12(3):** the controller provides "information on action taken on a request under Articles 15 to 22 to the data subject without undue delay and in any event within one month of receipt of the request", extendable "by two further months where necessary". The month is for the reply on action taken; the Regulation sets no separate timer for each store.
+- **Article 17(3):** erasure does not apply where processing is necessary for, among other grounds, a legal obligation or "the establishment, exercise or defence of legal claims". Many contracts may stay; legal decides.
+- **Article 19:** the erasure is communicated to "each recipient to whom the personal data have been disclosed", "unless this proves impossible or involves disproportionate effort": every export and vendor that got a copy.
+- **Article 5(2):** the controller must "be able to demonstrate compliance". Hence a proof record, not a closed ticket.
+- **Backups:** the Regulation does not mention them. The UK regulator's guidance says "The key issue is to put the backup data 'beyond use', even if it cannot be immediately overwritten", and to tell the person what happens to them.
+
+### Where a document lives
+
+Before planning a deletion, count the copies. Step through the four groups for one contract from the archive.
+
+<AnimatedDiagram
+  spec="animated/rag/del-where-it-lives"
+  stepper
+  caption="The index is only one of four places a document lives: 393 live copies come from one contract before a single cache, log or backup is counted, and every one must be found by the document's id."
+/>
+
+**How to read it:**
+
+- Blue: made at ingest. Violet: in the index, once per replica. Green: made while serving. Grey: offline.
+- Some copies hold the text (chunk rows, summaries, cached answers, evaluation cases, traces); others hold vectors, which inversion attacks can turn back into text ([RAG Security & Red Teaming](/ai-system-design/genai-system-design/rag-security-and-red-teaming)); log rows hold only ids.
+- Teams forget the serving and offline groups, because no ingestion job wrote them.
+
+**The numbers:**
+
+- System of record: 17 chunk rows + 17 enrichment rows + 17 × 3 = 51 generated questions = **85 rows**.
+- Index, per replica: 17 + 51 = 68 INT8 vectors, 17 float32 copies, 17 chunks of postings; × 3 replicas = 204 + 51 + 51 = **306 entries**. With the source file and its parse: **393 live copies**.
+- Space is not the issue: 68 × 1,352 B = **92 KB a replica** in memory. The issue is that the bytes exist.
+- Retrieval log: 1,000,000 questions × 5 chunks = 5 million rows a day, **150 million** over 30 days. Spread evenly, this contract's 17 chunks appear in 17 × 30 × 5M ÷ 64M ≈ **40** of them.
+- On the help centre one article is 3 chunks in one 22 MB index, and re-embedding all 3,600 chunks takes 1.44M ÷ 50,000 = 29 GPU-seconds: rebuild without it and you are done. At the archive a rebuild is 142.2 GPU-hours, so deletion must be targeted.
+
+<Callout tone="red" title="What breaks">
+  Deleting by document id removes every copy the pipeline made and none that people made: the contract attached to an email, re-uploaded to a wiki, each with its own id. Fix: before the purge, search with its own vectors for near-duplicates and with its rare strings (a contract number) in the keyword index; add every hit to the scope.
+</Callout>
+
+## Architecture
+
+### The plan: make deletion one query
+
+Finding 393 copies by hand is a week of searching; recording the document id on every copy when it is made turns it into one lookup. Step through the design, then the deletion it enables.
+
+<AnimatedDiagram
+  spec="animated/rag/del-lineage"
+  stepper
+  caption="Every derived artefact records the document id or the chunk ids it came from, so a deletion is one event that the deny-list applies in minutes, one delete per store, and a ledger that a restore must replay before it serves."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Ingest: the source file and 17 chunk rows carry d-48213 and version 3">
+    Chunk ids combine document id, version and content hash, as on [Data Versioning & Lineage](/ai-system-design/genai-system-design/data-versioning-lineage), so an id never names different text.
+  </StepCard>
+  <StepCard n={2} title="Index entries carry doc_id in their payload: 306 across 3 replicas">
+    Vectors, question vectors and keyword entries store the document id as a filterable field; enrichment rows store their source chunk ids.
+  </StepCard>
+  <StepCard n={3} title="Serving copies record the chunk ids they used">
+    A cached answer, a memory item and a retrieval-log row each store the chunk ids and versions behind them, the same ids [RAG in Production](/ai-system-design/genai-system-design/rag-production-operations) uses to invalidate caches. The log is indexed by chunk id.
+  </StepCard>
+  <StepCard n={4} title="Offline copies too: evaluation cases name chunk ids, snapshots record their date">
+    A case lists its relevant chunk ids; a snapshot's manifest dates it, so you know which snapshots hold the document.
+  </StepCard>
+  <StepCard n={5} title="Deletion is an event: the deny-list hides d-48213 within 15 minutes">
+    The request becomes a delete event on the same change log that carries edits ([Index Freshness & Updates](/ai-system-design/genai-system-design/index-freshness-and-updates)). The first consumer adds the id to a deny-list that every search filter, cache read and memory read checks.
+  </StepCard>
+  <StepCard n={6} title="Purge: one delete by id in each store, read from the lineage table">
+    A worker issues one delete per store: by doc_id filter in the indexes, by chunk id in caches, memory, evaluation sets and logs.
+  </StepCard>
+  <StepCard n={7} title="Restore: the change log keeps every deletion and replays it before serving">
+    The deletion events are kept as a ledger of ids, outside the backup rotation. Any restored snapshot or database replays the ledger before it takes traffic.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (deletion volumes illustrative)
+
+- The deny-list holds ids deleted but not yet compacted: 548 a day × 7 days = **3,836 document ids**, checked in memory on 40.5 searches a second at peak beside a permission filter that keeps 1.28 million of 64 million chunks.
+- The ledger stores ids and dates, never text: about 200,000 entries a year.
+
+<Callout tone="red" title="What breaks">
+  A weekly digest of contract changes records only its own id. The contract is purged; the digest still quotes its termination clause and is retrieved next week. Fix: every derived artefact stores all its source chunk ids, and the purge deletes or regenerates anything that lists a deleted one.
+</Callout>
+
+## Technical mechanics
+
+### The runbook on a clock
+
+Each phase has an owner and a deadline. Watch which bars can be undone and which cannot.
+
+<AnimatedDiagram
+  spec="animated/rag/del-runbook"
+  stepper
+  caption="Stopping a document being served takes minutes and can be undone; removing its bytes takes days to weeks and cannot, so the runbook does the reversible part first and checks the scope before the rest."
+/>
+
+**How to read it:**
+
+- The axis is not to scale: the first bar is minutes, the last is weeks. Targets are Brightpost's own (illustrative).
+- Rows 1 and 2 start together: the deny-list goes in while legal confirms the request; everything after row 2 waits for that answer. Deny before purging, or a cache or unpurged replica serves the text in between.
+- For an erasure request, the reply is due within one month (Art. 12(3)); it says what is erased and when the last backup expires.
+
+| # | Step | Owner | Check to pass | Can it be undone? |
+| --- | --- | --- | --- | --- |
+| 1 | Deny the id; delete cache and memory entries citing its chunks | On-call | Its rare strings return nothing; no cache hit cites it | Yes: remove the entry |
+| 2 | Confirm request, scope, outcome; find copies under other ids | Legal, privacy owner | A signed scope: ids, delete or redact | Yes: nothing is gone |
+| 3 | Purge by id: rows, enrichment, vectors, postings, files and versions, eval cases, trace payloads | Platform team | Zero rows for the ids, counted per store | No |
+| 4 | Compact the segments and tables that held it | Search team | No segment created before the delete still holds its ids | No |
+| 5 | Keep backups beyond use until they expire; replay the ledger on any restore | Platform team | The last backup older than the delete has expired | No |
+| 6 | Verify and file the proof | Privacy owner | Canary searches empty after steps 3, 4 and 5; record filed | Not needed |
+
+### Tombstones, merges and compaction
+
+A delete returns in milliseconds; what happens to the bytes depends on the engine (documentation checked 2 December 2026).
+
+- <TechIcon id="oss/qdrant" /> **Qdrant:** "When you delete a point, Qdrant doesn't remove it right away but marks it as deleted." The vacuum optimizer rebuilds a segment once "the fraction of deleted points in a segment exceeds the deleted_threshold", 0.2 in the default configuration. Points can be deleted by a payload filter, such as the document id.
+- <TechIcon id="oss/elasticsearch" /> **Elasticsearch:** a deleted document is "soft-deleted and marked with a 'tombstone'", and "These soft-deleted documents are automatically cleaned up during regular segment merges". Force merge with `only_expunge_deletes` removes them sooner, but Elastic recommends force merging "only a read-only index".
+- <TechIcon id="oss/postgresql" /> **PostgreSQL with pgvector:** "an UPDATE or DELETE of a row does not immediately remove the old version of the row"; VACUUM removes dead row versions "in tables and indexes". The pgvector README warns that vacuuming "can take a while for HNSW indexes" and suggests reindexing first.
+- <TechIcon id="ai/aws" /> **Amazon S3:** with versioning on, "a simple DELETE cannot permanently delete an object"; it adds a delete marker, and each version must be deleted by its version id.
+
+**The numbers:** (change rate illustrative, the help centre's)
+
+- Edits delete old chunks too. At 1% of chunks changed a week (12 of 1,200 help articles a week, applied to the archive), a segment's deleted share grows about 1 point a week, so it crosses Qdrant's 0.2 threshold after about **20 weeks**, unless another optimizer rewrites it first. Until then the contract's 68 vectors a replica sit in the segment file and in every snapshot taken of it.
+- So a deletion with a deadline cannot wait for the threshold. Compaction forces the rewrite: in Qdrant `deleted_threshold` can be lowered on a live collection with a PATCH for the compaction window; in Elasticsearch, expunge deletes; in PostgreSQL, `VACUUM`. Then check that no segment older than the delete still holds the ids.
+- The space freed is 92 KB a replica; the work is rewriting whole segments, so batch one compaction a day.
+
+<Callout tone="red" title="What breaks">
+  The deny-list entry is removed when the purge finishes. The bytes are still in a segment, and a replica rebuilt from its snapshot serves the contract again with no filter to stop it. Fix: an id leaves the deny-list only when step 4's check passes; the ledger keeps it for good.
+</Callout>
+
+### Backups and snapshots: expire, or restore and delete
+
+- **Expire.** Keep backups out of use (no queries, no analytics, no other restores) until they age out: with 35 nightly backups, day 35. Tell the person so.
+- **Restore and delete.** Qdrant snapshots are per collection per node, so 14 daily snapshots on 12 nodes are **168 files** to restore, purge and snapshot again, plus 35 database backups. Elasticsearch snapshots share immutable segments, and deleting a snapshot removes "only the segments used exclusively by that snapshot", so the old segments go only when every snapshot that uses them is deleted.
+- **Either way, replay the ledger on restore.** A disaster-recovery restore that skips it brings back everything deleted since the backup.
+
+### Verify and prove
+
+- **Canary searches.** Before the purge, hold the 17 chunk vectors and a few rare strings in the verification job's memory. After each stage, search for near neighbours above a strict similarity and for the strings; expect zero hits, then discard the probes.
+- **Counts per store,** zero for the ids, for every store the lineage table lists.
+- **The proof record:** request id, document ids (no content), stores, counts before and after, timestamps, who approved, and the date the last backup expires. Article 5(2) asks you to be able to demonstrate compliance; this record is how.
+
+## Trade-offs
+
+<Compare caption="Five choices in a deletion runbook, with the archive's numbers. Targets and volumes are illustrative.">
+
+| Decision | Option A | Option B | Guidance |
+| --- | --- | --- | --- |
+| First move | Deny-list: minutes, reversible | Hard delete at once: irreversible | Deny first; hard delete after the scope is signed |
+| Compaction | Wait for the engine's threshold: no work, about 20 weeks | Force it per request: rewrites segments daily | One batched compaction a day, every id rewritten within 7 days |
+| Backups | Expire, kept beyond use: 35 days | Restore and delete: 168 snapshot files and 35 backups per request | Expire with ledger replay; rewrite only where legal requires it |
+| A contract that must be kept | Delete it whole | Redact and ingest version n+1 | Redact when a ground in Art. 17(3) keeps it; the purge removes version n |
+| Retrieval-log rows | Keep id-only rows to scope incidents | Delete them too | Ids only, text payloads deleted; the privacy owner decides |
+
+</Compare>
+
+## Production systems
+
+Beyond the engine behaviour above, each checked at its source on 2 December 2026:
+
+- <TechIcon id="oss/elasticsearch" /> **Elasticsearch** deletes by query (`_delete_by_query`) and refreshes every second "but only on indices that have received one search request or more in the last 30 seconds": a delete is hidden after the refresh, not when the call returns.
+- <TechIcon id="oss/postgresql" /> **PostgreSQL**'s standard VACUUM marks space for reuse but does not return it to the operating system.
+- <TechIcon id="ai/aws" /> **Amazon S3** removes noncurrent versions for good with a `NoncurrentVersionExpiration` lifecycle rule.
+- The short incident-response version is on [RAG Security & Red Teaming](/ai-system-design/genai-system-design/rag-security-and-red-teaming); keeping personal data out of logs and traces in the first place, on [Data Privacy & PII Handling](/ai-system-design/genai-system-design/data-privacy-pii-handling).
+
+## Failure modes & pitfalls
+
+- **A summary that quotes it.** Symptom: the clause in answers after the purge. Fix: every derived artefact lists all its source chunk ids.
+- **A cached answer.** Symptom: the text served for up to the 24-hour TTL. Fix: delete entries by cited chunk id in step 1; a TTL is not a deletion.
+- **An evaluation set holding its text.** Symptom: the text lives on in a golden case, and recall@5 drops because a labelled chunk is gone. Fix: cases record chunk ids; the purge deletes or relabels them and re-baselines.
+- **A vector restored from a snapshot.** Symptom: a rebuilt replica returns it. Fix: replay the ledger before any restored copy serves.
+- **Copies under other ids.** Symptom: the same file attached to an email still answers. Fix: near-duplicate search before the purge.
+- **A model trained on it.** Symptom: its text with no chunk cited. Fix: keep such documents out of fine-tuning sets; a model cannot forget one, so retrain or retire it.
+
+## Interview framework
+
+How to answer "A document must be removed from a live RAG system. Walk me through it":
+
+1. **Scope:** a document or a person; delete, redact or keep; who confirms. Say it is not legal advice and name Art. 17 and Art. 12(3).
+2. **Count the copies:** 393 live copies of one 17-chunk contract, plus caches, memory, evaluation sets, logs, snapshots and backups.
+3. **Design for it:** document id and version on every artefact, deletion as an event, a deny-list in every filter, a ledger replayed on restore.
+4. **Run it on a clock:** deny in 15 minutes, purge in 24 hours, compact in 7 days, backups expire by day 35.
+5. **Prove it:** canary searches after each stage, counts per store, a proof record without the content.
+
+**What interviewers listen for:** stopping service before deleting, tombstones versus bytes, backups and restores, proof.
+
+**Red flags:** "delete it from the vector database", relying on TTLs, no answer for backups.
+
+## Further reading
+
+- [Regulation (EU) 2016/679 (GDPR), official text on EUR-Lex](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32016R0679): Articles 5, 12, 17 and 19 · [Right to erasure (UK ICO guidance)](https://ico.org.uk/for-organisations/uk-gdpr-guidance-and-resources/individual-rights/individual-rights/right-to-erasure/)
+- [Qdrant optimizer: vacuum](https://qdrant.tech/documentation/ops-optimization/optimizer/) · [Qdrant points: delete by filter](https://qdrant.tech/documentation/manage-data/points/) · [Qdrant snapshots](https://qdrant.tech/documentation/snapshots/)
+- [Elasticsearch force merge](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-indices-forcemerge) · [Delete by query](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-delete-by-query) · [Refresh](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-indices-refresh) · [Snapshot and restore](https://www.elastic.co/docs/deploy-manage/tools/snapshot-and-restore)
+- [PostgreSQL routine vacuuming](https://www.postgresql.org/docs/current/routine-vacuuming.html) · [pgvector README](https://github.com/pgvector/pgvector) · [Deleting object versions in Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html)
+- Related pages: [Index Freshness & Updates](/ai-system-design/genai-system-design/index-freshness-and-updates) · [Data Versioning & Lineage](/ai-system-design/genai-system-design/data-versioning-lineage) · [RAG in Production](/ai-system-design/genai-system-design/rag-production-operations) · [Compliance & Audit Logging](/ai-system-design/genai-system-design/compliance-audit-logging) · [Changing the Embedding Model in Production](/ai-system-design/genai-system-design/rag-scenario-embedding-model-change)
+- The other production scenarios: [Changing the Embedding Model](/ai-system-design/genai-system-design/rag-scenario-embedding-model-change), [Upgrading the Answer Model or Prompt](/ai-system-design/genai-system-design/rag-scenario-llm-upgrade), [Migrating the Vector Store](/ai-system-design/genai-system-design/rag-scenario-vector-store-migration), [Onboarding a New Data Source](/ai-system-design/genai-system-design/rag-scenario-new-data-source)
+
+<InterviewQuestions>
+  <InterviewQuestion question="Why is deleting a document from the vector database not enough to remove it from a RAG system?" category="Concepts" level="Junior">
+    - The pipeline made many copies: the source file and its versions, parsed elements, chunk rows, enrichment such as summaries and generated questions, keyword postings, and an entry on every index replica.
+    - Serving made more: cached answers, retrieval caches, conversation memory, logs and traces. Offline there are evaluation sets, index snapshots, database backups and possibly fine-tuning data.
+    - In the example one 17-chunk contract leaves 393 live copies before caches, logs and backups, and each must be found and removed.
+  </InterviewQuestion>
+  <InterviewQuestion question="A delete call to the vector store succeeded. Are the vectors gone?" category="Concepts" level="Mid">
+    - Usually not yet. Engines such as Qdrant and Elasticsearch mark deleted entries and hide them from results; the bytes stay in the segment until a vacuum or merge rewrites it, and PostgreSQL keeps dead row versions until VACUUM.
+    - Qdrant's default threshold rewrites a segment once more than 20% of its points are deleted; at a change rate of about 1% a week that can take around 20 weeks.
+    - Snapshots taken in that time also hold the bytes. So a deletion with a deadline includes a forced compaction step and a check that no older segment still holds the ids.
+  </InterviewQuestion>
+  <InterviewQuestion question="How would you design a RAG system so that deleting a document is one query?" category="Architecture" level="Senior">
+    - Give every artefact lineage at the moment it is made: chunk ids built from the document id, version and content hash; the document id as a filterable field on every vector and keyword entry; source chunk ids on every summary, cached answer, memory item, evaluation case and log row.
+    - Keep a lineage table from document to every derived id, and treat deletion as an event on the same change log as edits.
+    - The first consumer adds the id to a deny-list checked by every search and cache read; a worker then deletes by id in each store; the deletion events are kept as a ledger that any restore replays before it serves.
+  </InterviewQuestion>
+  <InterviewQuestion question="You receive a GDPR erasure request for a customer. Walk me through it on a live RAG system with 10 million documents." category="Architecture" level="Senior">
+    - I start by saying this is not legal advice: Article 17 requires erasure without undue delay where a ground applies, Article 12(3) requires a reply on the action taken within one month, extendable by two, and Article 17(3) lists exceptions such as legal claims, so the privacy owner confirms scope and outcome.
+    - I find the person's documents by exact identifiers in the keyword index and entity tags, not by vector similarity alone, and add near-duplicates under other ids.
+    - Then the clock: deny-list and cache purge within minutes, purge every derived store by id within a day, compact within a week, keep backups beyond use until they expire and replay the ledger on any restore.
+    - I verify with canary searches and per-store counts, and file a proof record with ids and counts but no content.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do you handle a deleted document that still exists in backups and index snapshots?" category="Trade-offs" level="Senior">
+    - Two options: let backups expire while keeping them beyond use, or restore each one, delete the document and back it up again.
+    - Restore-and-delete is heavy: with 14 daily snapshots on 12 nodes it is 168 snapshot files plus every database backup, per request.
+    - I usually expire them, tell the person when the last copy goes, and make every restore replay the deletion ledger before it serves, because a restore that skips it brings back everything deleted since. Where legal requires faster removal, I rewrite the backups.
+  </InterviewQuestion>
+  <InterviewQuestion question="After a purge, how do you prove a document is gone, and what can still bring it back?" category="Evaluation" level="Mid">
+    - I run canary searches after each stage: nearest-neighbour searches with the document's own vectors above a strict similarity, and keyword searches for its rare strings, expecting zero hits; and I count zero rows for its ids in every store the lineage table lists.
+    - The proof record holds the request, ids, stores, counts before and after, timestamps and approvals, never the content.
+    - What brings it back: a summary or digest that quoted it, a cached answer whose TTL has not expired, an evaluation case holding its text, a replica restored from a snapshot without replaying the ledger, a copy under another id, or a model fine-tuned on it.
+  </InterviewQuestion>
+</InterviewQuestions>

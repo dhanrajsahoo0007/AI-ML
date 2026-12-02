@@ -318,6 +318,12 @@ categories:
       description="Making sure a RAG system only retrieves what the asking user may see, across tenants, roles and document permissions."
       href="/ai-system-design/genai-system-design/rag-access-control-multi-tenancy"
     />
+    <ModelCard
+      title="Role-Based Access in RAG"
+      icon="lock"
+      description="One question from the CEO and from an intern, step by step: identity, the permission filter, the search and two different answers."
+      href="/ai-system-design/genai-system-design/role-based-access-in-rag"
+    />
   </ModelGrid>
 </ModelCategory>
 
@@ -378,6 +384,42 @@ categories:
       description="Measuring a RAG system part by part: retrieval recall and ranking, context relevance, faithfulness and answer quality."
       href="/ai-system-design/genai-system-design/rag-evaluation"
     />
+    <ModelCard
+      title="Evaluating Retrieval"
+      icon="search"
+      description="Ranking metrics worked by hand, relevance labels, context precision and recall, and recall at every stage of the retriever."
+      href="/ai-system-design/genai-system-design/rag-retrieval-evaluation"
+    />
+    <ModelCard
+      title="Faithfulness, Groundedness & Citations"
+      icon="shield-check"
+      description="Whether each claim in an answer is supported by the retrieved context, the checkers that measure it, and citation precision and recall."
+      href="/ai-system-design/genai-system-design/rag-faithfulness-and-groundedness"
+    />
+    <ModelCard
+      title="Answer Quality: Correctness, Relevance & Completeness"
+      icon="target"
+      description="Judging the final answer: reference-based metrics and their traps, rubric judges and their biases, completeness and human rating."
+      href="/ai-system-design/genai-system-design/rag-answer-quality-evaluation"
+    />
+    <ModelCard
+      title="RAG Test Sets & Synthetic Questions"
+      icon="archive"
+      description="Building the golden set every evaluation runs on: what a case holds, synthetic questions and their traps, strata, sizing and upkeep."
+      href="/ai-system-design/genai-system-design/rag-test-sets-and-synthetic-data"
+    />
+    <ModelCard
+      title="Robustness: Noise, Unanswerable & Conflicting Context"
+      icon="shield"
+      description="Testing what happens when the context is noisy, missing, contradictory or out of date, and how often the system should abstain."
+      href="/ai-system-design/genai-system-design/rag-robustness-evaluation"
+    />
+    <ModelCard
+      title="Online Evaluation & User Feedback"
+      icon="activity"
+      description="Evaluating a live RAG system: feedback signals and their biases, sampled judging, A/B tests and interleaving, drift and the review loop."
+      href="/ai-system-design/genai-system-design/rag-online-evaluation-and-feedback"
+    />
   </ModelGrid>
 </ModelCategory>
 
@@ -392,6 +434,63 @@ categories:
       icon="trending-up"
       description="What breaks between a thousand documents and ten million, what replaces each part, and how to size it for a million users."
       href="/ai-system-design/genai-system-design/rag-at-scale"
+    />
+    <ModelCard
+      title="RAG Security & Red Teaming"
+      icon="shield-alert"
+      description="The threat model of RAG at scale: injection and poisoning through the corpus, leaks around filters, layered defences and red teaming."
+      href="/ai-system-design/genai-system-design/rag-security-and-red-teaming"
+    />
+    <ModelCard
+      title="RAG in Production"
+      icon="gauge"
+      description="Running RAG for a million users: a latency budget per stage, cost per question, cache layers, a degradation ladder and tracing."
+      href="/ai-system-design/genai-system-design/rag-production-operations"
+    />
+    <ModelCard
+      title="The Production RAG Stack"
+      icon="layers"
+      description="The real products behind production RAG, layer by layer: embedding models, vector search, rerankers, LLMs, caches and evaluation."
+      href="/ai-system-design/genai-system-design/rag-production-stack"
+    />
+  </ModelGrid>
+</ModelCategory>
+
+<ModelCategory
+  title="RAG Production Scenarios"
+  icon="route"
+  subtitle="Realistic situations on a live RAG system, each a decision plus a runbook."
+>
+  <ModelGrid>
+    <ModelCard
+      title="Changing the Embedding Model"
+      icon="refresh-cw"
+      description="When a new embedding model is worth re-embedding 64 million chunks, and how to switch with no downtime and no recall regression."
+      href="/ai-system-design/genai-system-design/rag-scenario-embedding-model-change"
+    />
+    <ModelCard
+      title="Upgrading the Answer Model or Prompt"
+      icon="rotate-cw"
+      description="Qualifying a new LLM or prompt on quality, latency and cost per stratum, then shadow, canary and rollback on live traffic."
+      href="/ai-system-design/genai-system-design/rag-scenario-llm-upgrade"
+    />
+    <ModelCard
+      title="Migrating the Vector Store"
+      icon="hard-drive"
+      description="Moving the index to a new engine under live traffic: dual writes, backfill, parity checks, filter and score traps, cut-over and rollback."
+      href="/ai-system-design/genai-system-design/rag-scenario-vector-store-migration"
+    />
+    <ModelCard
+      title="A Document Must Disappear Everywhere"
+      icon="gavel"
+      description="A takedown, an erasure request or a leaked file: removing a document from every index, cache, summary, test set and backup, and proving it."
+      href="/ai-system-design/genai-system-design/rag-scenario-document-deletion"
+    />
+    <ModelCard
+      title="Onboarding a New Data Source"
+      icon="database"
+      description="Adding 4 million Slack threads: index or search live, capacity, permissions, chunking rules, an evaluation stratum and a staged launch."
+      href="/ai-system-design/genai-system-design/rag-scenario-new-data-source"
     />
   </ModelGrid>
 </ModelCategory>

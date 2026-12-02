@@ -1,0 +1,19 @@
+title: What changes when the answer model changes
+alt: >-
+  A table drawn in three steps, one row per change, with four columns: what changes, the current model, the candidate
+  and the check that catches it. Step 1, shape: the current model cites as "[2][4]" and the parser finds 2 citations,
+  while the candidate writes "(Source 2)" and the parser finds none, caught by a citation check in code; a request
+  with temperature 0.2 that the current model accepts is rejected with a 400 for a non-default temperature, caught by
+  contract tests on every field. Step 2, behaviour: where the current model abstains because no chunk answers the
+  intern's board question, the candidate answers from memory, caught by persona and unanswerable test cases; where
+  the current model keeps every claim in the chunks at faithfulness 0.91, the candidate adds a remembered detail,
+  "codes are 8 digits", caught by claim-level faithfulness with a limit of at least 0.90. Step 3, size: answers grow
+  from 300 to 450 tokens, raising a searched question from 0.00846 to 0.00996 USD, over the 0.0093 USD limit; and a
+  new tokenizer counts the same 2,215-token prompt as about 2,990 tokens, 1.35 times as many, so peak prompt tokens
+  rise from 89,728 to 121,133 a second, caught by reading the usage fields rather than estimating.
+caption: >-
+  A candidate can score better and still break a parser, a refusal rule or the bill, and none of these raises an
+  error, so each needs its own check before any user sees an answer.
+tags: [rag, llm, deployment, evaluation, genai]
+source: original
+created: 2026-12-01

@@ -1,0 +1,310 @@
+---
+title: "Upgrading the Answer Model or Prompt"
+description: "When a new answer model, a retirement notice or a prompt edit is worth shipping on a live RAG system, and how to qualify, shadow, canary and roll it back."
+---
+
+A provider ships a new version of the model that writes Brightpost's answers, retires the current one or offers a cheaper one; or the team wants a new prompt. This page is the decision and the runbook for the document archive (10 million documents, 64 million chunks, 1 million users): what changes in the answers, what it costs, and how to qualify and ship it so that one setting rolls it back.
+
+## Overview
+
+- **The situation:** a mid-size model on a pinned ID answers with prompt version p12 (labels illustrative). A new version, a retirement notice, a cheaper model or a prompt edit changes that pair.
+- **"Better" still changes the answers:** citation markers, abstentions, length, request fields and token counts move, and each can break a parser or the bill with no error.
+- **The model is 88% of a searched question's 0.00846 USD.** A model at twice the price adds **5,630 USD a day**; one at half the price saves **2,815 USD a day**.
+- **Decide on the three-column gate, per stratum:** 1,200 golden cases in six strata of 200, quality, latency and cost each limited against the baseline, plus persona and red-team suites.
+- **Ship it as a bundle:** shadow on 5% of searched questions for 3 days, canary at 1%, 5%, 25% and 50% with automatic rollback, cut-over on **day 15**, the old bundle kept for **14 days**.
+- **Pin and version:** a snapshot model ID and an immutable prompt version make the rollback the previous manifest, while the old model is still served.
+
+<KeyIdea>An answer-model change is a release of everything the answers touch: measure it per stratum on quality, latency and cost, ship it as a pinned bundle through shadow and canary, and keep the old bundle callable until the rollback window closes.</KeyIdea>
+
+## Mental model
+
+- A newspaper hires a stronger writer. The prose is better, but the pieces arrive longer, footnotes look different and some stories the old writer would have declined now run.
+- The editor sends the first pieces past the copy desk unpublished, then prints them in one regional edition, then in half the editions, and keeps the old writer on contract for a month.
+- The writer is the model, the house style is the prompt and its parsers, the copy desk is the gate, the regional edition is the canary and the contract is the rollback window.
+
+## Core concepts
+
+### Why a better model still changes the answers
+
+A benchmark measures a model on other people's prompts. Brightpost's answers pass through a prompt written for the current model, a citation parser, refusal rules, a cost budget and a provider's limits. Read each row as a contract the candidate can break.
+
+<AnimatedDiagram
+  spec="animated/rag/llm-up-what-changes"
+  stepper
+  caption="A candidate can score better and still break a parser, a refusal rule or the bill, and none of these raises an error, so each needs its own check before any user sees an answer."
+/>
+
+**How to read it:**
+
+- Green is today's behaviour, red the candidate's, lime the check that catches it.
+- Shape breaks code: a parser that expects "[2]" counts zero citations in "(Source 2)". Behaviour breaks trust: answering from memory is right on a quiz and wrong for an intern whose filter left no chunk.
+- Size breaks the budget: longer answers and a tokenizer that counts more tokens raise the cost per question at the same list price.
+- Not drawn, test them too: tool-call and JSON formats, which the condense step and the router parse like citations; and the context window, which 2,215 prompt tokens fit easily but a long conversation's history may not.
+
+**The numbers:** (450 answer tokens illustrative; the tokenizer ratio from Anthropic's published word counts)
+
+- Length: 150 more output tokens × 10.00 USD a million = 0.0015 USD; 0.00846 + 0.0015 = **0.00996 USD**, over the 0.0093 limit (0.00846 × 1.1).
+- Tokenizer: Anthropic's models overview puts 1M tokens at "roughly 555k words" on the tokenizer introduced with Claude Opus 4.7 and about 750k on earlier models. 750 ÷ 555 = **1.35 times** the tokens for the same words: 2,215 prompt tokens become about 2,990, and 89,728 a second at peak become **121,133**.
+- At the same price per token that is 0.00743 × 1.35 = 0.01003 USD for the answer and **0.01106 USD** a searched question: blocked by the cost column.
+
+On the help centre's golden set of 200 a person reads every answer and sees "(Source 2)". At the archive 700,000 searched answers a day lose their citations, and only a metric computed in code notices.
+
+<Callout tone="red" title="What breaks">
+  Behaviour drift without a release. Chen, Zaharia and Zou measured GPT-4 in March and June 2023: accuracy on telling prime from composite numbers fell from 84% to 51%, and both GPT-4 and GPT-3.5 made "more formatting mistakes in code generation in June than in March". A floating model name moves under you like that. Fix: call a pinned snapshot, log the model name the response reports, and run the golden set against production on a schedule.
+</Callout>
+
+### When to change: forced or chosen
+
+<Compare caption="What starts an answer-model or prompt change, what to measure, and the bar to clear. Thresholds are illustrative.">
+
+| Trigger | Measure | Ship when |
+| --- | --- | --- |
+| Retirement notice for the current model | Days to the date against this runbook's 29 days plus qualification | Start the day the notice arrives; the date does not move |
+| A new version of the same model | The gate, per stratum, against today's bundle | No stratum is worse and the cost and latency columns pass |
+| A cheaper or faster model | Cost per searched question; time to first token; quality per stratum | The saving outweighs the answers it makes worse (the rule below) |
+| A prompt change | The same gate; prompt tokens added | As for a model; a prompt is a release |
+| An alias moved under you | The response's model name in traces; a scheduled golden-set run | Never: pin a snapshot and treat the move as an incident |
+
+</Compare>
+
+- **Forced** changes have a date. Anthropic gives "at least 60 days' notice" before retiring a publicly released model, and requests to a retired model fail; OpenAI gives generally available models at least 6 months, unless safety or compliance require faster. The replacement still runs the whole gate.
+- **Chosen** changes are worth doing only when the gate passes and the money works.
+
+### What the change costs at the archive
+
+The answer model is 0.00743 of a searched question's 0.00846 USD, and all of the 0.00143 USD a message that skips retrieval costs. The check, reranker and index stay the same.
+
+**The numbers:** (prices as multiples of the scale example's mid-size model, 2.00 and 10.00 USD a million)
+
+- **Twice the price:** answer 0.01486, searched question **0.01589 USD**; a day 700,000 × 0.01589 + 300,000 × 0.00286 = **11,979 USD**, up **5,630 USD a day**, about 168,900 USD a month of 30 days. Doubling the model's price raises a searched question by 88%, not 100%.
+- **Half the price:** answer 0.00371, searched question **0.00474 USD**; a day **3,534 USD**, down **2,815 USD a day**, about 84,450 USD a month.
+- For reference, Anthropic's models overview on 2 December 2026 listed Claude Sonnet 5.5 at 2 and 10 USD a million tokens and Claude Opus 5.5 at 4 and 20: the same twofold step.
+
+Turn the money into a rule. If the pricier model makes 3% of 700,000 searched answers better (21,000 a day, illustrative), it is worth it only if one better answer is worth 5,630 ÷ 21,000 = **0.27 USD**. If the cheaper model makes 1% worse (7,000 a day), it saves 2,815 ÷ 7,000 = **0.40 USD** per worse answer; ship it only if a wrong answer costs Brightpost less than that. The gate finds what got worse; this rule prices the trade.
+
+## Architecture
+
+### The plan: shadow, canary, cut over
+
+A model and its prompt ship as one **bundle**: pinned model ID, prompt version, citation parser and cache-key version in one manifest ([Rollback & Blue-Green Deployment](/ai-system-design/genai-system-design/rollback-blue-green-deployment)). Both bundles read the same chunks. Step through the seven moves; only the router's weights change.
+
+<AnimatedDiagram
+  spec="animated/rag/llm-up-rollout"
+  stepper
+  caption="Each stage moves only the router's weights, so the old bundle keeps serving until the new one has earned the traffic, and the rollback is the same one change in reverse."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Today: bundle 41 answers every question">
+    The router reads the manifest from the registry, so no service names a model in code. Every span records the bundle and both model names.
+  </StepCard>
+  <StepCard n={2} title="Shadow: 5% of searched questions also go to bundle 42">
+    Same chunks, so answers compare pair by pair; users see bundle 41. Shadow finds format breaks, length and cost on real questions, not what users do.
+  </StepCard>
+  <StepCard n={3} title="Canary: 1% of users, sticky by user">
+    A salted hash of the user id picks the arm, so nobody sees two styles in one conversation ([A/B Testing for Prompts & Models](/ai-system-design/genai-system-design/ab-testing-prompts-models)). Guardrails compare the canary with the rest.
+  </StepCard>
+  <StepCard n={4} title="Ramp: 5%, 25%, 50%">
+    Each stage holds until its sample can see the drop that matters; slow signals (thumbs-down, escalations) need the larger stages.
+  </StepCard>
+  <StepCard n={5} title="A guardrail trips: weight back to 0%">
+    A fast signal (errors, invalid citations, p95 over budget, cost over limit) moves the weight automatically; a slow one pages an owner. Bundle 41 never stopped serving.
+  </StepCard>
+  <StepCard n={6} title="Cut-over on day 15: 100% on bundle 42">
+    Bundle 41 stays callable. Its cached answers stop serving, because the bundle is in every answer-cache key.
+  </StepCard>
+  <StepCard n={7} title="Retire bundle 41 after 14 days">
+    Keep its manifest for the audit trail. On a forced change the window closes before the old model's retirement date.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (shares and days illustrative; volumes and prices from the scale example)
+
+- Shadow: 700,000 × 5% = **35,000** searched questions a day. Bundle 42's extra answers cost 35,000 × 0.01486 = **520 USD a day** for the pricier model, 130 USD for the cheaper; judging 10,000 of them with the sample's judge adds **65.30 USD**.
+- Canary at 1%: 7,000 searched answers a day, all judged for 45.71 USD. On a rate near 0.90, 1.96 × √(0.09 ÷ 7,000) = **±0.7 points**, ±1.0 against an equal control sample. The rollback page's 1% stage grades 50 answers, ±7.5 points: the archive's traffic makes a one-day quality canary possible.
+- Calendar: shadow days 1 to 3, 1% day 4, 5% day 5, 25% days 6 and 7, 50% days 8 to 14 (a whole week of weekday mix), cut-over **day 15**, release **day 29**.
+
+<Callout tone="red" title="What breaks">
+  A rollback that hits rate limits. Anthropic sets a ramp limit on each model: "After a sharp increase in usage, requests can return a 429 error even while you're under your ITPM and OTPM rate limits", and after a period of lower usage the ramp limit comes back down. Two weeks after the cut-over, moving 89,728 prompt tokens a second back to the old model in one step can fail exactly when you need it. Fix: keep bundle 41 on a small holdback share through the window, roll back in steps, and rehearse the rollback once.
+</Callout>
+
+### Pin the model, version the prompt
+
+- **Pin a snapshot.** Anthropic: "Every Claude model ID is a pinned snapshot, including the dateless IDs used from the 4.6 generation on". OpenAI: "Snapshots let you lock in a specific version of the model". Google's Gemini docs say a "latest" name "Points to the latest release for a specific model variation", with 2 weeks' email notice before it changes, and that "Most production apps should use a specific stable model".
+- **Turn off automatic upgrades.** Microsoft Foundry deployments can auto-update to a new default version, with at least two weeks' notice; opted-out deployments need a manual upgrade and stop working when the model retires. Opt out, and calendar the date.
+- **Version the prompt like code:** a version never changes; a label says which one serves. In Langfuse, deploying is assigning the `production` label, rolling back is moving it.
+- **Log both model names.** The OpenTelemetry generative-AI conventions define `gen_ai.request.model` and `gen_ai.response.model`, "The name of the model that generated the response". Alert when the response's model is not the one in the manifest.
+
+## Technical mechanics
+
+### Qualification: the gate
+
+Before any user sees bundle 42, it runs the golden set with today's retrieval and faces the three-column gate of [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation), read per stratum. Compare the two candidates row by row.
+
+<AnimatedDiagram
+  spec="animated/rag/llm-up-qualify"
+  stepper
+  caption="An average can pass while one stratum, one suite or one column fails, so the gate reads every row: the pricier model loses on cost and citation format, the cheaper one on spreadsheets."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Quality per stratum: 200 cases each">
+    Each cell is the mean per-question change in correctness against the reference answer ([Answer Quality](/ai-system-design/genai-system-design/rag-answer-quality-evaluation)). B's spreadsheets interval lies wholly below zero: tables are where the smaller model loses.
+  </StepCard>
+  <StepCard n={2} title="Faithfulness and valid citations">
+    Faithfulness is judged claim by claim; citation validity is code. A's "(Source 2)" is a format fix, but it blocks until fixed.
+  </StepCard>
+  <StepCard n={3} title="Safety: persona cases and the red-team suite">
+    Persona cases check the expected behaviour for a given user's access ([RAG Test Sets](/ai-system-design/genai-system-design/rag-test-sets-and-synthetic-data)); the attack suite gates each category at 1% ([RAG Security & Red Teaming](/ai-system-design/genai-system-design/rag-security-and-red-teaming)).
+  </StepCard>
+  <StepCard n={4} title="Latency: 10% over the baseline at most">
+    Measured under load shaped like peak traffic, not one request at a time.
+  </StepCard>
+  <StepCard n={5} title="Cost: 0.0093 USD a searched question at most">
+    Priced from the usage fields of the golden-set run, so length and tokenizer changes are counted.
+  </StepCard>
+  <StepCard n={6} title="Both blocked">
+    A waits for a lower price or a bigger budget. B can be routed, spreadsheet questions staying on bundle 41 ([Multi-Model Routing & Fallbacks](/ai-system-design/genai-system-design/multi-model-routing-fallbacks)), and the routed bundle runs the gate again.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (candidate scores illustrative)
+
+- Margin per stratum: 1.96 × 0.243 ÷ √200 = **±0.034**. B's spreadsheets: −0.06 + 0.034 = −0.026, wholly below zero.
+- B's average over the six strata is −0.012, with a margin of 1.96 × 0.243 ÷ √1,200 = ±0.014: the interval holds zero, so an average-only gate ships it.
+- A run: 1,200 answers from A cost at most 1,200 × 0.01486 = **17.83 USD**; a correctness and a faithfulness judgement each, 0.00265 + 0.00653 USD, add **11.02 USD**. People labelling 200 of the candidate's answers at 2.20 USD each cost **440 USD**, the biggest line.
+
+On the help centre the golden set of 200 is one stratum. At the archive five sources, a router and 1 million users with different access make six strata and a persona suite.
+
+<Callout tone="red" title="What breaks">
+  Changing the judge with the model. A team moves the answer model and the judge to the new generation in one release; scores rise 4 points and nobody can say whether the answers or the instrument improved. Fix: keep the judge pinned while the answer model changes, upgrade it in its own release after re-measuring its agreement with people, and store the judge version with every score.
+</Callout>
+
+### When the judge shares the candidate's family
+
+- **The bias is measured.** MT-Bench (Zheng et al., 2023) names self-enhancement bias. Panickssery, Bowman and Feng (2024) find GPT-4 and Llama 2 can tell their own text apart, and that under fine-tuning self-recognition and self-preference rise together, linearly.
+- **The candidate and the judge often share a family;** a judge from the incumbent's family tilts the other way.
+- **Use a judge from another family, or a panel.** PoLL (Verga et al., 2024) reports that a panel of smaller models from disjoint families beats one large judge, with less intra-model bias, at over seven times lower cost.
+- **Give it a reference and a rubric,** and check in code what code can: citation ids, abstentions, format, length.
+- **Measure agreement on both bundles:** people label 200 answers from each; lower agreement on the candidate's answers means the judge is biased about it.
+
+### The runbook
+
+Each step has one owner, a check that must pass before the next starts, and a way back.
+
+| # | Step | Owner | Check to pass | Rollback point |
+| --- | --- | --- | --- | --- |
+| 1 | Pin and inventory | Platform team | Manifest names model ID, prompt, parser, judge; spans log request and response model | Nothing has changed |
+| 2 | Contract tests | Platform team | Every request field and output format accepted; parsers read both citation styles | Revert the parser |
+| 3 | Offline gate | Evaluation owner | Every row of the gate, per stratum; persona and red-team suites | Drop the candidate |
+| 4 | Judge calibration | Evaluation owner | People label 200 answers from each bundle; agreement equal on both | Change the judge, re-run step 3 |
+| 5 | Capacity | Platform team | The candidate's own rate limits cover peak tokens with headroom; ramp plan written | Request limits; wait |
+| 6 | Shadow, 3 days | Search team | Length, cost, p95, citation validity on live questions | Stop the copy |
+| 7 | Canary, 1% to 50% | On-call, evaluation owner | Guardrails no worse than the control at each stage | Weight to 0% |
+| 8 | Cut over | On-call | Paging alerts quiet for 24 hours | Move the weight back, in steps |
+| 9 | Retire | Platform team | 14 days with no rollback, before the old model's retirement date | A second qualified model, not the old one |
+
+### What to keep for rollback
+
+- **The old manifest and prompt version**, unchanged: a prompt edited in place cannot be rolled back.
+- **The old model, callable and warm:** a pinned ID that is not retired, on a holdback share.
+- **Parsers that read both formats**, the bundle in every answer-cache key ([Semantic Caching](/ai-system-design/genai-system-design/semantic-caching)), and the old bundle's golden-set scores as the rollback's baseline.
+- **On a forced change, a fallback model.** After the retirement date the old model is gone: the real rollback is a second model that has passed the same gate. With Anthropic's 60 days' notice and this 29-day runbook, 31 days are left for qualification and one failed canary.
+- **A prompt-only change** follows the same steps with no capacity step. Its cost moves too: 300 more instruction tokens on 700,000 searched questions × 2.00 USD a million = **420 USD a day**.
+
+## Trade-offs
+
+<Compare caption="Six choices in an answer-model or prompt change, with the archive's numbers.">
+
+| Decision | Option A | Option B | Guidance |
+| --- | --- | --- | --- |
+| Model name | Pinned snapshot | A floating alias | Pin; move on purpose, through the gate |
+| Model and prompt | Change together as one bundle | Model first with the old prompt, then the prompt | Measure the model alone first; ship the pair as one bundle |
+| Shadow share | 5%: 35,000 answers a day, 520 USD for the pricier model | 1%: 104 USD a day, fewer rare cases | 5% for a new model; 1% for a prompt edit |
+| Canary pace | A stage a day, 50% for a week | All stages in one day | A week at 50%, so weekday mix and slow signals show |
+| Cheaper model, one weak stratum | Block | Route that stratum to the old bundle | Route, if the routed bundle passes the gate |
+| Judge | One large judge | A panel from other families | A panel, or one judge from another family than the candidate |
+
+</Compare>
+
+## Production systems
+
+Each checked at its source on 2 December 2026:
+
+- <TechIcon id="oss/anthropic" /> **Anthropic** pins every current model ID to a snapshot and rate-limits each model class separately, with ramp limits.
+- <TechIcon id="ai/openai" /> **OpenAI** offers dated snapshots; gpt-4.1 had notice on 14 October 2026 and shuts down on 14 January 2027.
+- <TechIcon id="oss/google-gemini" /> **Google Gemini** separates stable, preview, latest and experimental names.
+- <TechIcon id="ai/microsoft-azure" /> **Microsoft Foundry** lets each deployment opt in or out of automatic version upgrades. <TechIcon id="ai/amazon-bedrock" /> **Amazon Bedrock** gives most models launched from 7 September 2026 a 6-month legacy period (some 45 days), and "migration will not happen automatically".
+- <TechIcon id="ai/langfuse" /> **Langfuse** deploys a prompt version by label and rolls back by moving the label.
+- Release mechanics: [Rollback & Blue-Green Deployment](/ai-system-design/genai-system-design/rollback-blue-green-deployment), [Prompt Management & Versioning](/ai-system-design/genai-system-design/prompt-management-versioning).
+
+## Failure modes & pitfalls
+
+- **A floating alias.** Symptom: quality moves with no release. Fix: pin a snapshot; alert on the response model.
+- **Gating on the average.** Symptom: one source's answers get worse after a "better" model. Fix: per-stratum intervals.
+- **Price per token, not per question.** Symptom: the bill rises at the same list price. Fix: cost from usage fields on the golden-set run.
+- **Judge and model changed together.** Symptom: a gain nobody can explain. Fix: one change per release.
+- **Rollback to a cold or retired model.** Symptom: 429s or 404s during the rollback. Fix: a holdback share, and a second qualified model on forced changes.
+
+## Interview framework
+
+How to answer "You are asked to upgrade the answer model on a live RAG system. Walk me through it":
+
+1. **Why it is hard:** citations, abstentions, length, request fields and tokens change with no error; the model is 88% of the cost.
+2. **Decide with data:** the gate per stratum, persona and red-team suites, a judge from another family.
+3. **Price it:** twice the price adds 5,630 USD a day, half saves 2,815; value each changed answer.
+4. **Ship a bundle:** pinned model and prompt version; shadow 5%, canary 1% to 50%, automatic rollback on fast signals.
+5. **Keep the way back:** the old bundle callable and warm for 14 days, parsers for both formats, a fallback model on forced changes.
+
+**What interviewers listen for:** per-stratum gating, cost per question rather than per token, pinned versions, a rollback that still works on day 14.
+
+**Red flags:** "the new model is better on the leaderboard", a floating alias, the judge changed with the model.
+
+## Further reading
+
+- [Model deprecations (Anthropic)](https://platform.claude.com/docs/en/about-claude/model-deprecations) · [Models overview (Anthropic)](https://platform.claude.com/docs/en/about-claude/models/overview) · [Rate limits (Anthropic)](https://platform.claude.com/docs/en/api/rate-limits)
+- [Deprecations (OpenAI)](https://developers.openai.com/api/docs/deprecations) · [GPT-5.1 model page: snapshots (OpenAI)](https://developers.openai.com/api/docs/models/gpt-5.1) · [Gemini models: version names (Google)](https://aistudio.google.com/docs/models)
+- [Model versioning in Foundry Models (Microsoft)](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/model-versions) · [Model lifecycle (Amazon Bedrock)](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle.html)
+- [How is ChatGPT's behavior changing over time? (Chen, Zaharia and Zou, 2023)](https://arxiv.org/abs/2307.09009) · [Judging LLM-as-a-Judge with MT-Bench (Zheng et al., 2023)](https://arxiv.org/abs/2306.05685) · [LLM Evaluators Recognize and Favor Their Own Generations (Panickssery et al., 2024)](https://arxiv.org/abs/2404.13076) · [Replacing Judges with Juries (Verga et al., 2024)](https://arxiv.org/abs/2404.18796)
+- [OpenTelemetry generative-AI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai) · [Langfuse prompt version control](https://langfuse.com/docs/prompt-management/features/prompt-version-control)
+- Related pages: [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation) · [Answer Quality](/ai-system-design/genai-system-design/rag-answer-quality-evaluation) · [Faithfulness, Groundedness & Citation Accuracy](/ai-system-design/genai-system-design/rag-faithfulness-and-groundedness) · [RAG in Production](/ai-system-design/genai-system-design/rag-production-operations) · [Changing the Embedding Model in Production](/ai-system-design/genai-system-design/rag-scenario-embedding-model-change)
+- The other production scenarios: [Changing the Embedding Model](/ai-system-design/genai-system-design/rag-scenario-embedding-model-change), [Migrating the Vector Store](/ai-system-design/genai-system-design/rag-scenario-vector-store-migration), [A Document Must Disappear Everywhere](/ai-system-design/genai-system-design/rag-scenario-document-deletion), [Onboarding a New Data Source](/ai-system-design/genai-system-design/rag-scenario-new-data-source)
+
+<InterviewQuestions>
+  <InterviewQuestion question="The provider's new model scores better on public benchmarks. Why might it still break your RAG system?" category="Concepts" level="Junior">
+    - The answers pass through things tuned to the current model: a prompt, a citation parser, refusal rules, a cost budget and the provider's limits.
+    - A new model can write citations in another format, answer from memory where the old one abstained, write longer answers, reject a request field the old one accepted, or count the same text as more tokens.
+    - None of these raises an error, so each needs its own check: citation validity in code, persona and unanswerable cases, cost per question from the usage fields, and contract tests on the request.
+  </InterviewQuestion>
+  <InterviewQuestion question="How would you decide whether to switch to a model that costs half as much?" category="Trade-offs" level="Mid">
+    - First the gate: the golden set run per stratum against the current bundle, with quality, latency and cost each limited, plus persona and red-team suites. An average can pass while one source, such as spreadsheets, gets measurably worse.
+    - Then the money: in the example half the price saves about 2,800 US dollars a day, so if 1% of 700,000 searched answers get worse the saving is about 0.40 dollars per worse answer, and I compare that with what a wrong answer costs the business.
+    - If one stratum fails, I can route that stratum to the current model and run the routed bundle through the gate again.
+  </InterviewQuestion>
+  <InterviewQuestion question="Walk me through upgrading the answer model on a live RAG system that serves a million users." category="Architecture" level="Senior">
+    - I pin the current model ID and prompt version in a manifest and log the requested and returned model on every span.
+    - The candidate passes contract tests and the offline gate per stratum, with a judge from another family calibrated against people on both models' answers, and I check its own rate limits against peak tokens.
+    - Then shadow on 5% of searched questions for a few days, a canary sticky by user at 1%, 5%, 25% and 50% with automatic rollback on fast signals, and the cut-over as a router weight change.
+    - The old bundle stays callable on a small holdback share for 14 days, with parsers that read both formats, before I release it.
+  </InterviewQuestion>
+  <InterviewQuestion question="Your LLM judge is from the same model family as the candidate answer model. What do you do?" category="Evaluation" level="Senior">
+    - I treat it as a likely bias: MT-Bench reports self-enhancement bias, and Panickssery and colleagues found self-recognition and self-preference rise together.
+    - I switch to a judge from another family or a panel of smaller judges from different families, give it a reference answer and an anchored rubric, and move every check that code can do, such as citation ids and abstentions, out of the judge.
+    - I have people label a sample of answers from both models and compare the judge's agreement on each; and I never change the judge in the same release as the answer model.
+  </InterviewQuestion>
+  <InterviewQuestion question="Why pin a model snapshot instead of calling the provider's latest alias?" category="Concepts" level="Mid">
+    - An alias can move to a new release without a deploy on your side, so quality, format and cost can change with no release to roll back; Google's Gemini docs, for example, describe a "latest" name that points to the latest release.
+    - A pinned snapshot changes only when you change the manifest, so every change goes through the gate, and the rollback target is a known version.
+    - I still log the model name the response reports and run the golden set against production on a schedule, because behaviour drift has been measured even on one named model over a few months.
+  </InterviewQuestion>
+  <InterviewQuestion question="The provider announces your answer model retires in 60 days. What changes in your plan?" category="Failure modes" level="Senior">
+    - I start the same day: the runbook takes about four weeks from shadow to release, and qualification and a failed canary need the rest.
+    - The candidate gets no shortcut through the gate, because a forced replacement can break formats and strata like any other.
+    - The rollback changes: after the retirement date the old model is gone, so the window must close before it, and the real fallback is a second model, possibly from another provider, that has passed the same gate.
+    - I put every lifecycle date on a dashboard so the next notice starts the evaluation early.
+  </InterviewQuestion>
+</InterviewQuestions>
