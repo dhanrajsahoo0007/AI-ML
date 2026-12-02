@@ -1,0 +1,24 @@
+- target: puzzles
+  forbid: { staging: [on, hidden], production: [on, hidden] }
+  reason: "Fixture: parked section"
+  exit: ["Rewritten"]
+  owner: fixture
+  since: 2026-12-01
+- target: alpha/drafts
+  forbid: { production: [on, hidden] }
+  reason: "Fixture: parked hub"
+  exit: ["Reviewed"]
+  owner: fixture
+  since: 2026-12-01
+- target: letters
+  forbid: { production: [on] }
+  reason: "Fixture: newsletter not ready"
+  exit: ["Mail authenticated"]
+  owner: fixture
+  since: 2026-12-01
+- target: feature:paywall
+  forbid: { production: [on] }
+  reason: "Fixture: seller identity missing"
+  exit: ["Business identity filled"]
+  owner: fixture
+  since: 2026-12-01

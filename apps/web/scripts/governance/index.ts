@@ -32,7 +32,8 @@ export function parseArgs(argv: string[]): CliArgs | string {
   const args: CliArgs = { mode: "pr", only: null, json: null, updateBaseline: false, allowGrow: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    const [name, inline] = arg.startsWith("--") && arg.includes("=") ? arg.split(/=(.*)/s, 2) : [arg, undefined];
+    const eq = arg.startsWith("--") ? arg.indexOf("=") : -1;
+    const [name, inline] = eq === -1 ? [arg, undefined] : [arg.slice(0, eq), arg.slice(eq + 1)];
     const value = () => {
       const v = inline ?? argv[++i];
       if (v === undefined || v === "") throw new Error(`${name} needs a value`);
