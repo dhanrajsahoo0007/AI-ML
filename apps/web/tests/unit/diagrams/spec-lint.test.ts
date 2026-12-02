@@ -146,11 +146,13 @@ describe("lintSpec: architecture", () => {
 });
 
 describe("lintSpec: product logos", () => {
-  it("accepts a logo from assets/logos/tech and starts the text after its tile", () => {
+  it("accepts a logo from assets/logos/tech or a known brand without a file, and keeps room for the tile", () => {
     const problems = lintSpec(
       with_({
         nodes: [
+          // Qdrant is a brand shown by name only (governance/logo-verdicts.yaml, no file); Redis has a file.
           { id: "a", label: "Vector DB", sub: "Qdrant", icon: "logo:oss/qdrant", x: 100, y: 100, w: 140 },
+          { id: "r", label: "Cache", sub: "Redis", icon: "logo:oss/redis", x: 260, y: 160, w: 140, step: 2 },
           // The same label without room for the tile: 120 − 52 − 2 leaves 66.
           { id: "b", label: "Vector database", icon: "logo:ai/openai", x: 400, y: 100, w: 120, step: 2 },
         ],
@@ -170,8 +172,8 @@ describe("lintSpec: product logos", () => {
       })
     );
     expect(problems).toEqual([
-      'node "a": unknown logo "logo:oss/no-such-product" (no assets/logos/tech/oss/no-such-product.svg)',
-      'node "b": unknown logo "logo:qdrant" (no assets/logos/tech/qdrant.svg)',
+      'node "a": unknown logo "logo:oss/no-such-product" (no assets/logos/tech/oss/no-such-product.svg and no such brand)',
+      'node "b": unknown logo "logo:qdrant" (no assets/logos/tech/qdrant.svg and no such brand)',
       'node "c": logos only draw on card nodes, not glyph nodes',
     ]);
   });
@@ -210,7 +212,7 @@ describe("lintSpec: product logos", () => {
       'shape "a": label "Elasticsearch or OpenSearch" is 85px wider than its box',
       'shape "b": a logo needs a box at least 44px tall',
       'shape "c": icon must be a logo, "logo:<vendor>/<slug>"',
-      'shape "d": unknown logo "logo:oss/nope" (no assets/logos/tech/oss/nope.svg)',
+      'shape "d": unknown logo "logo:oss/nope" (no assets/logos/tech/oss/nope.svg and no such brand)',
       'shape "t": logos only draw on boxes and cells',
     ]);
   });

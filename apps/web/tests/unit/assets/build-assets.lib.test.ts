@@ -4,14 +4,18 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   assertNoLeaks,
+  brandNamesModule,
   checkAssets,
+  checkLogoRefs,
   contentHash,
   findRefs,
   generatedModules,
   indexAssets,
   isPublic,
   optimizeSvg,
+  nameOnlyLogos,
   publishAssets,
+  scanLogoRefs,
   scanUsage,
   svgSize,
   usedByOf,
@@ -31,6 +35,24 @@ const LICENSES = `mit-pack:
   attribution: Icons from Some pack (MIT).
 `;
 
+// A logo verdict register (governance/logo-verdicts.yaml): Acme's logo may be shown, Globex's may not.
+const VERDICTS = `acme:
+  name: Acme
+  verdict: ok
+  basis: vendor-terms
+  evidence: https://example.com/brand
+  checkedOn: 2026-12-02
+  checkedBy: test
+  assetIds: [logos/companies/acme]
+globex:
+  name: Globex Cloud
+  verdict: needs-permission
+  evidence: null
+  checkedOn: "2026-12-02"
+  checkedBy: test
+  assetIds: [logos/tech/oss/globex, logos/systems/globex]
+`;
+
 const tmpDirs: string[] = [];
 afterEach(() => {
   for (const d of tmpDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
@@ -40,12 +62,17 @@ afterEach(() => {
 function fixture(files: Record<string, string | Buffer>) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "assets-test-"));
   tmpDirs.push(dir);
-  for (const [rel, body] of Object.entries({ "assets/LICENSES.yaml": LICENSES, ...files })) {
+  const all = { "assets/LICENSES.yaml": LICENSES, "governance/logo-verdicts.yaml": VERDICTS, ...files };
+  for (const [rel, body] of Object.entries(all)) {
     fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
     fs.writeFileSync(path.join(dir, rel), body);
   }
   return dir;
 }
+
+/** indexAssets over a fixture, with the fixture's own verdict register. */
+const indexOf = (dir: string) =>
+  indexAssets(path.join(dir, "assets"), dir, path.join(dir, "governance/logo-verdicts.yaml"));
 
 const SVG = (body = '<path d="M0 0h10v10H0z"/>', attrs = "") =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"${attrs}>${body}</svg>`;
@@ -130,9 +157,9 @@ describe("indexAssets + checkAssets", () => {
       "assets/diagrams/svg/sd/cap.svg": SVG(),
       "assets/diagrams/svg/sd/cap.meta.yaml": "alt: A triangle\ncaption: CAP\ntags: [cap]\n",
       "assets/logos/companies/acme.svg": SVG('<circle r="5"/>'),
-      "assets/logos/companies/acme.meta.yaml": "source: mit-pack\n",
+      "assets/logos/companies/acme.meta.yaml": "source: mit-pack\nbrand: acme\n",
     });
-    const index = indexAssets(path.join(dir, "assets"), dir);
+    const index = indexOf(dir);
     expect(index.problems).toEqual([]);
     const cap = index.assets.get("diagrams/svg/sd/cap")!;
     expect(cap).toMatchObject({
@@ -165,7 +192,7 @@ describe("indexAssets + checkAssets", () => {
       "assets/logos/tech/aws/unknown.svg": SVG('<rect width="4"/>'),
       "assets/logos/tech/aws/unknown.meta.yaml": "source: nowhere\n",
     });
-    const index = indexAssets(path.join(dir, "assets"), dir);
+    const index = indexOf(dir);
     const errors = messages(checkAssets(index, []));
     const has = (text: string) =>
       expect(
@@ -190,7 +217,7 @@ describe("indexAssets + checkAssets", () => {
       "assets/diagrams/svg/sd/pro.meta.yaml": "alt: x\naccess: premium\n",
       "assets/downloads/sheet.pdf": "%PDF-1.4",
     });
-    const index = indexAssets(path.join(dir, "assets"), dir);
+    const index = indexOf(dir);
     const errors = messages(
       checkAssets(index, [
         ref("images/missing", page("/a")),
@@ -215,11 +242,139 @@ describe("indexAssets + checkAssets", () => {
       "assets/brand/logo.svg": SVG('<rect width="7"/>'),
       "assets/brand/logo.meta.yaml": "alt: Logo\n",
       "assets/logos/companies/acme.svg": SVG('<rect width="8"/>'),
-      "assets/logos/companies/acme.meta.yaml": "source: mit-pack\n",
+      "assets/logos/companies/acme.meta.yaml": "source: mit-pack\nbrand: acme\n",
     });
-    const index = indexAssets(path.join(dir, "assets"), dir);
+    const index = indexOf(dir);
     expect(messages(checkAssets(index, []), "warning")).toEqual(["images/a/unused is not used by any page"]);
     expect(usedByOf(index.assets, []).get("logos/companies/acme")).toEqual(["code:src/lib/company-logos.ts"]);
+  });
+});
+
+describe("the logo rule (governance/logo-verdicts.yaml)", () => {
+  it("reads the register and lists the brands shown by name only", () => {
+    const dir = fixture({
+      "assets/logos/companies/acme.svg": SVG(),
+      "assets/logos/companies/acme.meta.yaml": "source: mit-pack\nbrand: acme\n",
+    });
+    const index = indexOf(dir);
+    expect(index.problems).toEqual([]);
+    expect(Object.keys(index.brands)).toEqual(["acme", "globex"]);
+    expect(index.assets.get("logos/companies/acme")!.brand).toBe("acme");
+    expect([...nameOnlyLogos(index)]).toEqual([
+      ["logos/tech/oss/globex", "Globex Cloud"],
+      ["logos/systems/globex", "Globex Cloud"],
+    ]);
+  });
+
+  it("treats a missing register as empty", () => {
+    const dir = fixture({});
+    const index = indexAssets(path.join(dir, "assets"), dir, path.join(dir, "governance/none.yaml"));
+    expect(index.brands).toEqual({});
+    expect(nameOnlyLogos(index).size).toBe(0);
+  });
+
+  it("rejects a register entry that breaks the schema", () => {
+    const dir = fixture({
+      "governance/logo-verdicts.yaml": `${VERDICTS}initech:
+  name: Initech
+  verdict: ok
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: test
+  assetIds: [logos/companies/initech]
+`,
+    });
+    const errors = messages(indexOf(dir).problems);
+    expect(
+      errors.some((e) => e.includes("basis") && e.includes("required when verdict is ok")),
+      errors.join("\n")
+    ).toBe(true);
+  });
+
+  it("rejects an asset ID listed under two brands", () => {
+    const dir = fixture({
+      "governance/logo-verdicts.yaml": `${VERDICTS}initech:
+  name: Initech
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: test
+  assetIds: [logos/companies/acme]
+`,
+    });
+    expect(messages(indexOf(dir).problems)).toEqual(["logos/companies/acme is listed under both acme and initech"]);
+  });
+
+  it("fails a logo file whose brand is missing, unknown, not ok or not listing the ID; glyph marks need none", () => {
+    const dir = fixture({
+      "assets/logos/companies/nobrand.svg": SVG('<rect width="1"/>'),
+      "assets/logos/companies/nobrand.meta.yaml": "source: mit-pack\n",
+      "assets/logos/companies/typo.svg": SVG('<rect width="2"/>'),
+      "assets/logos/companies/typo.meta.yaml": "source: mit-pack\nbrand: acmee\n",
+      "assets/logos/tech/oss/globex.svg": SVG('<rect width="3"/>'),
+      "assets/logos/tech/oss/globex.meta.yaml": "source: mit-pack\nbrand: globex\n",
+      "assets/logos/tech/oss/acme.svg": SVG('<rect width="4"/>'),
+      "assets/logos/tech/oss/acme.meta.yaml": "source: mit-pack\nbrand: acme\n",
+      "assets/logos/systems/queue.svg": SVG('<rect width="5"/>'),
+      "assets/logos/systems/queue.meta.yaml": "source: original\ntags: [glyph-mark]\n",
+    });
+    const errors = messages(checkAssets(indexOf(dir), []));
+    expect(errors).toEqual([
+      "logos/companies/nobrand: brand logos need `brand: <key>` in a sidecar, a key from governance/logo-verdicts.yaml",
+      'logos/companies/typo: brand "acmee" is not a key in governance/logo-verdicts.yaml',
+      'logos/tech/oss/acme: add this ID to assetIds of "acme" in governance/logo-verdicts.yaml',
+      'logos/tech/oss/globex: brand "globex" is needs-permission in governance/logo-verdicts.yaml; delete the logo ' +
+        "file and its sidecar (pages then show the name), or record the permission there first",
+    ]);
+  });
+
+  it("accepts <TechIcon> on a known brand without a file and still fails an unknown ID", () => {
+    const dir = fixture({});
+    const errors = messages(
+      checkAssets(indexOf(dir), [
+        ref("logos/tech/oss/globex", page("/a"), "TechIcon"),
+        ref("logos/tech/oss/nope", page("/a"), "TechIcon"),
+        ref("logos/systems/globex", page("/a"), "Img"),
+      ])
+    );
+    expect(errors).toEqual([
+      "<TechIcon>: unknown asset logos/tech/oss/nope",
+      "<Img> can't show logos/systems/globex (a brand shown by name only, see governance/logo-verdicts.yaml)",
+    ]);
+  });
+
+  it("checks frontmatter and <ModelCard> logo IDs: a file or a known brand passes, anything else fails", () => {
+    const dir = fixture({
+      "assets/logos/companies/acme.svg": SVG(),
+      "assets/logos/companies/acme.meta.yaml": "source: mit-pack\nbrand: acme\n",
+      "content/cs/globex.mdx":
+        "---\ntitle: Globex\nlogo: systems/globex\nmodelledOn: [tech/oss/globex, tech/oss/initech]\n---\n\nBody\n",
+      "content/cs/index.mdx":
+        '# Hub\n\n<ModelCard title="A" icon="x" description="d" href="/a" logo="companies/acme" />\n' +
+        '<ModelCard\n  title="B"\n  logo="systems/nope"\n/>\n',
+    });
+    const refs = scanLogoRefs(path.join(dir, "content"), dir);
+    expect(refs.map((r) => [r.field, r.id, r.file, r.line])).toEqual([
+      ["logo", "logos/systems/globex", "content/cs/globex.mdx", 3],
+      ["modelledOn", "logos/tech/oss/globex", "content/cs/globex.mdx", 4],
+      ["modelledOn", "logos/tech/oss/initech", "content/cs/globex.mdx", 4],
+      ["<ModelCard logo>", "logos/companies/acme", "content/cs/index.mdx", 3],
+      ["<ModelCard logo>", "logos/systems/nope", "content/cs/index.mdx", 4],
+    ]);
+    expect(messages(checkLogoRefs(indexOf(dir), refs))).toEqual([
+      "modelledOn: unknown logo tech/oss/initech (no file in assets/logos and no brand in governance/logo-verdicts.yaml)",
+      "<ModelCard logo>: unknown logo systems/nope (no file in assets/logos and no brand in governance/logo-verdicts.yaml)",
+    ]);
+  });
+
+  it("generates src/lib/brand-names.ts from the brands shown by name only", () => {
+    const dir = fixture({});
+    const index = indexOf(dir);
+    const mod = generatedModules(index, dir).find((g) => g.file === "src/lib/brand-names.ts")!;
+    expect(mod.content).toBe(brandNamesModule(nameOnlyLogos(index)));
+    expect(mod.content).toContain(
+      '  "logos/systems/globex": "Globex Cloud",\n  "logos/tech/oss/globex": "Globex Cloud",\n'
+    );
   });
 });
 

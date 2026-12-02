@@ -7,7 +7,8 @@ import { LayoutDiagram } from "@/components/diagrams/layout-diagram.client";
 import type { DiagramSpec, LayoutSpec } from "@/components/diagrams/types";
 import { renderHtml } from "../render-html";
 
-// Product logos in diagram nodes (`icon: "logo:<vendor>/<slug>"`). The asset manifest is a build output that unit
+// Product logos in diagram nodes (`icon: "logo:<vendor>/<slug>"`). Brands we may not show (no file; listed in
+// governance/logo-verdicts.yaml, read through the generated src/lib/brand-names.ts) draw the label only. The asset manifest is a build output that unit
 // tests do not have, so the wrapper's manifest reads are replaced by a fake: every logos/tech id resolves to a small
 // marked SVG unless the test lists it as missing.
 const manifest = vi.hoisted(() => ({ missing: new Set<string>() }));
@@ -61,9 +62,14 @@ describe("logos in architecture nodes", () => {
     expect(db(html)).toBe(db(without));
   });
 
-  it("shows the product's initials when the renderer gets no markup for the logo", () => {
+  it("draws the label only, centred, when the renderer gets no markup for the logo (a brand shown by name)", () => {
     const html = renderToStaticMarkup(createElement(AnimatedDiagram, { spec }));
-    expect(html).toMatch(/data-logo="oss\/qdrant"><rect[^>]*><\/rect><text[^>]*>QD<\/text>/);
+    const node = html.match(/<g[^>]*data-node="vec"[\s\S]*?<\/text><\/g><\/g>/)?.[0] ?? "";
+    expect(node).not.toContain("data-logo");
+    expect(node).not.toContain("#ffffff");
+    // No tile and no icon spot: the text centres on the node (x 100) as on a node without an icon.
+    expect(node).toMatch(/<text x="100" y="97" text-anchor="middle"[^>]*>Vector DB<\/text>/);
+    expect(node).toMatch(/<text x="100" y="113" text-anchor="middle"[^>]*>Qdrant<\/text>/);
   });
 });
 
@@ -89,30 +95,47 @@ describe("logos in layout boxes", () => {
     expect(html).toMatch(/<text x="134" y="36.5" text-anchor="middle"[^>]*>PostgreSQL<\/text>/);
     expect(html).toMatch(/<text x="305" y="36.5" text-anchor="middle"[^>]*>Files<\/text>/);
   });
+
+  it("draws the label only, centred in the whole box, when the logo has no markup", () => {
+    const html = renderToStaticMarkup(createElement(LayoutDiagram, { spec: layout }));
+    expect(html).not.toContain("data-logo");
+    // The box runs 10..210, so the text centres on 110 as on a box without a logo.
+    expect(html).toMatch(/<text x="110" y="36.5" text-anchor="middle"[^>]*>PostgreSQL<\/text>/);
+  });
 });
 
 describe("Diagram wrapper resolves logos from the asset manifest", () => {
-  it("inlines each logo a spec uses into the server render (architecture)", async () => {
+  it("inlines each logo with a file into the server render and leaves brands shown by name out (architecture)", async () => {
     const html = await renderHtml(createElement(Diagram, { name: "rag/stack-layers" }));
-    expect(html).toContain('data-logo="oss/qdrant"');
-    expect(html).toContain('data-test-logo="logos/tech/oss/qdrant"');
-    expect(html).toContain('data-test-logo="logos/tech/ai/openai"');
+    // Redis and LangChain have files; Qdrant and OpenAI are brands we may not show (governance/logo-verdicts.yaml).
+    expect(html).toContain('data-test-logo="logos/tech/oss/redis"');
+    expect(html).toContain('data-test-logo="logos/tech/oss/langchain"');
+    expect(html).not.toContain('data-logo="oss/qdrant"');
+    expect(html).not.toContain("logos/tech/ai/openai");
     // Glyph nodes beside them keep their drawings.
     expect(html).toContain('data-node="parse"');
   });
 
   it("inlines logos for layout specs too", async () => {
     const html = await renderHtml(createElement(Diagram, { name: "rag/stack-reference" }));
-    expect(html).toContain('data-test-logo="logos/tech/oss/postgresql"');
+    expect(html).toContain('data-test-logo="logos/tech/oss/langchain"');
+    expect(html).not.toContain('data-logo="oss/postgresql"');
+    expect(html).toContain(">PostgreSQL</text>");
   });
 
-  it("fails a production render on a logo the manifest does not have, and shows initials in development", async () => {
-    manifest.missing.add("logos/tech/oss/qdrant");
+  it("never fails a production render on a brand shown by name", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const html = renderToStaticMarkup(createElement(Diagram, { name: "rag/stack-layers" }));
+    expect(html).not.toContain('data-logo="oss/qdrant"');
+  });
+
+  it("fails a production render on a logo the manifest does not have, and draws the label only in development", async () => {
+    manifest.missing.add("logos/tech/oss/langchain");
     const dev = await renderHtml(createElement(Diagram, { name: "rag/stack-layers" }));
-    expect(dev).toMatch(/data-logo="oss\/qdrant"><rect[^>]*><\/rect><text[^>]*>QD<\/text>/);
+    expect(dev).not.toContain('data-logo="oss/langchain"');
     vi.stubEnv("NODE_ENV", "production");
     expect(() => renderToStaticMarkup(createElement(Diagram, { name: "rag/stack-layers" }))).toThrow(
-      '<AnimatedDiagram>: logo "oss/qdrant" in diagrams/animated/rag/stack-layers: no such logo in assets/logos/tech'
+      '<AnimatedDiagram>: logo "oss/langchain" in diagrams/animated/rag/stack-layers: no such logo in assets/logos/tech'
     );
   });
 });
