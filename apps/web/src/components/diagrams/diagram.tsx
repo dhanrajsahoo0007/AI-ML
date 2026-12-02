@@ -100,7 +100,7 @@ function cloudNamesFor(spec: DiagramSpec) {
 // those few logos. A brand whose logo we may not show (listed in governance/logo-verdicts.yaml with no file) is left
 // out, and the renderers draw that node or shape with its label only. The spec lint rejects unknown ids; one that
 // still fails to resolve throws in production and is left out in `next dev` (label only there too).
-export function logosFor(spec: DiagramSpec | LayoutSpec, specId: string) {
+function logosFor(spec: DiagramSpec | LayoutSpec, specId: string) {
   const icons = spec.kind === "layout" ? spec.shapes.map((s) => s.icon) : spec.nodes.map((n) => n.icon);
   const logos: Record<string, string> = {};
   for (const id of icons.map(logoId)) {

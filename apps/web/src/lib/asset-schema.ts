@@ -93,7 +93,7 @@ export const licensesSchema = z.record(z.string().regex(kebab, "licence keys are
 export type LicenseEntry = z.output<typeof licenseEntrySchema>;
 
 /** A brand's standing in governance/logo-verdicts.yaml. Only `ok` lets its logo file exist under assets/logos. */
-export const LOGO_VERDICTS = ["ok", "needs-permission", "unclear"] as const;
+const LOGO_VERDICTS = ["ok", "needs-permission", "unclear"] as const;
 
 const logoVerdictSchema = z
   .object({

@@ -4,7 +4,7 @@
 // Content may still name these IDs; each consumer shows the brand's name, a monogram or just the label instead.
 
 /** Asset ID → the name to show in place of the logo. */
-export const NAME_ONLY_LOGOS: Record<string, string> = {
+const NAME_ONLY_LOGOS: Record<string, string> = {
   "logos/companies/alibaba": "Alibaba",
   "logos/companies/amazon": "Amazon",
   "logos/companies/anthropic": "Anthropic",
