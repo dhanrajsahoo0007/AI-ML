@@ -1,0 +1,17 @@
+title: The embedding-model switch in days and GPU-hours
+alt: >-
+  A timeline on an axis of 36 days, one bar per phase, revealed in five steps. Testing the candidate on a side index
+  takes days 0 to 5 and 2.8 GPU-hours. Versioning the vectors and creating an empty index v2 takes days 5 to 7. Dual
+  writes run from day 5 to day 35 at 1.4 GPU-hours a week. The backfill of 64 million chunks runs from day 7 to day 9,
+  142.2 GPU-hours or 35.6 hours on 4 GPUs. Parity checks take day 9 to 10, including 7.3 hours of exact search for the
+  top 100 of 1,000 golden questions. Shadow reads take days 10 to 17 and the canary, at 5%, 25% and 50%, days 17 to 21.
+  A dashed line marks the cut-over on day 21; the rollback window runs to day 35, where a second dashed line marks
+  the deletion of v1. A highlighted band underneath shows two indexes running for 28 days, from day 7 to day 35, at
+  345.6 US dollars a day: 9,677 US dollars. A note gives all GPU work as about 151 GPU-hours, 378 US dollars at 2.50 US
+  dollars a GPU-hour, so the second index costs about 26 times as much.
+caption: >-
+  The GPUs are busy for a day and a half; the calendar and the bill are set by how long two indexes must run while the
+  new one proves itself.
+tags: [rag, embeddings, migration, capacity, genai]
+source: original
+created: 2026-12-01

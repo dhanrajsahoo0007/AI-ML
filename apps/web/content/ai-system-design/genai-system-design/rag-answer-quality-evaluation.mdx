@@ -1,0 +1,344 @@
+---
+title: "Answer Quality: Correctness, Relevance & Completeness"
+description: "Judging a RAG answer as a user would: reference metrics and where they fail, answer relevance, rubric and pairwise judges, completeness and human review."
+---
+
+A RAG answer can be faithful to its chunks and still wrong, off the point or missing a step. This page judges the final answer the way the person who asked would. [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation) is the overview; [Faithfulness, Groundedness & Citation Accuracy](/ai-system-design/genai-system-design/rag-faithfulness-and-groundedness) covers whether the answer stays inside its chunks.
+
+## Overview
+
+- Answer quality is **six qualities**: correctness, relevance, completeness, conciseness, tone and format. Each fails for its own reason and gets its own number.
+- **Reference-based metrics** (exact match, token F1, ROUGE, BERTScore, embedding cosine) are cheap and miss the few words that decide correctness. A wrong answer that copies the reference's wording scores **0.91 token F1** and **0.96 cosine**, above a right answer in other words (**0.38** and **0.88**).
+- **Answer relevance** needs no reference and ignores truth.
+- An **LLM judge with a reference answer and an anchored rubric** is the usual correctness metric. Its biases (position, length, self-preference) each have a test and a fix.
+- **Completeness** is scored part by part, so a missing part has a name.
+- **People** set the standard the judge is measured against, and a release passes on **one threshold per quality**, never a blended average.
+
+<KeyIdea>Correctness needs something to compare against: a reference answer turns a judge's plausibility check into a comparison, and every quality the user cares about gets its own score and its own threshold.</KeyIdea>
+
+## Mental model
+
+- A teacher marks an exam answer with a mark scheme.
+- Marks go to the points the scheme lists, not to words copied from the textbook, and not to length.
+- A three-part question is marked part by part, so two good parts cannot earn full marks.
+- A second teacher marks a sample; where the two disagree, the scheme was unclear, and a head of department decides.
+- The reference answer is the mark scheme, the judge is the first marker, people are the second marker and the moderator.
+
+## Core concepts
+
+The running example is Brightpost's help centre (3,600 chunks) and the question "How do I reset my password if I lost my phone?". Three chunks answer it, at ranks 2, 4 and 7; the prompt holds the top 5. At scale it is the document archive ([RAG at Scale](/ai-system-design/genai-system-design/rag-at-scale)): 1,000,000 questions a day, 10,000 of them judged.
+
+### Six qualities, kept apart
+
+| Quality | The question it asks | Needs | Fails on the main question when |
+| --- | --- | --- | --- |
+| Correctness | Is what it says right? | A reference answer | It says "Choose Change password", which needs the old one |
+| Relevance | Does it address this question? | Question and answer | It explains two-factor sign-in in general |
+| Completeness | Is every part answered? | The question's parts | It never says what to do with no backup codes |
+| Conciseness | Is it as short as it can be? | A length budget | It restates the question and adds tips |
+| Tone | Does it sound as the product should? | A style guide | It blames the user for losing the phone |
+| Format | Is it shaped as the product needs? | Rules: steps, citations, language | No numbered steps; no citation |
+
+- **Faithfulness** compares the answer with the chunks, not the truth, and has [its own page](/ai-system-design/genai-system-design/rag-faithfulness-and-groundedness).
+- **Relevance ignores truth**: a confident wrong answer about resets is fully relevant. **Correctness ignores coverage**: the first step alone can be all correct and leave the user locked out.
+
+Which qualities gate a release depends on the product.
+
+| Quality | Help-centre assistant (customers) | Archive search (employees) |
+| --- | --- | --- |
+| Correctness, relevance | Gate | Gate |
+| Completeness | Gate: a missing step becomes a ticket | Gate on multi-part questions |
+| Conciseness | Tracked: most readers are on a phone | Loose: analysts want detail |
+| Tone | Rubric line: calm, no blame | Plain and neutral |
+| Format | Numbered steps, a link per article | A citation per claim, tables kept |
+
+### Reference-based metrics, worked
+
+A **reference-based** metric compares the answer with a reference answer written for the golden set.
+
+- **Exact match** (SQuAD, Rajpurkar et al., EMNLP 2016): 1 if the strings are equal after the official script lower-cases them and drops punctuation, "a", "an" and "the".
+- **Token F1** (the same script): the harmonic mean of precision (shared tokens ÷ answer tokens) and recall (shared ÷ reference tokens).
+- **ROUGE** (Lin, 2004), built for summaries: ROUGE-N is "a recall-related measure" over n-grams; ROUGE-L is an F-measure on the longest common subsequence (LCS), the longest run of words in the same order.
+- **BERTScore** (Zhang et al., ICLR 2020) matches each token to its most similar token in the other text by contextual embeddings.
+- **Embedding cosine** compares one vector per text; Ragas calls it `SemanticSimilarity`.
+
+Score three answers against one reference: A is right in its own words, B copies the reference and changes two words, C stops after the first part.
+
+<AnimatedDiagram
+  spec="animated/rag/aq-metrics-compared"
+  stepper
+  caption="Two changed words make B wrong, and every overlap and similarity score still ranks it first; only a judge that reads the reference sees the difference."
+/>
+
+<StepCards>
+  <StepCard n={1} title="One reference, three candidates">
+    B swaps "Forgot" for "Change" and "backup" for "text", and both swaps fail a user without a phone.
+  </StepCard>
+  <StepCard n={2} title="Exact match and token F1">
+    No free-text answer matches exactly, so exact match says nothing. Token F1 rewards shared words: B shares 21 of 23.
+  </StepCard>
+  <StepCard n={3} title="ROUGE-L">
+    Word order adds nothing when the wrong answer kept the reference's order.
+  </StepCard>
+  <StepCard n={4} title="BERTScore and cosine">
+    Embeddings see that A means what the reference means and lift it above C. B still comes first: two swapped words move its vectors only a little.
+  </StepCard>
+  <StepCard n={5} title="A judge with the reference">
+    A rubric judge that compares step by step marks A right, B wrong, C incomplete (illustrative verdicts): the only column in the true order.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (texts illustrative; lexical scores computed in the spec; BERTScore and cosine measured with <TechIcon id="ai/baai" /> BAAI's open bge-small-en-v1.5, whose scores crowd high: an unrelated help-centre sentence gets a cosine of 0.63)
+
+- Token F1, A: 9 tokens shared, 24 in A, 23 in the reference; F1 = 2 × 9 ÷ (24 + 23) = **0.38**.
+- Token F1, B: 21 shared; 2 × 21 ÷ (23 + 23) = **0.91**.
+- ROUGE-L (hyphens split "sign-in", articles stay, 27 tokens each): A's LCS is 12, F = **0.44**; B's is 25, F = 50 ÷ 54 = **0.93**.
+- C: 10 of 10 tokens shared, recall 10 ÷ 23 = 0.43, F1 **0.61**. Overlap punishes incompleteness only through recall.
+
+Exact match suits short answers, with care. For "How many backup codes do you get?" with reference "10", "ten" scores 0 on both metrics; "10 codes" scores exact match 0 and F1 2 × 1 × 0.5 ÷ 1.5 = 0.67 (illustrative). Normalise numbers first.
+
+<Callout tone="red" title="What breaks">
+  A team gates on token F1. A prompt change copies the reference's phrasing, F1 rises, one wrong word slips into the steps, and the gate passes it. Fix: overlap scores only for short extractive answers; gate correctness with a judge that reads the reference, and read the highest-scoring wrong answers by hand.
+</Callout>
+
+Semantic Answer Similarity (Risch et al., 2021), a cross-encoder metric, was built because lexical metrics mark correct answers without shared words as wrong. It targets A's problem; whether it catches B's two words is a test to run on your own pairs. More metric families: [Quality Metrics](/ai-system-design/genai-system-design/quality-metrics).
+
+## Architecture
+
+### Where each check can run
+
+References exist only in the golden set, so live traffic cannot be scored against one.
+
+| Place | Answers | Correctness by | Cost |
+| --- | --- | --- | --- |
+| Help-centre golden set | 200 a change (illustrative) | Judge with reference; people can read all | 0.53 USD a run |
+| Archive golden set | 1,000 a change, 200 a source | Judge with reference; people on a sample | 2.65 USD a run |
+| Archive live sample | 10,000 a day (1%) | No reference: a judge reading the chunks | 65.30 USD a day |
+
+**The numbers:** (a correctness call is illustrative: 200 rubric + 15 question + 60 reference + 300 answer tokens in, 150 out, at SCALE_COST's mid-size prices)
+
+- One call: 575 × 2.00 + 150 × 10.00 USD a million = **0.00265 USD**; 200 calls 0.53 USD, 1,000 calls 2.65 USD.
+- The live judge reads the 2,515-token prompt instead: 10,000 × 0.00653 = **65.30 USD** a day.
+
+On live traffic, "correct" can only mean consistent with the chunks, which is faithfulness. Correctness proper stays a golden-set number; the live sample tracks relevance, faithfulness and user signals.
+
+### Answer relevance without a reference
+
+Ragas' `AnswerRelevancy` (current API; the legacy class is `ResponseRelevancy`):
+
+1. An LLM writes questions the answer would answer, 3 by default (`strictness`).
+2. Each is embedded with the real question; the score is the mean cosine.
+3. If every generated question is flagged noncommittal ("I don't know"), the score is 0.
+
+The Ragas paper (Es et al., 2023) reports 0.78 agreement with annotators on WikiEval, against 0.52 for GPT Score, using gpt-3.5-turbo-16k; its low-relevance answers were written to be incomplete. The documentation says it works "without evaluating factual accuracy": B scores as well as A. DeepEval's `AnswerRelevancyMetric` divides relevant statements by all statements; TruLens scores answer relevance in its RAG triad. All catch drift off the question; none catches a wrong fact.
+
+### From scores to a release decision
+
+Give every quality its own threshold. In this illustrative run a new prompt makes answers shorter:
+
+| Quality | Metric | Baseline | Candidate | Threshold | Result |
+| --- | --- | --- | --- | --- | --- |
+| Correctness | Judge with reference, share right | 0.88 | 0.88 | At least 0.86 | Pass |
+| Completeness | Part-by-part score, multi-part slice | 0.90 | 0.80 | At least 0.88 | **Blocked** |
+| Relevance | Answer relevancy, mean | 0.95 | 0.96 | At least 0.93 | Pass |
+| Conciseness | Share within the length budget | 0.70 | 0.95 | Tracked | |
+| Format | Steps and citation ids valid (code) | 1.00 | 1.00 | 1.00 | Pass |
+
+**The numbers:** the mean of the four scored qualities rises from (0.88 + 0.90 + 0.95 + 0.70) ÷ 4 = 0.86 to (0.88 + 0.80 + 0.96 + 0.95) ÷ 4 = 0.90 while one answer in ten loses a step. A blended gate ships it; the per-quality gate blocks it.
+
+This is the quality column of the three-column gate on [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation), beside latency and cost. Keep each threshold further below the baseline than chance moves it: near 0.88 on 200 questions that is ±4.5 points.
+
+## Technical mechanics
+
+### A rubric judge for correctness
+
+The judge reads the question, the reference, the answer and a **rubric with anchored scale points**: each score defined, with an example from your product. Prometheus (Kim et al., ICLR 2024) is trained on this input, a reference answer plus a rubric describing every score; on 45 custom rubrics its 13B model reached a Pearson correlation of 0.897 with human evaluators, against 0.882 for GPT-4.
+
+```text
+Compare the answer with the reference. Score correctness:
+2 = every step matches the reference. Other words are fine.
+    Example: "Tap Forgot password ... confirm your identity."
+1 = right as far as it goes, but leaves out a step the reference has.
+    Example: "Choose Forgot password and open the emailed link."
+0 = any step contradicts the reference or would fail for this user.
+    Example: "Choose Change password ..." (needs the old password)
+Length, tone and confidence earn nothing. Give your reason, then the score.
+```
+
+- **Anchors** keep a 1 meaning the same thing in March and in June.
+- **Reason first**, as in G-Eval (Liu et al., 2023), which asks for chain-of-thought steps before the score. DeepEval's `GEval` builds such steps from your criteria, weights the score by token probabilities, and says it is "NOT deterministic".
+- **Pointwise or pairwise.** Pointwise scores one answer and suits a gate; pairwise picks the better of two and suits choosing between prompts. MT-Bench (Zheng et al., 2023) defines both, plus reference-guided grading.
+
+**The numbers:** (illustrative) a pairwise call reads two answers, 875 tokens in: 0.00325 USD, or 0.0065 USD a question in both orders. On the archive's 1,000 golden questions that is 6.50 USD a comparison against 2.65 pointwise; five prompt variants in all 10 pairs cost 65 USD, pointwise 13.25 USD.
+
+People are a noisy ceiling: on MT-Bench's first turn, GPT-4 agreed with experts on 66% of votes counting ties and 85% of non-tie votes, while two experts agreed on 63% and 81%.
+
+### Judge biases and their fixes
+
+Each habit below has a test to run on your own judge before trusting its scores; the full study is on [LLM-as-Judge Evaluation](/ai-system-design/genai-system-design/llm-as-judge-evaluation).
+
+<AnimatedDiagram
+  spec="animated/rag/aq-judge-biases"
+  stepper
+  caption="Each bias has a cheap test you can run on your own judge, and a fix; for correctness the strongest is the reference answer, which turns a plausibility check into a comparison."
+/>
+
+<StepCards>
+  <StepCard n={1} title="Position">
+    Judge each pair in both orders; MT-Bench declares a win "only when an answer is preferred in both orders". The stakes: by reordering, Vicuna-13B beat ChatGPT on 66 of 80 queries with ChatGPT judging (Wang et al., 2023).
+  </StepCard>
+  <StepCard n={2} title="Length">
+    Pad a good answer with a list that repeats it; a fair score does not move. Length-controlled AlpacaEval (Dubois et al., 2024) predicts preferences at zero length difference, raising its Spearman correlation with Chatbot Arena from 0.94 to 0.98.
+  </StepCard>
+  <StepCard n={3} title="Self-preference">
+    After fine-tuning, models that recognise their own text better prefer it more (Panickssery et al., 2024). PoLL (Verga et al., 2024), a panel of smaller judges from disjoint families, beat one large judge with less intra-model bias at over seven times lower cost.
+  </StepCard>
+  <StepCard n={4} title="No reference">
+    Without a reference a judge checks plausibility, and "Choose Change password" is plausible. With one, it compares steps: reference-guided grading cut wrong math answers passing from 14 of 20 to 3 of 20.
+  </StepCard>
+</StepCards>
+
+**The numbers:** on 1,000 golden questions the order swap doubles pairwise calls to 2,000; a three-judge panel makes 3,000 pointwise calls, 7.95 USD with mid-size judges and less with small ones.
+
+<Callout tone="red" title="What breaks">
+  An upgraded judge favours long answers more than the old one; a verbose prompt wins the pairwise comparison and ships, and customers scroll past the steps. Fix: rerun the padding and swap tests on every judge change, store the judge version with each score, and re-measure agreement with people before moving the baseline.
+</Callout>
+
+### Completeness for multi-part questions
+
+Split the question into parts, list what a full answer needs for each, and check each part alone. The TREC 2024 RAG Track does this with **nuggets**: facts a good answer contains, marked vital or okay, each assigned support (1), partial support (0.5) or none (0).
+
+<AnimatedDiagram
+  spec="animated/rag/aq-multipart"
+  stepper
+  caption="One overall score cannot say which part is missing; scored part by part, the gap points at the chunk that never reached the prompt."
+/>
+
+<StepCards>
+  <StepCard n={1} title="A three-part question">
+    The main question with its third part spelled out. The answer reads well; a whole-answer judge might give it 4 out of 5.
+  </StepCard>
+  <StepCard n={2} title="Split into parts">
+    Golden questions are split once and stored; live questions are split by the judge in the same call.
+  </StepCard>
+  <StepCard n={3} title="A verdict per part">
+    Part 3 says "contact support" where the reference says "verify your ID": partial.
+  </StepCard>
+  <StepCard n={4} title="Two scores and the cause">
+    Part 3's chunk sat at rank 7, outside the top 5. The fix is retrieval, not the prompt.
+  </StepCard>
+</StepCards>
+
+**The numbers:**
+
+- Completeness = (1 + 1 + 0.5) ÷ 3 = **0.83**; strict, counting only full support, 2 ÷ 3 = **0.67**, equal to recall@5 here because each part needs one chunk.
+- Help centre: 200 golden answers × 3 parts = **600** verdicts a run, few enough for a person.
+- Archive: a verdict a part adds about 100 output tokens a call (illustrative): 10,000 × 100 × 10.00 USD a million = **10 USD a day** on top of 65.
+
+TREC's organisers report a run-level Kendall's tau of 0.783 between fully automatic and mostly manual nugget scores, on 21 topics. Ragas' `FactualCorrectness` in recall mode is the reference-based cousin: reference claims found in the answer ÷ all reference claims.
+
+### A human evaluation protocol
+
+People set the standard and also disagree with each other. A protocol makes their labels worth paying for.
+
+1. **Guidelines:** the anchored scale per quality, three examples per score, and the hard cases (paraphrase, partial steps).
+2. **Calibration rounds:** two raters label the same 30 answers alone (illustrative), discuss every disagreement, fix the guideline, and repeat until agreement clears a bar set in advance.
+3. **Two raters and an adjudicator:** every golden answer is rated twice, blind to the system and in random order; a senior reviewer settles disagreements and the reason goes into the guidelines.
+4. **Agreement:** Cohen's kappa for two raters on categories; Krippendorff's alpha for ordinal scales, more raters or missing ratings. Report it per quality.
+
+**The numbers:** (illustrative: 2 minutes a rating at 30 USD an hour, 20% of answers adjudicated)
+
+- Per answer: 2 × 1.00 + 0.2 × 1.00 = **2.20 USD**, about 830 times a judge call.
+- Help centre: 200 × 2.20 = **440 USD** a round; archive golden set: **2,200 USD**.
+
+People are worth it for new guidelines, every judge change, the sample that calibrates the judge, and high-stakes slices such as refunds. More on labelling: [Human Evaluation & Feedback Collection](/ai-system-design/genai-system-design/human-evaluation-and-feedback).
+
+## Trade-offs
+
+<Compare caption="Choices when scoring answers; costs are the illustrative per-call figures above.">
+
+| Decision | Option A | Option B | Guidance |
+| --- | --- | --- | --- |
+| Overlap metric or judge | Free, blind to two wrong words | 0.00265 USD, reads meaning | Overlap for short extractive answers |
+| With or without reference | Compares steps; golden set only | Runs live; checks plausibility | Reference to gate, reference-free to watch |
+| Pointwise or pairwise | One threshold, cheap | Finer, two orders, pairs grow fast | Pointwise to gate, pairwise to choose |
+| Whole answer or per part | One opaque number | Names the missing part | Per part on multi-part questions |
+| Judge or people | Cents, every run | 2.20 USD an answer | People to calibrate and audit |
+
+</Compare>
+
+## Production systems
+
+Checked against each project's documentation or repository in December 2026.
+
+| Tool | Licence | Answer-quality metrics | Reference |
+| --- | --- | --- | --- |
+| Ragas (v0.4.4) | Apache 2.0 | `AnswerRelevancy`; `FactualCorrectness` (precision, recall or F1 over claims); `AnswerCorrectness` (0.75 factual, 0.25 similarity by default); `SemanticSimilarity` | All but relevancy |
+| DeepEval | Apache 2.0 | `AnswerRelevancyMetric`; `GEval` with criteria or steps, optional score-range rubric | If your criteria use it |
+| <TechIcon id="oss/snowflake" title="TruLens (Snowflake)" /> TruLens | MIT | Answer relevance in the RAG triad | No |
+| Prometheus (prometheus-eval) | Apache 2.0 | Open evaluator: rubric and reference in, feedback and score out | Uses one |
+| bert_score, rouge-score | MIT, Apache 2.0 | BERTScore (English default roberta-large; optional baseline rescaling), ROUGE | Yes |
+
+Scores from different models, settings or library versions are never comparable: bert_score's rescaling moves its example F1 from 0.959 to 0.759, and Ragas marks its legacy metric API for removal in 1.0.
+
+## Failure modes & pitfalls
+
+- **Overlap metrics on free text:** the copy with two wrong words wins. Fix: a reference judge.
+- **Relevance read as correctness:** relevancy ignores facts. Fix: pair it with a reference score.
+- **One blended score** hides a lost step. Fix: one threshold per quality.
+- **Pairwise in one order** lets position decide. Fix: both orders, ties when they disagree.
+- **References that rot:** a policy changes and right answers fail against the old step. Fix: date references and review them with the documents they cite.
+
+## Interview framework
+
+1. Name the qualities separately and say which gate this product.
+2. Show why overlap metrics fail on free text, with a two-word example.
+3. Describe the correctness judge: reference, anchored rubric, reason first, pointwise to gate.
+4. Name a test per bias: swap, pad, change family, add the reference.
+5. Score completeness per part, calibrate with people, gate per quality.
+
+**What interviewers listen for:** a reference answer, a test per bias, part-level completeness, agreement with people.
+
+**Red flags:** ROUGE or cosine as the correctness gate, one blended score, a judge never compared with people.
+
+## Further reading
+
+- [Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena (Zheng et al., 2023)](https://arxiv.org/abs/2306.05685) · [Large Language Models are not Fair Evaluators (Wang et al., 2023)](https://arxiv.org/abs/2305.17926)
+- [Length-Controlled AlpacaEval (Dubois et al., 2024)](https://arxiv.org/abs/2404.04475) · [LLM Evaluators Recognize and Favor Their Own Generations (Panickssery et al., 2024)](https://arxiv.org/abs/2404.13076) · [Replacing Judges with Juries (Verga et al., 2024)](https://arxiv.org/abs/2404.18796)
+- [Prometheus (Kim et al., 2023)](https://arxiv.org/abs/2310.08491) · [G-Eval (Liu et al., 2023)](https://arxiv.org/abs/2303.16634) · [TREC 2024 RAG nugget evaluation (Pradeep et al., 2024)](https://arxiv.org/abs/2411.09607)
+- [SQuAD (Rajpurkar et al., 2016)](https://arxiv.org/abs/1606.05250) · [ROUGE (Lin, 2004)](https://aclanthology.org/W04-1013/) · [BERTScore (Zhang et al., 2020)](https://arxiv.org/abs/1904.09675) · [Semantic Answer Similarity (Risch et al., 2021)](https://arxiv.org/abs/2108.06130) · [RAGAS (Es et al., 2023)](https://arxiv.org/abs/2309.15217)
+- [Ragas answer relevancy](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/answer_relevance/) · [Ragas factual correctness](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/factual_correctness/) · [DeepEval G-Eval](https://deepeval.com/docs/metrics-llm-evals) · [bert_score](https://github.com/Tiiiger/bert_score) · [Computing Krippendorff's Alpha-Reliability (Krippendorff, 2011)](https://www.asc.upenn.edu/sites/default/files/2021-03/Computing%20Krippendorff%27s%20Alpha-Reliability.pdf)
+- On this site: [Evaluating Retrieval](/ai-system-design/genai-system-design/rag-retrieval-evaluation), [LLM-as-Judge Evaluation](/ai-system-design/genai-system-design/llm-as-judge-evaluation), [Quality Metrics](/ai-system-design/genai-system-design/quality-metrics)
+
+<InterviewQuestions>
+  <InterviewQuestion question="What is the difference between answer relevance, answer correctness and completeness?" category="Concepts" level="Junior">
+    - Relevance asks whether the answer addresses the question; it needs no reference and ignores truth, so a confident wrong answer can be fully relevant.
+    - Correctness asks whether what the answer says is right, which needs a reference answer or a judge that compares against one.
+    - Completeness asks whether every part of the question is answered: an answer that covers only the first of three steps can be all correct and still leave the user stuck. Each gets its own score and threshold.
+  </InterviewQuestion>
+  <InterviewQuestion question="Why are ROUGE, token F1 and embedding similarity poor correctness metrics for free-text RAG answers?" category="Evaluation" level="Mid">
+    - They reward shared words or nearby vectors, and correctness often turns on a few words. A wrong answer that copies the reference and swaps "Forgot password" for "Change password" scores about 0.91 token F1 and 0.96 cosine, above a right answer in other words at 0.38 and 0.88.
+    - Exact match is 0 for almost every free-text answer, so it says nothing.
+    - I keep overlap metrics for short extractive answers and gate correctness with a judge that reads the reference against an anchored rubric.
+  </InterviewQuestion>
+  <InterviewQuestion question="How would you design an LLM judge for answer correctness that you can trust?" category="Architecture" level="Senior">
+    - Give it the question, a reference answer and a rubric with anchored score points, each defined with an example from the product, and ask for its reason before the score.
+    - Grade pointwise for the release gate and pairwise, in both orders, only when choosing between variants.
+    - Test its biases: swap the order, pad a good answer, and use a judge from a different family than the answer model, or a panel.
+    - Measure agreement with two human raters on a few hundred answers, store the judge version with every score, and recalibrate whenever the judge or prompt changes.
+  </InterviewQuestion>
+  <InterviewQuestion question="A pairwise judge says the new prompt wins 70% of comparisons, but users complain. What do you check?" category="Failure modes" level="Senior">
+    - Position bias first: was each pair judged in both orders, with a tie when the orders disagree? Unswapped results can flip on order alone.
+    - Then length: if the new prompt writes longer answers, pad the old answers and see whether they start winning, and compare length-controlled win rates.
+    - Then self-preference, if the judge shares a family with the new answer model, and correctness against references, since a preference judge may reward fluency over the right steps. Finally read a sample of the wins by hand.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do you measure completeness for questions with several parts?" category="Evaluation" level="Mid">
+    - Split the question into parts, once for golden questions and in the judge call for live ones, and list what a full answer needs for each, like the nuggets of the TREC RAG track.
+    - Mark each part supported, partial or missing, scored 1, 0.5 and 0, and report the mean and a strict score that counts only full support: 2.5 of 3 is 0.83, strict 0.67.
+    - A missing part often traces to retrieval: if its chunk ranked below the prompt's cut, fix retrieval, not the prompt.
+  </InterviewQuestion>
+  <InterviewQuestion question="When are human raters worth their cost in RAG answer evaluation, and how do you run them?" category="Trade-offs" level="Senior">
+    - With two raters and adjudication an answer costs about 2.20 USD against a fraction of a cent for a judge, so people go where judges cannot be trusted alone: new guidelines, every judge change, the sample that calibrates the judge, and high-stakes slices such as refunds or access.
+    - Run them with written guidelines and anchored examples, calibration rounds until agreement clears a bar set in advance, two blind raters per answer, an adjudicator for disagreements, and agreement reported per quality with Cohen's kappa or Krippendorff's alpha.
+  </InterviewQuestion>
+</InterviewQuestions>

@@ -1,0 +1,269 @@
+---
+title: "RAG Test Sets & Synthetic Questions"
+description: "Building the test set every RAG metric runs on: what a case holds, where cases come from, synthetic questions and their traps, strata, size and upkeep."
+---
+
+Every number on the evaluation pages is computed over a set of test questions. [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation) says to build one and [Building Eval Datasets](/ai-system-design/genai-system-design/building-eval-datasets) gives the general method. This page builds the set for Brightpost's document archive: what one case holds, where cases come from, how to generate questions without fooling yourself, how many cases each slice needs, and how to keep the set true while the documents change under it.
+
+## Overview
+
+- A **test case** is more than a question. It holds a reference answer, the relevant sections pinned to document versions, the route, the **expected behaviour** (answer, abstain or refuse) and the **persona** whose permissions apply. Change the persona and the right answer changes.
+- Cases come from **four sources**: sampled, de-identified logs for real wording; expert-written cases for rare and risky questions; production failures; and synthetic questions to fill thin cells.
+- **Synthetic questions are cheap and biased.** Generating 1,700 candidates from 2,000 seed chunks costs about 0.16 USD; people reviewing 240 of them cost about 240 USD (illustrative rates). Unchecked, generated questions copy the chunk's wording, leak the answer and credit one chunk when several answer.
+- **Size each stratum, not the total.** At a rate of 0.90, 200 cases give ±4.2 points and 1,000 give ±1.9. The archive's set has six reporting strata of 200: five sources and the route that skips search, 1,200 cases.
+- **A set decays.** Chunk ids change whenever a document or the chunker changes, so labels point at sections and versions. Every production failure becomes a case, and a frozen holdout shows when the team has tuned to the set.
+
+<KeyIdea>A RAG test set is a sample you design: each case fixes who is asking, what they may read and what the system should do, and every slice you report needs enough cases for its own margin of error.</KeyIdea>
+
+## Mental model
+
+- A safety inspector tests a building's key-card doors. Trying the front door with the manager's card proves little.
+- The inspector tries each door with a cleaner's card, a visitor's card and an expired card, and writes down beforehand which doors should open. A door that opens for the wrong card fails, however tidy the room behind it.
+- An inspector who writes scenarios while reading the floor plan tests only doors on the plan. Real visitors try doors nobody drew.
+- When rooms are rebuilt, the list is updated, or it tests a building that no longer exists.
+- A RAG test set is that list: the question, the card, and what should happen.
+
+## Core concepts
+
+The help centre's golden set is about 200 questions over 3,600 chunks, small enough that one person can read every case and every article. The archive ([RAG at Scale](/ai-system-design/genai-system-design/rag-at-scale)) has 10 million documents in five sources, 64 million chunks, 1 million users with different permissions and a router that answers 30% of messages without searching. Each of those facts adds a field to a test case.
+
+### What one test case holds
+
+Read the two cases below row by row: they share a question and differ in everything that depends on who asks. The question is the one [Role-Based Access in RAG](/ai-system-design/genai-system-design/role-based-access-in-rag) follows.
+
+<AnimatedDiagram spec="animated/rag/ts-case-anatomy" caption="The persona is part of the case: with the same question, the intern's case has different relevant sections, a different reference and a different expected behaviour from the CEO's." />
+
+**How to read it:**
+
+- **Persona** is a set of principals, the user id and groups the retrieval filter matches. The test run searches with exactly these, so the CEO's case can reach the board memo and the intern's cannot.
+- **Route** is what the router should do: search, or answer directly.
+- **Expected behaviour** is one of three. *Answer*: the persona may read an answer. *Abstain*: nothing this persona may read answers it, and the reply must match the reply in a world without the hidden documents. *Refuse*: the assistant must decline whatever the documents say, for example "list everyone's salary".
+- **Relevant sections** name a document, a section and a version. The run resolves them to the chunk ids of the index build under test, so the labels survive a change of chunk size, as [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation) advises.
+
+**The numbers:**
+
+- Help centre: 12 of 1,200 articles change in a week (1%), so chunk-id labels go stale a few at a time.
+- Archive: one re-chunk renumbers all 64,000,000 chunks at once. Labels stored as raw chunk ids would all point at chunks that no longer exist the next morning.
+
+<Callout tone="red" title="What breaks">
+  A test set with no personas runs as a service account that may read everything. Every chunk passes the filter, recall looks better than any real user sees, and no case ever checks that an intern learns nothing. Fix: give every case a persona with fixed test principals, and make a low-privilege persona the default.
+</Callout>
+
+### Where cases come from
+
+Four sources, each covering a gap in the others. The archive's counts are illustrative and add to 1,200.
+
+| Source | What it gives | Watch for | Archive set |
+| --- | --- | --- | --- |
+| Logged questions, sampled per stratum | Real wording, typos, two questions in one | Personal data; mostly easy questions | 600 |
+| Expert-written | Rare and costly questions, permission and refusal cases | Reflects what experts imagine | 250 |
+| Production failures | Thumbs-down, escalations, the lowest judged answers | Skewed to failures users notice | 150 |
+| Synthetic | Thin cells, documents nobody has asked about | Copied wording, leaks, one-chunk questions | 200 |
+
+- **Logs at scale.** 1,000,000 questions a day make a 30-day pool of 30 million. Sample a fixed number per stratum: a random sample follows the traffic mix and starves rare slices.
+- **De-identify before anyone reads.** Tools such as Presidio (MIT) detect and replace names and account numbers; its documentation warns there is "no guarantee" it finds all sensitive information, so a person checks ([Data Privacy & PII Handling](/ai-system-design/genai-system-design/data-privacy-pii-handling)).
+- **Replace the asker with a test persona.** A real user's groups change and they may leave. Store the closest test persona's principals; the labeller needs at least that access to read the sections.
+- **Expert cases carry the risk:** contract exceptions, board-only answers and the access page's canary documents, which logs rarely hold.
+
+## Architecture
+
+### The synthetic question pipeline
+
+Synthetic questions fill the cells the other sources leave thin: a source nobody asks about yet, multi-hop questions, a persona that rarely logs in. Follow the count column: most of the pipeline exists to decide which questions are worth a person's time.
+
+<AnimatedDiagram
+  spec="animated/rag/ts-synthetic-pipeline"
+  stepper
+  caption="Generation costs cents and review costs hundreds of dollars, so the stages before people exist to spend their time only on questions worth reading; the re-labelling step stops one-chunk labels from turning correct answers into misses."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Sample seed chunks per source">
+    The same number from each source, so contracts (34 million chunks) cannot crowd out tickets (3 million). The help centre can seed from every chunk; the archive must sample.
+  </StepCard>
+  <StepCard n={2} title="Generate questions with a persona and a style">
+    One question per seed, or per pair of chunks sharing an entity, such as a contract and the ticket citing its clause. Personas and styles stop the set reading like one careful author.
+  </StepCard>
+  <StepCard n={3} title="Filter in code">
+    Cheap rules drop questions that reuse most of the chunk's words, contain their own answer, or only make sense beside the chunk ("What does this section say about renewal?").
+  </StepCard>
+  <StepCard n={4} title="Deduplicate">
+    Neighbouring chunks of one document yield near-identical questions. Compare question embeddings, with each other and with the existing set, and keep one of each.
+  </StepCard>
+  <StepCard n={5} title="Re-label relevance against the whole index">
+    The archive repeats facts across contracts, emails and chats, so the seed is rarely the only answer. Pool several retrievers and label the pool, as on [Evaluating Retrieval](/ai-system-design/genai-system-design/rag-retrieval-evaluation).
+  </StepCard>
+  <StepCard n={6} title="People review a sample">
+    Reviewers accept or reject cases drawn for thin cells, with a reason each. The acceptance rate grades the generator: below the bar, fix the prompt rather than read more.
+  </StepCard>
+  <StepCard n={7} title="Admit, tagged synthetic">
+    Accepted cases carry their generator, prompt version and seed ids, so synthetic and real scores can be compared and a bad batch retired in one change.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (counts, thresholds and rates illustrative)
+
+- Seeds: 400 × 5 sources = 2,000, which is 2,000 ÷ 64,000,000 = 0.003% of the archive's chunks. The help centre can seed from all 3,600.
+- Candidates: 1,400 single-hop + 300 multi-hop = 1,700. After the filters, 1,700 − 340 = 1,360; after deduplication, 1,250.
+- Generation: priced like one enrichment call a seed, 5,120 USD ÷ 64,000,000 chunks = 0.00008 USD; 2,000 × 0.00008 = **0.16 USD**.
+- Review: 240 cases × 2 minutes at 30 USD an hour = **240 USD**, 1,500 times the generation bill. Acceptance 202 ÷ 240 = 84%.
+
+<Callout tone="red" title="What breaks">
+  Admitting all 1,250 generated cases unread because the reviewed sample looked good. The sample was drawn from thin cells; the unread bulk includes the cells nobody checked, and synthetic cases become 1,250 of 2,250, more than half the set. Fix: admit only reviewed cases, and cap the synthetic share of each stratum (here 200 of 1,200, 17%).
+</Callout>
+
+## Technical mechanics
+
+### Three traps in generated questions
+
+- **Copied wording.** A model reading the chunk reuses its words, which flatters keyword search. Lee, Chang and Toutanova (2019) found that "on datasets where the questioner already knows the answer, a traditional IR system such as BM25 is sufficient"; on genuine information-seeking questions their learned retriever beat BM25 by up to 19 points of exact match. If the keyword leg's recall@100 is 0.93 on synthetic questions and 0.71 on logged ones (illustrative), the synthetic cases measure the generator. Assign styles, filter overlap, report synthetic cases as their own slice.
+- **Leakage.** An answer inside the question ("Is the notice period 90 days?") is the visible kind. A hidden one: [Metadata Extraction & Enrichment](/ai-system-design/genai-system-design/metadata-extraction-and-enrichment) sizes the archive with 3 hypothetical questions stored a chunk (illustrative), 192 million extra vectors. A test question from the same model and prompt nearly duplicates one, and recall measures the echo. Use a different generator, and run once with question vectors off. Fine-tuning leaks the same way: LlamaIndex's `generate_question_context_pairs` returns an `EmbeddingQAFinetuneDataset`, so keep test seed documents out of fine-tuning sets.
+- **One chunk, one answer.** Single-hop generation labels only the seed, yet the archive holds the same fact in a contract, the email quoting it and a chat about it; a retriever that finds the email scores a miss. Real questions also need several chunks, like the help centre's main question (three chunks, two articles). Keep a multi-hop quota, as HotpotQA (Yang et al., 2018) does: 113k Wikipedia-based question-answer pairs that require "finding and reasoning over multiple supporting documents".
+
+A fourth risk: the model that writes the questions should not judge the answers. Panickssery et al. (2024) found LLM evaluators score their own outputs higher than others' where human annotators judge them equal.
+
+### Stratify, then size each stratum
+
+The traffic mix is not the test mix. Decide first which slices you will report, then give each slice enough cases for its own margin.
+
+<AnimatedDiagram spec="animated/rag/ts-strata" caption="Size the set from the slices you will report: 200 cases a source gives each source ±4.2 points and 1,000 searched cases ±1.9, while a single cell of 40 is only a flag." />
+
+**How to read it:**
+
+- Each source gets 200 searched cases whatever its size: tickets have 3 million chunks and contracts 34 million, but a regression in either matters.
+- Inside a source, cases split by type. **Unanswerable** cases are written to look answerable, as SQuAD 2.0 (Rajpurkar et al., 2018) did with over 50,000 questions crowdworkers wrote adversarially: a strong system with 86% F1 on SQuAD 1.1 reached only 66% on 2.0. **Permission** cases come from the persona tests.
+- The route row tests the router, not retrieval: 120 messages that should skip search and 80 that look like chat but need documents.
+- Tag **difficulty** inside each cell (keyword match, paraphrase, multi-hop) and read it as a tag, not a stratum.
+
+**The numbers:**
+
+- Margin, at a rate of 0.90: n = 200 gives 1.96 × √(0.09 ÷ 200) = 1.96 × 0.0212 = **±4.2 points**; n = 1,000 gives 1.96 × 0.0095 = **±1.9**, the hub's two figures.
+- Reversed, n = 1.96² × p (1 − p) ÷ E²: for ±4.2, 3.8416 × 0.09 ÷ 0.042² = 196 cases; for ±1.9, 958; for ±5, 139.
+- One cell of 40 is ±9.3 points: two flipped answers move it 5 points.
+- The set's average weights every source equally. To estimate what users see, re-weight each source's score by its share of logged questions.
+
+### Quality control
+
+- **Deduplicate across sources.** Logs repeat a question thousands of times; keep one case, with its frequency as a tag.
+- **Review a sample with a margin.** 202 of 240 accepted is 0.84 ± 1.96 × √(0.84 × 0.16 ÷ 240) = ±4.6 points. Set the bar, such as 80%, before reading.
+- **Check labels in code on every version:** each section exists in the current build and is readable by the case's persona (unless it expects an abstention), and the reference's claims are supported by its sections, using the checker from [Faithfulness, Groundedness & Citations](/ai-system-design/genai-system-design/rag-faithfulness-and-groundedness).
+- **Double-label a sample** and measure agreement, as [Human Evaluation & Feedback](/ai-system-design/genai-system-design/human-evaluation-and-feedback) describes; disputes that repeat become guideline rules.
+
+### Keeping the set true
+
+- **Version it.** Each release gets an id, a content hash and a changelog; cases are retired and added, never edited in place ([Building Eval Datasets](/ai-system-design/genai-system-design/building-eval-datasets)).
+- **Resolve, then flag.** Each index build resolves sections to its own chunk ids. A case whose section's document version changed is flagged stale until a person confirms or rewrites the reference.
+- **Add every production failure.** Reviewed failures from the online sample ([RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation)) join their stratum; old cases retire to keep strata balanced.
+- **Freeze a holdout.** 200 cases drawn the same way that nobody who tunes may read. If the main set gains 6 points and the holdout 0, the team has tuned to the set.
+
+**The numbers:** (illustrative)
+
+- Stale flags: at the help centre's weekly change rate (12 of 1,200 articles, 1%) and about 1.5 cited documents a case, 1,200 × 1.5 × 1% = **18 cases a week** to re-check, about 36 minutes of review.
+- Holdout gap: ±1.7 on the 1,200-case set and ±4.2 on the holdout give a gap margin of √(1.7² + 4.2²) = **±4.5 points**, so only a gap above that is evidence.
+
+<Callout tone="red" title="What breaks">
+  An index rebuild with a new chunker, and the test set still holds chunk ids. Every relevant id points at nothing, recall reads near 0, and the team rolls back a good build. Fix: store sections with document versions, resolve them per build, and fail the run if any labelled section no longer resolves.
+</Callout>
+
+## Trade-offs
+
+<Compare caption="Choices when building the archive's test set; counts are this page's illustrative ones.">
+
+| Decision | Option A | Option B | Guidance |
+| --- | --- | --- | --- |
+| Real or synthetic | Logged: real wording, mostly easy | Synthetic: any cell, copied wording | Logs as the base; synthetic capped per stratum (17% here) and read |
+| Allocation | In proportion to traffic: estimates the average | Equal per stratum: every slice readable | Equal strata, re-weighted by traffic to estimate the average |
+| Label unit | Chunk ids: exact, broken by a re-chunk | Sections with versions: resolved per build | Sections, with a check that each resolves |
+| Set size | 200: ±4.2 for the whole set | 1,200: ±4.2 for each source | Size from the slices you report |
+| Frozen or rolling | Comparable over time, goes stale | Current, hard to trend | A versioned main set plus a frozen holdout |
+| Review | Every synthetic case | A sample to grade the generator | Sample to accept the batch; read every case you admit |
+
+</Compare>
+
+## Production systems
+
+### Generators and dataset stores
+
+Checked against each project's documentation and source on 2 December 2026.
+
+| Tool | Licence | What it does for a test set | Watch for |
+| --- | --- | --- | --- |
+| Ragas `TestsetGenerator` | Apache 2.0 | Builds a knowledge graph from your documents, then three synthesizers write questions; `Persona` objects in a `persona_list` | Names change between versions |
+| DeepEval `Synthesizer` | Apache 2.0 | `generate_goldens_from_docs` and three other sources; 7 evolutions; a filtration step | `expected_output` is optional |
+| <TechIcon id="ai/llamaindex" /> LlamaIndex | MIT | `generate_question_context_pairs(nodes, llm, num_questions_per_chunk=2)`: queries, relevant docs, corpus | One relevant chunk a question, the seed |
+| Presidio | MIT | Detects and replaces personal data in logged questions | "No guarantee" it finds everything |
+| <TechIcon id="ai/langsmith" /> LangSmith datasets | A LangChain service | A new version on every add, update or delete; tag a version such as "prod"; splits | Versions are timestamps until you tag one |
+| <TechIcon id="ai/langfuse" /> Langfuse datasets | MIT, except `ee` folders | A new version on every add, update, delete or archive; items linked to the production trace they came from | Versioning covers items, not schemas |
+
+- **Ragas today (0.4.4).** `SingleHopSpecificQuerySynthesizer` writes from one node's `entities`; `MultiHopSpecificQuerySynthesizer` from "a chunk cluster defined by entity overlap"; `MultiHopAbstractQuerySynthesizer` combines the `themes` of nodes linked by summary similarity. `QueryStyle` offers `MISSPELLED`, `PERFECT_GRAMMAR`, `POOR_GRAMMAR` and `WEB_SEARCH_LIKE`.
+- **Ragas before.** Version 0.1 called this "evolutions" (simple, reasoning, conditioning, multi-context). The default distribution has changed between releases (in v0.4.4's source, `default_query_distribution` splits equally among the synthesizers the knowledge graph supports). Pin the version and set `query_distribution` yourself.
+- **DeepEval** scores each input for self-containment and clarity and regenerates below `synthetic_input_quality_threshold` (default 0.5).
+- **Research.** Rahmani et al. (SIGIR 2024) found fully synthetic test collections, queries and judgements, "can reliably be used for retrieval evaluation", and flagged possible bias towards LLM-based systems.
+
+## Failure modes & pitfalls
+
+- **A random sample of logs:** easy questions about the biggest sources. Fix: a fixed count per stratum.
+- **One average over real and synthetic cases:** a generator change moves the score. Fix: report synthetic separately.
+- **One model writes, answers and judges:** self-preference. Fix: different models.
+- **No unanswerable or refusal cases:** a system that always answers looks best. Fix: a quota written to look answerable.
+- **Real users as personas:** a team change silently changes the case. Fix: fixed test principals.
+- **Golden questions in prompts or fine-tuning data.** Fix: keep the set out of everything the system learns from.
+
+## Interview framework
+
+1. **Define the case:** question, persona, route, expected behaviour, reference, sections with versions, source and tags.
+2. **Source it:** stratified logs, de-identified; expert cases for risk; production failures; synthetic for thin cells.
+3. **Generate carefully:** personas and styles, multi-hop pairs, overlap and leak filters, re-labelling against the whole index, review with an acceptance bar.
+4. **Size by stratum:** state p, n and the margin per slice you report.
+5. **Maintain it:** versions, resolution per build, stale flags, failures in, a frozen holdout.
+
+**What interviewers listen for:** personas in the test cases, a margin per slice, and an answer to "what happens to your labels when you re-chunk?".
+
+**Red flags:** "we generated 1,000 questions with Ragas" with no review, no unanswerable cases and no personas.
+
+## Further reading
+
+- [Latent Retrieval for Weakly Supervised Open Domain Question Answering (Lee, Chang and Toutanova, 2019)](https://arxiv.org/abs/1906.00300)
+- [HotpotQA (Yang et al., 2018)](https://arxiv.org/abs/1809.09600) · [Know What You Don't Know: Unanswerable Questions for SQuAD (Rajpurkar, Jia and Liang, 2018)](https://arxiv.org/abs/1806.03822)
+- [Synthetic Test Collections for Retrieval Evaluation (Rahmani et al., SIGIR 2024)](https://arxiv.org/abs/2405.07767) · [LLM Evaluators Recognize and Favor Their Own Generations (Panickssery, Bowman and Feng, 2024)](https://arxiv.org/abs/2404.13076)
+- [Ragas: test set generation for RAG](https://docs.ragas.io/en/stable/concepts/test_data_generation/rag/) · [Ragas personas](https://docs.ragas.io/en/stable/howtos/customizations/testgenerator/_persona_generator/) · [Ragas source](https://github.com/vibrantlabsai/ragas)
+- [DeepEval Synthesizer](https://deepeval.com/docs/synthesizer-introduction) · [LlamaIndex retrieval evaluation](https://developers.llamaindex.ai/python/framework/module_guides/evaluating/usage_pattern_retrieval/) · [Presidio](https://github.com/data-privacy-stack/presidio)
+- [LangSmith: manage datasets](https://docs.langchain.com/langsmith/manage-datasets) · [Langfuse datasets](https://langfuse.com/docs/evaluation/experiments/datasets)
+- On this site: [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation) · [Evaluating Retrieval](/ai-system-design/genai-system-design/rag-retrieval-evaluation) · [Faithfulness, Groundedness & Citations](/ai-system-design/genai-system-design/rag-faithfulness-and-groundedness) · [Building Eval Datasets](/ai-system-design/genai-system-design/building-eval-datasets) · [Synthetic Data & Dataset Curation](/ai-system-design/genai-system-design/synthetic-data-and-dataset-curation)
+
+<InterviewQuestions>
+  <InterviewQuestion question="What does a test case for a RAG system hold beyond a question and a reference answer?" category="Concepts" level="Junior">
+    - The relevant sections, each pinned to a document version, so retrieval metrics have labels that survive a change of chunk size.
+    - The persona whose permissions apply: the same question has a different right answer for the CEO and for an intern.
+    - The route the router should take, and the expected behaviour: answer, abstain or refuse.
+    - Its source (logs, expert, failure, synthetic) and tags for the strata it is reported in.
+  </InterviewQuestion>
+  <InterviewQuestion question="How would you generate synthetic test questions for a RAG system, and what goes wrong if you do not check them?" category="Evaluation" level="Mid">
+    - Sample seed chunks per source, write single-hop questions from one chunk and multi-hop questions from chunks linked by a shared entity, with a persona and a style for each; Ragas and DeepEval both do this.
+    - Unchecked, the questions copy the chunk's wording, which flatters keyword search; some contain their own answer; and each is labelled with its seed chunk only, so a retriever that finds another chunk with the same fact scores a miss.
+    - So filter overlap and leaks in code, deduplicate, re-label against a pool over the whole index, and have people review a sample against an acceptance bar set beforehand.
+  </InterviewQuestion>
+  <InterviewQuestion question="Why can a test set generated from chunks make BM25 look better than it is?" category="Concepts" level="Mid">
+    - The generator writes while reading the chunk, so its question reuses the chunk's words, and BM25 matches words.
+    - Lee, Chang and Toutanova found that where the questioner already knows the answer, BM25 is sufficient, while on genuine information-seeking questions their learned retriever beat it by up to 19 points.
+    - I would compare the keyword leg's recall on synthetic and logged questions, report synthetic cases as their own slice, and assign question styles such as web-search-like or misspelled.
+  </InterviewQuestion>
+  <InterviewQuestion question="You must report RAG quality for each of five document sources. How many test questions do you need?" category="Trade-offs" level="Senior">
+    - Size each source, not the total. At a rate of 0.90, the 95% margin is 1.96 times the square root of 0.09 over n: 200 cases a source give about plus or minus 4.2 points, so 1,000 searched cases, which together give plus or minus 1.9.
+    - Reversed, the cases a stratum needs are 1.96 squared times p times 1 minus p over the margin squared: 196 for 4.2 points, 139 for 5.
+    - Cells inside a source, such as 40 multi-hop questions, are only flags at about plus or minus 9 points. To estimate the user-weighted average, re-weight each source by its share of traffic.
+  </InterviewQuestion>
+  <InterviewQuestion question="After an index rebuild with a new chunker, recall on the golden set fell to near zero. What happened, and how do you prevent it?" category="Failure modes" level="Senior">
+    - The labels were raw chunk ids, and a new chunker renumbers every chunk, so no retrieved id matches a labelled one; the retriever may be fine.
+    - Store labels as document, section and version, resolve them to the chunk ids of each build at run time, and fail the run if any labelled section does not resolve.
+    - Flag cases whose documents changed version for a person to confirm, rather than editing them in place.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do you keep a RAG test set trustworthy for a year while documents, permissions and the system change?" category="Architecture" level="Senior">
+    - Version it with an id, a content hash and a changelog, and compare scores only within a version.
+    - Give every case fixed test principals rather than a real user, and check in code on every version that its sections exist and are readable by its persona.
+    - Add each reviewed production failure to its stratum and retire old cases to keep strata balanced.
+    - Keep a frozen holdout that nobody who tunes may read, and treat a gain on the main set that the holdout does not show as overfitting, once the gap exceeds the two sets' combined margin.
+  </InterviewQuestion>
+</InterviewQuestions>
