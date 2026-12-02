@@ -1,9 +1,11 @@
 // Static checks for diagram specs, run by tests/unit/diagrams/specs.test.ts over every spec in
 // assets/diagrams/animated. Returns plain problem strings; an empty array means the spec is fine.
 
+import fs from "node:fs";
+import path from "node:path";
 import { SERVICE_BY_ID } from "@/lib/cloud-catalog";
 import { getIconComponent } from "@/lib/icons";
-import { DIAGRAM_ICONS } from "./diagram-icons";
+import { DIAGRAM_ICONS, logoId } from "./diagram-icons";
 import { boundaryTabWidth, zoneTabWidth } from "./diagram-style";
 import { NODE_H, NODE_W, boundsOverlap, nodeBounds, shapeBounds, type Bounds } from "./geometry";
 import { isGlyph } from "./glyphs";
@@ -24,6 +26,10 @@ const SIDE_PAD = 2;
 /** Layout labels: at most this many "\n"-separated lines, each 15px tall (layout-diagram.client.tsx LINE_H). */
 const MAX_LINES = 3;
 const LINE_H = 15;
+/** A layout box or cell with a logo centres its text right of the tile, from x + 48 (layout-diagram.client.tsx). */
+const LOGO_TEXT_X = 48;
+/** Height a layout box or cell needs around the 36-unit logo tile. */
+const LOGO_MIN_H = 44;
 
 /** Problems found in a spec of any kind; an empty array means it passes. */
 export function lintSpec(spec: AnySpec): string[] {
@@ -47,7 +53,19 @@ const insideCanvas = (b: Bounds, width: number, height: number) =>
 
 /** A card node draws its icon (and starts its text at x + 52) only when the name resolves, as in CardNode. */
 const drawsIcon = (name: string | undefined) =>
-  !!name && (isGlyph(name) || !!DIAGRAM_ICONS[name] || !!getIconComponent(name));
+  !!name && (!!logoId(name) || isGlyph(name) || !!DIAGRAM_ICONS[name] || !!getIconComponent(name));
+
+/**
+ * A product logo, `icon: "logo:<vendor>/<slug>"`, must name a file in assets/logos/tech (the ids <TechIcon> takes).
+ * Read from the source folder, so the check does not depend on a built asset manifest.
+ */
+function lintLogo(icon: string | undefined, what: string): string[] {
+  const id = logoId(icon);
+  if (id === undefined) return [];
+  const known =
+    /^[a-z0-9-]+\/[a-z0-9-]+$/.test(id) && fs.existsSync(path.join(process.cwd(), "assets/logos/tech", `${id}.svg`));
+  return known ? [] : [`${what}: unknown logo "${icon}" (no assets/logos/tech/${id}.svg)`];
+}
 
 /** True when `text` in `font` fits in `room` units. */
 const fits = (text: string, font: TextFont, room: number) => measureText(text, font) <= room;
@@ -140,8 +158,10 @@ function lintArchitecture(spec: DiagramSpec): string[] {
         out.push(`node "${n.id}": sub "${n.sub}" is ${over(n.sub, FONTS.sub, room)}px wider than its ${w}px box`);
       if ((n.h ?? NODE_H) < 36) out.push(`node "${n.id}": height ${n.h} is too small for a label`);
       if (n.fill && n.accent) out.push(`node "${n.id}": fill does nothing on an accent node`);
-    } else if (n.fill) {
-      out.push(`node "${n.id}": fill only applies to card nodes, not glyph nodes`);
+      out.push(...lintLogo(n.icon, `node "${n.id}"`));
+    } else {
+      if (n.fill) out.push(`node "${n.id}": fill only applies to card nodes, not glyph nodes`);
+      if (logoId(n.icon) !== undefined) out.push(`node "${n.id}": logos only draw on card nodes, not glyph nodes`);
     }
     out.push(...lintCloudRefs(n));
   }
@@ -194,6 +214,10 @@ function lintLayout(spec: LayoutSpec): string[] {
     if (s.symbol && s.type !== "circle") out.push(`shape "${s.id}": symbol only applies to circles`);
     if (s.fill && s.type !== "box" && s.type !== "cell" && s.type !== "circle")
       out.push(`shape "${s.id}": fill only applies to boxes, cells and circles`);
+    const logo = logoId(s.icon) !== undefined;
+    if (s.icon !== undefined && !logo) out.push(`shape "${s.id}": icon must be a logo, "logo:<vendor>/<slug>"`);
+    if (logo && s.type !== "box" && s.type !== "cell") out.push(`shape "${s.id}": logos only draw on boxes and cells`);
+    out.push(...lintLogo(s.icon, `shape "${s.id}"`));
     if (s.type === "arrow") {
       if (s.from && !shapes.has(s.from)) out.push(`arrow "${s.id}": unknown shape "${s.from}"`);
       if (s.to && !shapes.has(s.to)) out.push(`arrow "${s.id}": unknown shape "${s.to}"`);
@@ -209,8 +233,10 @@ function lintLayout(spec: LayoutSpec): string[] {
       out.push(`shape "${s.id}" leaves the ${spec.width}×${spec.height} canvas`);
     const lines = s.label?.split("\n") ?? [];
     if (lines.length > MAX_LINES) out.push(`shape "${s.id}": label has ${lines.length} lines (at most ${MAX_LINES})`);
+    if (logo && (s.type === "box" || s.type === "cell") && b.y2 - b.y1 < LOGO_MIN_H)
+      out.push(`shape "${s.id}": a logo needs a box at least ${LOGO_MIN_H}px tall`);
     if (s.label && (s.type === "box" || s.type === "cell")) {
-      const room = b.x2 - b.x1 - SIDE_PAD * 2;
+      const room = b.x2 - b.x1 - SIDE_PAD * 2 - (logo ? LOGO_TEXT_X : 0);
       for (const line of lines)
         if (!fits(line, FONTS.shape, room))
           out.push(`shape "${s.id}": label "${line}" is ${over(line, FONTS.shape, room)}px wider than its box`);
@@ -252,6 +278,7 @@ function lintSequence(spec: SequenceSpec): string[] {
 
   // Lane headers are at most SEQ.headerMaxW wide, with the text at +46 after an icon (sequence-diagram.client.tsx).
   for (const l of spec.lanes) {
+    if (logoId(l.icon) !== undefined) out.push(`lane "${l.id}": logos only draw on card nodes and layout boxes`);
     const room = l.icon ? SEQ.headerMaxW - 46 - RIGHT_PAD : SEQ.headerMaxW - SIDE_PAD * 2;
     if (!fits(l.label, FONTS.label, room))
       out.push(`lane "${l.id}": label "${l.label}" is ${over(l.label, FONTS.label, room)}px wider than its header`);

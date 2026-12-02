@@ -11,11 +11,12 @@ import {
   type Emphasis,
   type Phase,
 } from "./build-view";
-import { DIAGRAM_ICONS } from "./diagram-icons";
+import { DIAGRAM_ICONS, logoId } from "./diagram-icons";
 import {
   Defs,
   DiagramFigure,
   HighlightRing,
+  LogoTile,
   NewRing,
   Packet,
   LabelPill,
@@ -72,6 +73,8 @@ export interface AnimatedDiagramProps {
   cloud?: CloudProvider;
   /** Short service names for the catalog ids used in node.cloud, resolved on the server (see ./diagram.tsx). */
   cloudNames?: Record<string, string>;
+  /** Inline SVG of each product logo the nodes use (`icon: "logo:oss/qdrant"`), by logo id, resolved on the server. */
+  logos?: Record<string, string>;
   /** Id prefix for SVG defs from the server wrapper (./diagram.tsx). Behind next/dynamic a client-side useId does
    *  not match between SSR and hydration; without it (tests, direct use) the renderer falls back to useId. */
   idBase?: string;
@@ -92,6 +95,7 @@ export function AnimatedDiagram({
   path,
   cloud: initialCloud,
   cloudNames = {},
+  logos = {},
   idBase,
 }: AnimatedDiagramProps) {
   const playback = usePlayback(step, idBase);
@@ -136,7 +140,14 @@ export function AnimatedDiagram({
         ))}
       </g>
       {view.nodes.map(({ node, phase }) => (
-        <Node key={node.id} node={display(node)} phase={phase} emphasis={emphasis} tag={tags.get(node.id)} />
+        <Node
+          key={node.id}
+          node={display(node)}
+          phase={phase}
+          emphasis={emphasis}
+          tag={tags.get(node.id)}
+          logos={logos}
+        />
       ))}
     </DiagramFigure>
   );
@@ -175,11 +186,13 @@ function Node({
   phase,
   emphasis,
   tag,
+  logos,
 }: {
   node: DiagramNode;
   phase: Phase;
   emphasis: Emphasis | undefined;
   tag: TagSpot | undefined;
+  logos: Record<string, string>;
 }) {
   const bright = nodeEmphasised(emphasis, node.id);
   const ringed = !!emphasis && bright;
@@ -193,7 +206,7 @@ function Node({
     >
       {ringed && <HighlightRing bounds={nodeBounds(node)} tone={node.tone ?? "neutral"} />}
       {phase === "new" && <NewRing bounds={nodeBounds(node)} tag={tag} />}
-      {node.variant === "glyph" ? <GlyphNode node={node} /> : <CardNode node={node} />}
+      {node.variant === "glyph" ? <GlyphNode node={node} /> : <CardNode node={node} logos={logos} />}
     </g>
   );
 }
@@ -216,15 +229,16 @@ function GlyphNode({ node }: { node: DiagramNode }) {
   );
 }
 
-function CardNode({ node }: { node: DiagramNode }) {
+function CardNode({ node, logos }: { node: DiagramNode; logos: Record<string, string> }) {
   const w = node.w ?? NODE_W;
   const h = node.h ?? NODE_H;
   const tone = node.tone ?? "neutral";
   const x = node.x - w / 2;
   const y = node.y - h / 2;
+  const logo = logoId(node.icon);
   const glyph = isGlyph(node.icon) ? node.icon : undefined;
-  const Icon = !glyph && node.icon ? (DIAGRAM_ICONS[node.icon] ?? getIconComponent(node.icon)) : undefined;
-  const hasIcon = !!glyph || !!Icon;
+  const Icon = !glyph && !logo && node.icon ? (DIAGRAM_ICONS[node.icon] ?? getIconComponent(node.icon)) : undefined;
+  const hasIcon = !!glyph || !!Icon || !!logo;
   const textX = hasIcon ? x + 52 : node.x;
   const anchor = hasIcon ? "start" : "middle";
   const ink = node.accent ? "var(--paper)" : "var(--ink)";
@@ -252,7 +266,7 @@ function CardNode({ node }: { node: DiagramNode }) {
         strokeWidth={1.5}
         data-fill={node.accent || fill === "paper" ? undefined : fill}
       />
-      {(node.accent || Icon) && (
+      {!logo && (node.accent || Icon) && (
         <rect
           x={x + 8}
           y={node.y - 18}
@@ -264,6 +278,7 @@ function CardNode({ node }: { node: DiagramNode }) {
       )}
       {glyph && <Glyph name={glyph} tone={tone} cx={x + 26} cy={node.y} size={node.accent ? 30 : 36} />}
       {Icon && <Icon x={x + 15} y={node.y - 11} width={22} height={22} style={{ color: stroke(tone) }} />}
+      {logo && <LogoTile id={logo} svg={logos[logo]} tone={tone} cx={x + 26} cy={node.y} />}
       <text
         x={textX}
         y={node.sub ? node.y - 3 : node.y + 4.5}

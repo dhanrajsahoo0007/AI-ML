@@ -33,3 +33,13 @@ export const DIAGRAM_ICONS: Record<string, LucideIcon> = {
   globe: Globe,
   workers: Workflow,
 };
+
+const LOGO_PREFIX = "logo:";
+
+/**
+ * The logo id of a product-logo icon: `icon: "logo:oss/qdrant"` → "oss/qdrant", which is
+ * assets/logos/tech/oss/qdrant.svg (the same id <TechIcon> takes). Undefined for glyph and Lucide names.
+ */
+export function logoId(icon: string | undefined): string | undefined {
+  return icon?.startsWith(LOGO_PREFIX) ? icon.slice(LOGO_PREFIX.length) : undefined;
+}

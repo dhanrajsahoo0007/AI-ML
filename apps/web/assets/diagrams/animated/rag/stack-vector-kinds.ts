@@ -18,6 +18,10 @@ import { SCALE_INDEX } from "@/components/diagrams/presets/rag-scale";
 // docs); LanceDB is an "embedded retrieval library" (GitHub); sqlite-vec is a SQLite extension (README); Milvus
 // offers DISKANN among its indexes (Milvus docs).
 //
+// Logos: the one cell about a single product with a logo in assets/logos/tech, DiskANN in Milvus, shows Milvus's. The
+// server header has no room beside a logo for its four names; FAISS, hnswlib, ScaNN, Chroma, LanceDB and sqlite-vec
+// have no logo.
+//
 // Geometry: a 140-wide row-title column at x 10, three 226-wide columns from x 160 (gap 8). Header row at y 14 (h 54),
 // body rows from y 78, 46 tall with 8 between. Tones: the three column headers violet (stores), body cells neutral,
 // the archive row violet with the server cell highlighted (the one highlight).
@@ -107,6 +111,7 @@ const body: LayoutShape[] = ROWS.flatMap((r, ri) =>
     w: COL_W,
     h: ROW_H,
     label: c,
+    ...(r.id === "index" && KINDS[ci].id === "srv" ? { icon: "logo:oss/milvus" } : {}),
     tone: RAG_TONE.infra,
     quiet: true,
     step: ci + 1,

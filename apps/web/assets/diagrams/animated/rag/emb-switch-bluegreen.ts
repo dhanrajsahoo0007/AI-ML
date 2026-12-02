@@ -62,7 +62,7 @@ const spec: DiagramSpec = {
       id: "sor",
       label: "PostgreSQL",
       sub: `${SCALE_CORPUS.chunks / 1e6}M chunk rows`,
-      icon: "database",
+      icon: "logo:oss/postgresql",
       tone: RAG_TONE.store,
       fill: "pastel",
       x: X[0],

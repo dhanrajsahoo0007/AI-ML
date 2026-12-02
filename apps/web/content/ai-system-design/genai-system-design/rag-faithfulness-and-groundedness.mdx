@@ -45,8 +45,8 @@ Keep the three answer checks apart: each fails for a different reason.
 
 Tools that report "faithfulness" count different things (documentation and source checked December 2026):
 
-- **Ragas** `Faithfulness`: a claim counts if it "can be inferred from the retrieved context". Silence fails.
-- **DeepEval** `FaithfulnessMetric`: "a claim is considered truthful if it does not contradict any facts" in the retrieval context. Silence passes.
+- <TechIcon id="ai/ragas" className="dark:rounded-sm dark:bg-white dark:p-px" /> **Ragas** `Faithfulness`: a claim counts if it "can be inferred from the retrieved context". Silence fails.
+- <TechIcon id="ai/deepeval" /> **DeepEval** `FaithfulnessMetric`: "a claim is considered truthful if it does not contradict any facts" in the retrieval context. Silence passes.
 - **TruLens** groundedness: by default a tokenizer splits the answer into sentences, trivial ones are dropped, a judge scores each from 0 to 3, and the normalised scores are averaged. Its docstring says "Abstentions will be considered as grounded."
 
 In the answer below, no chunk contradicts "Support can text you a new code", so by its documented rule DeepEval scores 4 of 4 (1.00) where Ragas scores 3 of 4 (0.75). Never compare scores across tools.

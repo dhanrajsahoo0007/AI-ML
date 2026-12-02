@@ -6,6 +6,8 @@ import {
   DiagramFigure,
   HighlightRing,
   LabelPill,
+  LOGO_TILE,
+  LogoTile,
   NewRing,
   Packet,
   Zone,
@@ -13,6 +15,7 @@ import {
 } from "./diagram-shared.client";
 import { LAYOUT_ONLY_TONES, TONES, markerUrl, pastel, phaseOpacity, soft, stroke, toneText } from "./diagram-style";
 import { arrowPoints, boundsCentre, pathD, pointAt, shapeBounds, smoothPathD, type Point } from "./geometry";
+import { logoId } from "./diagram-icons";
 import { layoutTags, shapeRingPad, type TagSpot } from "./new-tags";
 import type { LayoutShape, LayoutSpec, LayoutTone } from "./types";
 
@@ -24,6 +27,8 @@ interface LayoutDiagramProps {
   step?: number;
   stepper?: boolean;
   minWidth?: number;
+  /** Inline SVG of each product logo the shapes use (`icon: "logo:oss/qdrant"`), by logo id, resolved on the server. */
+  logos?: Record<string, string>;
   /** Id prefix for SVG defs from the server wrapper (./diagram.tsx). Behind next/dynamic a client-side useId does
    *  not match between SSR and hydration; without it (tests, direct use) the renderer falls back to useId. */
   idBase?: string;
@@ -39,6 +44,7 @@ export function LayoutDiagram({
   step,
   stepper = false,
   minWidth = 560,
+  logos = {},
   idBase,
 }: LayoutDiagramProps) {
   const playback = usePlayback(step, idBase);
@@ -83,7 +89,7 @@ export function LayoutDiagram({
       {view.shapes
         .filter((v) => !isLine(v.shape))
         .map((v) => (
-          <Shape key={v.shape.id} shape={v.shape} phase={v.phase} tag={tags.get(v.shape.id)} />
+          <Shape key={v.shape.id} shape={v.shape} phase={v.phase} tag={tags.get(v.shape.id)} logos={logos} />
         ))}
     </DiagramFigure>
   );
@@ -93,6 +99,9 @@ const isLine = (s: LayoutShape) => s.type === "arrow" || s.type === "path";
 
 /** Line height of multi-line labels. */
 const LINE_H = 15;
+/** A box or cell with a logo: the tile sits 8 in from the left, and the text centres in the room right of it. */
+const LOGO_INSET = 8;
+const LOGO_TEXT_X = LOGO_INSET + LOGO_TILE + 4;
 
 function fillOf(shape: LayoutShape, tone: LayoutTone) {
   // A highlighted shape carries paper text, so its solid fill is the AA-safe text tone, not the stroke.
@@ -101,10 +110,22 @@ function fillOf(shape: LayoutShape, tone: LayoutTone) {
   return fill === "paper" ? "var(--paper)" : fill === "pastel" ? pastel(tone) : soft(tone);
 }
 
-function Shape({ shape, phase, tag }: { shape: LayoutShape; phase: Phase; tag: TagSpot | undefined }) {
+function Shape({
+  shape,
+  phase,
+  tag,
+  logos,
+}: {
+  shape: LayoutShape;
+  phase: Phase;
+  tag: TagSpot | undefined;
+  logos: Record<string, string>;
+}) {
   const tone = shape.tone ?? "neutral";
   const b = shapeBounds(shape);
-  const [cx, cy] = boundsCentre(b);
+  const logo = shape.type === "box" || shape.type === "cell" ? logoId(shape.icon) : undefined;
+  const [centreX, cy] = boundsCentre(b);
+  const cx = logo ? (b.x1 + LOGO_TEXT_X + b.x2) / 2 : centreX;
   const w = b.x2 - b.x1;
   const h = b.y2 - b.y1;
   const rx = shape.type === "cell" ? 4 : 10;
@@ -162,6 +183,7 @@ function Shape({ shape, phase, tag }: { shape: LayoutShape; phase: Phase; tag: T
           data-weight={weighted ? shape.weight : undefined}
         />
       )}
+      {logo && <LogoTile id={logo} svg={logos[logo]} tone={tone} cx={b.x1 + LOGO_INSET + LOGO_TILE / 2} cy={cy} />}
       {lines.length > 0 && (
         <text
           x={cx}

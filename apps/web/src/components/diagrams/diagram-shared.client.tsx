@@ -563,3 +563,58 @@ export function IconAt({
   const s = size * 0.62;
   return <Icon x={cx - s / 2} y={cy - s / 2} width={s} height={s} style={{ color: stroke(tone) }} />;
 }
+
+/** Side of the tile a product logo sits on (the same 36 as a card node's icon tile), and of the logo inside it. */
+export const LOGO_TILE = 36;
+const LOGO_SIZE = 24;
+
+/**
+ * A product logo (`icon: "logo:<vendor>/<slug>"`) centred on (cx, cy), on a white rounded tile in both themes, as
+ * <SystemLogo> does, so a black or dark brand mark still reads on a dark card. `svg` is the logo's inline markup,
+ * resolved from the asset manifest by the server wrapper (./diagram.tsx); marks drawn in currentColor come out
+ * near-black. Without markup (a renderer used directly, or a logo missing in `next dev`) the tile shows initials.
+ */
+export function LogoTile({
+  id,
+  svg,
+  tone,
+  cx,
+  cy,
+}: {
+  id: string;
+  svg: string | undefined;
+  tone: LayoutTone;
+  cx: number;
+  cy: number;
+}) {
+  const half = LOGO_TILE / 2;
+  const words = (id.split("/").pop() ?? id).split("-");
+  const initials = (words.length > 1 ? words[0][0] + words[1][0] : words[0].slice(0, 2)).toUpperCase();
+  return (
+    <g data-logo={id}>
+      <rect
+        x={cx - half}
+        y={cy - half}
+        width={LOGO_TILE}
+        height={LOGO_TILE}
+        rx={9}
+        style={{ fill: "#ffffff", stroke: stroke(tone) }}
+        strokeOpacity={0.35}
+      />
+      {svg ? (
+        <svg
+          x={cx - LOGO_SIZE / 2}
+          y={cy - LOGO_SIZE / 2}
+          width={LOGO_SIZE}
+          height={LOGO_SIZE}
+          style={{ color: "#171717" }}
+          dangerouslySetInnerHTML={{ __html: svg }}
+        />
+      ) : (
+        <text x={cx} y={cy + 4} textAnchor="middle" fontSize={11} fontWeight={600} style={{ fill: "#171717" }}>
+          {initials}
+        </text>
+      )}
+    </g>
+  );
+}

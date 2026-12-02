@@ -69,7 +69,7 @@ const spec: DiagramSpec = {
       id: "pg",
       label: "PostgreSQL",
       sub: `${chunksM} rows + pgvector`,
-      icon: "database",
+      icon: "logo:oss/postgresql",
       tone: RAG_TONE.store,
       fill: "pastel",
       x: X[0],

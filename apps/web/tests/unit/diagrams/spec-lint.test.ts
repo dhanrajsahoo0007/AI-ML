@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { lintSpec } from "@/components/diagrams/spec-lint";
-import type { DiagramSpec, LayoutSpec, SequenceSpec } from "@/components/diagrams/types";
+import type { DiagramSpec, LayoutShape, LayoutSpec, SequenceSpec } from "@/components/diagrams/types";
 import { layout, paperLayout, seq } from "./fixtures";
 
 const base: DiagramSpec = {
@@ -142,6 +142,85 @@ describe("lintSpec: architecture", () => {
     );
     expect(problems).toContain('node "a": fill only applies to card nodes, not glyph nodes');
     expect(problems).toContain('node "b": fill does nothing on an accent node');
+  });
+});
+
+describe("lintSpec: product logos", () => {
+  it("accepts a logo from assets/logos/tech and starts the text after its tile", () => {
+    const problems = lintSpec(
+      with_({
+        nodes: [
+          { id: "a", label: "Vector DB", sub: "Qdrant", icon: "logo:oss/qdrant", x: 100, y: 100, w: 140 },
+          // The same label without room for the tile: 120 − 52 − 2 leaves 66.
+          { id: "b", label: "Vector database", icon: "logo:ai/openai", x: 400, y: 100, w: 120, step: 2 },
+        ],
+      })
+    );
+    expect(problems).toEqual(['node "b": label "Vector database" is 42px wider than its 120px box']);
+  });
+
+  it("flags an unknown logo id, a malformed one and a logo on a glyph node", () => {
+    const problems = lintSpec(
+      with_({
+        nodes: [
+          { id: "a", label: "Store", icon: "logo:oss/no-such-product", x: 100, y: 100 },
+          { id: "b", label: "Store", icon: "logo:qdrant", x: 300, y: 100, step: 2 },
+          { id: "c", label: "Index", icon: "logo:oss/qdrant", variant: "glyph", x: 500, y: 100 },
+        ],
+      })
+    );
+    expect(problems).toEqual([
+      'node "a": unknown logo "logo:oss/no-such-product" (no assets/logos/tech/oss/no-such-product.svg)',
+      'node "b": unknown logo "logo:qdrant" (no assets/logos/tech/qdrant.svg)',
+      'node "c": logos only draw on card nodes, not glyph nodes',
+    ]);
+  });
+
+  it("allows logos on layout boxes and cells only, and narrows their text room", () => {
+    const box = (id: string, x: number, patch: Partial<LayoutShape>): LayoutShape => ({
+      id,
+      type: "box",
+      x,
+      y: 10,
+      w: 150,
+      h: 44,
+      label: "PostgreSQL",
+      icon: "logo:oss/postgresql",
+      ...patch,
+    });
+    const spec = (shapes: LayoutShape[]): LayoutSpec => ({
+      kind: "layout",
+      title: "Logos",
+      width: 900,
+      height: 120,
+      shapes,
+    });
+    expect(lintSpec(spec([box("a", 10, {})]))).toEqual([]);
+    const problems = lintSpec(
+      spec([
+        // 150 − 48 − 4 leaves 98 units beside the tile; without a logo the same box has 146.
+        box("a", 10, { label: "Elasticsearch or OpenSearch" }),
+        box("b", 170, { h: 36 }),
+        box("c", 330, { icon: "database" }),
+        box("d", 490, { icon: "logo:oss/nope" }),
+        { id: "t", type: "text", x: 650, y: 10, w: 150, h: 44, label: "Note", icon: "logo:oss/redis" },
+      ])
+    );
+    expect(problems).toEqual([
+      'shape "a": label "Elasticsearch or OpenSearch" is 85px wider than its box',
+      'shape "b": a logo needs a box at least 44px tall',
+      'shape "c": icon must be a logo, "logo:<vendor>/<slug>"',
+      'shape "d": unknown logo "logo:oss/nope" (no assets/logos/tech/oss/nope.svg)',
+      'shape "t": logos only draw on boxes and cells',
+    ]);
+  });
+
+  it("flags a logo on a sequence lane", () => {
+    const spec: SequenceSpec = {
+      ...seq,
+      lanes: [...seq.lanes.slice(0, 2), { id: "db", label: "DB", icon: "logo:oss/redis" }],
+    };
+    expect(lintSpec(spec)).toEqual(['lane "db": logos only draw on card nodes and layout boxes']);
   });
 });
 

@@ -93,10 +93,10 @@ The libraries reuse the classical names, but an LLM decides relevance at run tim
 
 | Library metric | What the LLM judges | Needs a reference answer |
 | --- | --- | --- |
-| Ragas `ContextPrecision` (legacy `LLMContextPrecisionWithReference`) | Each chunk against the reference; mean of precision@k over the ranks holding a relevant chunk | Yes; `LLMContextPrecisionWithoutReference` uses the response |
+| <TechIcon id="ai/ragas" className="dark:rounded-sm dark:bg-white dark:p-px" /> Ragas `ContextPrecision` (legacy `LLMContextPrecisionWithReference`) | Each chunk against the reference; mean of precision@k over the ranks holding a relevant chunk | Yes; `LLMContextPrecisionWithoutReference` uses the response |
 | Ragas `ContextRecall` (legacy `LLMContextRecall`) | Reference claims attributable to the context ÷ all claims | Yes |
 | TruLens `context_relevance` | Each chunk against the question | No |
-| DeepEval `ContextualPrecisionMetric`, `ContextualRecallMetric` | Chunks against `expected_output`; its statements attributable to the chunks | Yes |
+| <TechIcon id="ai/deepeval" /> DeepEval `ContextualPrecisionMetric`, `ContextualRecallMetric` | Chunks against `expected_output`; its statements attributable to the chunks | Yes |
 | DeepEval `ContextualRelevancyMetric` | Statements in the chunks relevant to the input | No |
 
 - **The denominator.** Ragas context precision divides by the relevant chunks *in the top K*, so a chunk never retrieved does not lower it; AP divides by all relevant chunks.

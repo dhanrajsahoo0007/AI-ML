@@ -41,7 +41,10 @@ export interface DiagramNode {
   label: string;
   /** Second, smaller line under the label. */
   sub?: string;
-  /** Glyph from ./glyphs, a key from DIAGRAM_ICONS, or any name from src/lib/icons.ts. */
+  /**
+   * Glyph from ./glyphs, a key from DIAGRAM_ICONS, any name from src/lib/icons.ts, or a product logo
+   * `"logo:<vendor>/<slug>"` (assets/logos/tech/<vendor>/<slug>.svg, card nodes only).
+   */
   icon?: string;
   /** Any diagram tone, including the diagram-only `pink` and `lime` (RAG and Transformer legends). */
   tone?: LayoutTone;
@@ -197,6 +200,11 @@ export interface LayoutShape {
   label?: string;
   /** Second, smaller line under the label (box and cell). */
   sub?: string;
+  /**
+   * Box and cell: a product logo, `"logo:<vendor>/<slug>"` (assets/logos/tech), on a white tile at the left; the text
+   * centres in the room to its right.
+   */
+  icon?: string;
   tone?: LayoutTone;
   /** Box, cell, circle: background strength. Defaults: box "paper", cell and circle "soft". */
   fill?: ShapeFill;
