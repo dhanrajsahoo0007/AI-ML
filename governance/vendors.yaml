@@ -1,0 +1,133 @@
+# Vendors: every third party that receives data from the site or serves code to it.
+# Schema: apps/web/scripts/governance/registers.ts (vendorsSchema). G-PR-02 (T-013) checks that every third-party
+# host in the CSP and in fetch() calls is listed under `hosts` (`*.example.com` covers every subdomain).
+# Add a vendor in the same PR as the code that calls it; the privacy page's vendor table follows (T-046).
+#
+# Facts only the owner can supply are TODO(owner) or null: data-processing terms (dpa) and acceptable-use policy
+# (aup) accepted or reviewed on a date, the data region, 2FA and a billing alert on the account (owner task O-10).
+# Hosts verified by grep over apps/web/src on 2026-12-03.
+
+- key: cloudflare
+  name: Cloudflare
+  role: infrastructure
+  purpose: "Hosting (Workers), DNS, CDN, Turnstile bot check and Web Analytics"
+  data: [IP address, request metadata, anonymous page views]
+  region: "Global edge network"
+  hosts: [static.cloudflareinsights.com, cloudflareinsights.com, challenges.cloudflare.com]
+  dpa: { url: "TODO(owner)", acceptedOn: null }
+  aup: { url: "TODO(owner)", reviewedOn: null }
+  accountOwner: dhanrajsahoo.work@gmail.com
+  twoFactor: null
+  billingAlert: null
+
+- key: neon
+  name: Neon
+  role: processor
+  purpose: "Postgres database for accounts, progress, billing records and the newsletter"
+  data: [name, email address, sign-in sessions, learning activity, billing records, consent records]
+  region: "TODO(owner)"
+  hosts: ["*.neon.tech"]
+  dpa: { url: "TODO(owner)", acceptedOn: null }
+  aup: { url: "TODO(owner)", reviewedOn: null }
+  accountOwner: dhanrajsahoo.work@gmail.com
+  twoFactor: null
+  billingAlert: null
+  notes: "Reached only from the Worker through DATABASE_URL; no host literal in the code. business.NEON_REGION is still TODO."
+
+- key: google
+  name: Google (Sign in with Google)
+  role: identity-provider
+  purpose: "Sign-in with a Google account; profile pictures after sign-in"
+  data: [name, email address, profile picture URL, Google account id]
+  region: "TODO(owner)"
+  hosts: [accounts.google.com, oauth2.googleapis.com, www.googleapis.com, lh3.googleusercontent.com]
+  dpa: { url: "TODO(owner)", acceptedOn: null }
+  aup: { url: "TODO(owner)", reviewedOn: null }
+  accountOwner: dhanrajsahoo.work@gmail.com
+  twoFactor: null
+  billingAlert: null
+  notes: "oauth2.googleapis.com and www.googleapis.com are called by better-auth, not by our code. OAuth consent screen verification is owner task O-9."
+
+- key: dodo-payments
+  name: Dodo Payments
+  role: merchant-of-record
+  purpose: "Checkout, subscriptions, refunds, tax; the merchant of record for every order"
+  data: [email address, name, country, payment details (held by Dodo, not by us)]
+  region: "TODO(owner)"
+  hosts: [test.dodopayments.com, live.dodopayments.com, test.checkout.dodopayments.com]
+  dpa: { url: "TODO(owner)", acceptedOn: null }
+  aup: { url: "TODO(owner)", reviewedOn: null }
+  accountOwner: dhanrajsahoo.work@gmail.com
+  twoFactor: null
+  billingAlert: null
+  notes: "Account approval (including the 7-day refund policy) is owner task O-7."
+
+- key: resend
+  name: Resend
+  role: processor
+  purpose: "Transactional and newsletter email"
+  data: [email address, delivery events]
+  region: "TODO(owner)"
+  hosts: [api.resend.com]
+  dpa: { url: "TODO(owner)", acceptedOn: null }
+  aup: { url: "TODO(owner)", reviewedOn: null }
+  accountOwner: dhanrajsahoo.work@gmail.com
+  twoFactor: null
+  billingAlert: null
+  notes: "Domain verification and SPF, DKIM, DMARC are owner task O-12."
+
+- key: sentry
+  name: Sentry
+  role: processor
+  purpose: "Error reports (off until SENTRY_DSN is set)"
+  data: [IP address, user agent, error context]
+  region: "TODO(owner)"
+  hosts: ["*.ingest.us.sentry.io"]
+  dpa: { url: "TODO(owner)", acceptedOn: null }
+  aup: { url: "TODO(owner)", reviewedOn: null }
+  accountOwner: dhanrajsahoo.work@gmail.com
+  twoFactor: null
+  billingAlert: null
+  notes: "The host comes from the DSN. business.SENTRY_REGION is still TODO."
+
+- key: posthog
+  name: PostHog
+  role: processor
+  purpose: "Product analytics (off until its key is set; anonymous)"
+  data: [anonymous page views and events]
+  region: "TODO(owner)"
+  hosts: [us.i.posthog.com]
+  dpa: { url: "TODO(owner)", acceptedOn: null }
+  aup: { url: "TODO(owner)", reviewedOn: null }
+  accountOwner: dhanrajsahoo.work@gmail.com
+  twoFactor: null
+  billingAlert: null
+  notes: "us.i.posthog.com is the default host (DEFAULT_POSTHOG_HOST); add eu.i.posthog.com if the EU region is chosen. business.POSTHOG_REGION is still TODO."
+
+- key: jsdelivr
+  name: jsDelivr
+  role: cdn
+  purpose: "Serves the pinned Pyodide build to the DSA code runner"
+  data: [IP address, user agent]
+  region: "Global CDN"
+  hosts: [cdn.jsdelivr.net]
+  dpa: { url: null, acceptedOn: null }
+  aup: { url: "TODO(owner)", reviewedOn: null }
+  accountOwner: null
+  twoFactor: null
+  billingAlert: null
+  notes: "No account. Used only by the DSA section, which is release-blocked; disclose it on the privacy page or self-host Pyodide before DSA ships."
+
+- key: better-stack
+  name: Better Stack
+  role: processor
+  purpose: "Uptime monitoring and logs (named on the privacy page; not wired up in code yet)"
+  data: [request metadata]
+  region: "TODO(owner)"
+  hosts: []
+  dpa: { url: "TODO(owner)", acceptedOn: null }
+  aup: { url: "TODO(owner)", reviewedOn: null }
+  accountOwner: dhanrajsahoo.work@gmail.com
+  twoFactor: null
+  billingAlert: null
+  notes: "Listed because privacy.mdx names it. Remove it from both, or add its hosts when it is wired up."

@@ -1,0 +1,29 @@
+# Licences any npm dependency may have (SPDX ids), and reviewed exceptions.
+# Schema: apps/web/scripts/governance/registers.ts (licenseAllowlistSchema). G-IP-05 (T-016) reads every
+# `packages[*].license` in package-lock.json; a licence outside `allow` fails unless the package is an exception.
+# `package` may end in `*`.
+
+allow:
+  - MIT
+  - ISC
+  - BSD-2-Clause
+  - BSD-3-Clause
+  - Apache-2.0
+  - 0BSD
+  - CC0-1.0
+  - Unlicense
+  - BlueOak-1.0.0
+  - Python-2.0
+  - MPL-2.0
+  - Zlib
+  - OFL-1.1
+  - CC-BY-4.0
+  - PSF-2.0
+
+exceptions:
+  - package: sentry
+    license: FSL-1.1-Apache-2.0
+    reason: "Sentry CLI, build-time only, not shipped"
+  - package: "@img/sharp-libvips-*"
+    license: LGPL-3.0-or-later
+    reason: "Build-time image tool, dynamically linked, not shipped"
