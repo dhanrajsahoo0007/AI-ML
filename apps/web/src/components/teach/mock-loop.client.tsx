@@ -132,7 +132,7 @@ export function MockLoopClient({
         </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-hairline bg-paper-2/40 px-4 py-3 sm:px-5">
           <p className="min-w-0 flex-1 basis-56 text-xs text-muted-foreground">
-            Questions tagged to the company come first. The rest are ones asked across companies.
+            Questions tagged to the company come first. The rest are ones reported across companies.
           </p>
           <button type="button" className={primaryClass} onClick={begin} disabled={questions.length === 0}>
             <Play aria-hidden className="size-3.5" /> Start the loop

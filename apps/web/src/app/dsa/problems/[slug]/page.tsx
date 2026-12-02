@@ -73,7 +73,7 @@ export default async function ProblemPage({ params }: { params: ProblemParams })
           <LeetCodeLink slug={fm.leetcode} id={fm.leetcodeId} />
         </div>
         <Tags label="Patterns" items={labels.patterns} />
-        <Tags label="Asked at" items={labels.companies} />
+        <Tags label="Reported at" items={labels.companies} />
       </header>
 
       <article className="prose-editorial" data-dsa-statement>

@@ -15,7 +15,7 @@ function interviewsSeo() {
     kind: "question-bank",
     path: section.href,
     title: "AI and system design interview questions",
-    description: `${getQuestions().length.toLocaleString("en-US")} AI and system design interview questions with clear answers, organized by topic and tagged with the companies reported to ask them.`,
+    description: `${getQuestions().length.toLocaleString("en-US")} AI and system design interview questions with clear answers, organized by topic and tagged with the companies where they were publicly reported.`,
     crumbs: [{ label: "Home", href: "/" }, { label: section.label }],
   });
 }
@@ -89,7 +89,7 @@ export default function InterviewsIndexPage() {
         <PageHeader
           className="mt-10 mb-8 border-b border-hairline pb-12"
           title="Interview questions"
-          lead={`${total.toLocaleString("en-US")} interview questions with clear answers across AI and ML, system design, and behavioral and leadership, organized by topic and tagged with the companies reported to ask them. Filter by difficulty and company, search, and keep answers hidden until you are ready.`}
+          lead={`${total.toLocaleString("en-US")} interview questions with clear answers across AI and ML, system design, and behavioral and leadership, organized by topic and tagged with the companies where they were publicly reported. Filter by difficulty and company, search, and keep answers hidden until you are ready.`}
         />
       </FadeIn>
 
