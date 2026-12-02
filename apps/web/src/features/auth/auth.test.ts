@@ -51,23 +51,23 @@ describe.skipIf(!available)("auth (integration)", () => {
       });
       expect(res.status).toBe(200);
       expect(res.headers.get("cache-control")).toBe("no-store");
-      const token = res.headers.getSetCookie().find((c) => c.startsWith("oa.session_token="));
+      const token = res.headers.getSetCookie().find((c) => c.startsWith("tts.session_token="));
       expect(token).toMatch(/HttpOnly/i);
       expect(token).toMatch(/SameSite=Lax/i);
       expect(token).not.toMatch(/Domain=/i);
       expect(await sessionsOf(env.ids.pro_monthly)).toHaveLength(1);
     });
 
-    it("keeps the cached session encrypted: no email or name readable in oa.session_data (L2)", async () => {
+    it("keeps the cached session encrypted: no email or name readable in tts.session_data (L2)", async () => {
       const { POST } = await import("@/app/api/test/login/route");
       const res = await call(POST, "/api/test/login", {
         method: "POST",
         body: { userKey: "free" },
         headers: { [TEST_LOGIN_HEADER]: TEST_KEY },
       });
-      const data = res.headers.getSetCookie().find((c) => c.startsWith("oa.session_data="));
+      const data = res.headers.getSetCookie().find((c) => c.startsWith("tts.session_data="));
       expect(data).toBeDefined();
-      const value = decodeURIComponent(data!.split(";")[0]!.slice("oa.session_data=".length));
+      const value = decodeURIComponent(data!.split(";")[0]!.slice("tts.session_data=".length));
       const decoded = value
         .split(".")
         .map((part) => Buffer.from(part, "base64url").toString("latin1"))

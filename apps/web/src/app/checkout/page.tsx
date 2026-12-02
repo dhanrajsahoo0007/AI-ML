@@ -26,7 +26,7 @@ export const metadata: Metadata = { title: "Checkout", robots: { index: false, f
 
 type Search = Promise<Record<string, string | string[] | undefined>>;
 
-const SESSION_COOKIE = /^(?:__Secure-)?oa\.session_token$/;
+const SESSION_COOKIE = /^(?:__Secure-)?tts\.session_token$/;
 
 export default async function CheckoutPage({ searchParams }: { searchParams: Search }) {
   if (process.env.PAYWALL !== "on") notFound();

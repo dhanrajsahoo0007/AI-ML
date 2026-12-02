@@ -107,7 +107,7 @@ describe.skipIf(!available)("route() wrapper (integration)", () => {
     const forged = await call(echo, "/api/x", {
       method: "POST",
       body: { name: "Ada" },
-      cookie: "oa.session_token=not-a-real-token.signature",
+      cookie: "tts.session_token=not-a-real-token.signature",
     });
     expect(forged.status).toBe(401);
   });

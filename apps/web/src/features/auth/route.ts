@@ -49,7 +49,7 @@ export function toSessionInfo(result: SessionResult): RequestSessionInfo {
 
 async function getSession(request: Request, db: () => Db): Promise<SessionLookup> {
   // Signed-out requests never build Better Auth or open a connection.
-  if (!/(?:^|;\s*)(?:__Secure-)?oa\.session_token=/.test(request.headers.get("cookie") ?? "")) return { info: null };
+  if (!/(?:^|;\s*)(?:__Secure-)?tts\.session_token=/.test(request.headers.get("cookie") ?? "")) return { info: null };
   const auth = authFor(request, db);
   // API routes always read the database (no cookie cache), so revoked sessions stop working at once.
   const { headers, response } = await auth.api.getSession({

@@ -96,7 +96,7 @@ describe.skipIf(!available)("account data (integration)", () => {
     });
     const res = await call(deleteRoute, "/api/account/delete", { method: "POST", body: { confirm: "DELETE" }, cookie });
     expect(res.status).toBe(200);
-    expect(cookieHeader(res, cookie)).not.toMatch(/oa\.session_token/);
+    expect(cookieHeader(res, cookie)).not.toMatch(/tts\.session_token/);
 
     for (const table of [t.session, t.account, t.consentLog, t.progress, t.bookmark, t.entitlement, t.subscription]) {
       expect(await env.tdb.db.select().from(table).where(eq(table.userId, userId))).toEqual([]);

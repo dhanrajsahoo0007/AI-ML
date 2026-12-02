@@ -7,7 +7,7 @@ import { toSessionInfo } from "./route";
 
 // Session lookup for the dynamic account pages (never content pages: those stay static and DB-free).
 
-const SESSION_COOKIE = /^(?:__Secure-)?oa\.session_token$/;
+const SESSION_COOKIE = /^(?:__Secure-)?tts\.session_token$/;
 
 /** True when the browser sends a session cookie at all (cheap, no DB). */
 async function hasSessionCookie(): Promise<boolean> {

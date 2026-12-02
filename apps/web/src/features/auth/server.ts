@@ -99,7 +99,7 @@ export function createAuth(db: Db, config: AuthConfig = authConfig(), options: {
       useSecureCookies: config.secureCookies,
       // Better Auth skips its origin and callbackURL checks when NODE_ENV=test; we want them in every run.
       disableOriginCheck: false,
-      cookiePrefix: "oa",
+      cookiePrefix: "tts",
       defaultCookieAttributes: { httpOnly: true, sameSite: "lax", path: "/" },
       database: { generateId: () => uuidv7() },
       ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },

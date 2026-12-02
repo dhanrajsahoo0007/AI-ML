@@ -46,7 +46,7 @@ const auditOf = (key: "admin" | "free", since: Date) =>
 
 /** The `session.token` behind this context's session cookie (the cookie is `<token>.<signature>`). */
 async function sessionToken(context: BrowserContext): Promise<string> {
-  const cookie = (await context.cookies()).find((c) => /^(?:__Secure-)?oa\.session_token$/.test(c.name));
+  const cookie = (await context.cookies()).find((c) => /^(?:__Secure-)?tts\.session_token$/.test(c.name));
   if (!cookie) throw new Error("no session cookie");
   return decodeURIComponent(cookie.value).split(".")[0]!;
 }

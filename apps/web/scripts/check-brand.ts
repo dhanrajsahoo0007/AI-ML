@@ -11,6 +11,7 @@ const SELF = "apps/web/scripts/check-brand.ts";
 const BANNED: { pattern: RegExp; why: string }[] = [
   { pattern: /origins[ _-]?ai/i, why: "former brand name" },
   { pattern: /(?<![A-Za-z0-9_])_{0,2}oa_[a-z]/, why: "former `oa_` prefix (use `tts_`)" },
+  { pattern: /(?<![A-Za-z0-9_])oa\\?\.session_/, why: "former `oa.` cookie prefix (use `tts.`)" },
   { pattern: /origins(ai)?\.(test|example)/i, why: "former test domain (use tokenstoscale.test / .example)" },
   { pattern: /postgres:\/\/origins|origins_(dev|e2e)|-U origins/, why: "former local database names (use tts)" },
   { pattern: /origins\/(api-route-wrapper|no-server-only-in-client)/, why: "former lint plugin name (use tts/)" },
