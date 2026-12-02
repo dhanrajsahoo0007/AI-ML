@@ -18,6 +18,7 @@ import {
   assetTypeOf,
   isKebab,
   licensesSchema,
+  logoVerdictsSchema,
   remoteSchema,
   resolveAssetRef,
   sidecarSchema,
@@ -27,6 +28,7 @@ import {
   type AssetVariant,
   type AssetType,
   type LicenseEntry,
+  type LogoVerdict,
   type RemoteAsset,
   type Sidecar,
 } from "../src/lib/asset-schema";
@@ -52,9 +54,18 @@ export type IndexedAsset = Omit<AssetEntry, "variants" | "usedBy" | "public"> & 
 export interface AssetIndex {
   assets: Map<string, IndexedAsset>;
   licenses: Record<string, LicenseEntry>;
+  /** governance/logo-verdicts.yaml by brand key (empty when the file is missing). */
+  brands: Record<string, LogoVerdict>;
   remote: RemoteAsset[];
   problems: Problem[];
 }
+
+/** The logo verdict register of the repo that holds `appDir` (apps/web): <repo>/governance/logo-verdicts.yaml. */
+export const logoVerdictsFile = (appDir: string) => path.resolve(appDir, "..", "..", "governance", "logo-verdicts.yaml");
+
+/** A logo drawn in-house (a case-study glyph mark for a generic system, plan §6.1): not a brand, so no verdict. */
+const isGlyphMark = (a: Pick<IndexedAsset, "type" | "tags" | "source">) =>
+  a.type === "system-logo" && a.source === "original" && a.tags.includes("glyph-mark");
 
 function walkFiles(dir: string, base = ""): string[] {
   if (!fs.existsSync(dir)) return [];
@@ -105,11 +116,33 @@ export function svgSize(svg: string): { width: number; height: number } | null {
 
 /**
  * Walks assets/: validates names and sidecars, hashes every file. `rel` paths in problems are relative to
- * `appDir` (apps/web). Never throws on bad content; everything wrong is a problem.
+ * `appDir` (apps/web). Never throws on bad content; everything wrong is a problem. `verdictsFile` is the logo
+ * verdict register (governance/logo-verdicts.yaml at the repo root); a missing file is an empty register.
  */
-export function indexAssets(assetsDir: string, appDir = path.dirname(assetsDir)): AssetIndex {
+export function indexAssets(
+  assetsDir: string,
+  appDir = path.dirname(assetsDir),
+  verdictsFile = logoVerdictsFile(appDir)
+): AssetIndex {
   const problems: Problem[] = [];
   const relOf = (p: string) => path.relative(appDir, path.join(assetsDir, p));
+
+  let brands: Record<string, LogoVerdict> = {};
+  if (fs.existsSync(verdictsFile)) {
+    const rel = path.relative(appDir, verdictsFile);
+    const parsed = logoVerdictsSchema.safeParse(readYaml(verdictsFile, rel, problems) ?? {});
+    if (parsed.success) brands = parsed.data;
+    else zodProblems(rel, parsed.error.issues, problems);
+    const owner = new Map<string, string>();
+    for (const [key, brand] of Object.entries(brands)) {
+      for (const id of brand.assetIds) {
+        if (owner.has(id)) {
+          problems.push({ file: rel, level: "error", message: `${id} is listed under both ${owner.get(id)} and ${key}` });
+        }
+        owner.set(id, key);
+      }
+    }
+  }
 
   const licensesFile = path.join(assetsDir, "LICENSES.yaml");
   let licenses: Record<string, LicenseEntry> = {};
@@ -193,12 +226,25 @@ export function indexAssets(assetsDir: string, appDir = path.dirname(assetsDir))
       tags: meta.tags,
       access: meta.access,
       source: meta.source,
+      ...(meta.brand ? { brand: meta.brand } : {}),
       license: license && { key: meta.source, name: license.name, license: license.license, url: license.url },
       ...(size ?? {}),
       sidecar: fileSet.has(sidecarRel) ? relOf(sidecarRel) : null,
     });
   }
-  return { assets, licenses, remote, problems };
+  return { assets, licenses, brands, remote, problems };
+}
+
+/**
+ * Brand logos the site shows by name only: every asset ID in the verdict register that has no file, with the
+ * brand's name. Content may still reference these IDs; each consumer shows the name (or a monogram) instead.
+ */
+export function nameOnlyLogos(index: Pick<AssetIndex, "assets" | "brands">): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const brand of Object.values(index.brands)) {
+    for (const id of brand.assetIds) if (!index.assets.has(id)) out.set(id, brand.name);
+  }
+  return out;
 }
 
 // ── Pages and usage ──────────────────────────────────────────────────────────────────────────────
@@ -340,6 +386,8 @@ function sizeLimit(type: AssetType, ext: string) {
 
 const kb = (n: number) => `${Math.round(n / 1024)} KB`;
 
+const VERDICTS = "governance/logo-verdicts.yaml";
+
 /** The asset rules of content-check (plan §5.6 "Validation"). */
 export function checkAssets(index: AssetIndex, refs: AssetRef[]): Problem[] {
   const problems: Problem[] = [...index.problems];
@@ -359,16 +407,29 @@ export function checkAssets(index: AssetIndex, refs: AssetRef[]): Problem[] {
       });
     }
     // Case-study glyph marks for generic systems (plan §6.1) are drawn in-house, so they are the one original logo.
-    if (
-      a.group === "logos" &&
-      a.source === "original" &&
-      !(a.type === "system-logo" && a.tags.includes("glyph-mark"))
-    ) {
+    if (a.group === "logos" && a.source === "original" && !isGlyphMark(a)) {
       problems.push({
         file: metaFile(a),
         level: "error",
         message: `${a.id}: third-party logos need \`source: <LICENSES.yaml key>\` in a sidecar`,
       });
+    }
+    // The logo rule: a brand's logo file may exist only while its verdict in the register is `ok`.
+    if (a.group === "logos" && !isGlyphMark(a)) {
+      const brand = a.brand ? index.brands[a.brand] : undefined;
+      const fail = (message: string) => problems.push({ file: metaFile(a), level: "error", message });
+      if (!a.brand) {
+        fail(`${a.id}: brand logos need \`brand: <key>\` in a sidecar, a key from ${VERDICTS}`);
+      } else if (!brand) {
+        fail(`${a.id}: brand "${a.brand}" is not a key in ${VERDICTS}`);
+      } else if (brand.verdict !== "ok") {
+        fail(
+          `${a.id}: brand "${a.brand}" is ${brand.verdict} in ${VERDICTS}; delete the logo file and its sidecar ` +
+            "(pages then show the name), or record the permission there first"
+        );
+      } else if (!brand.assetIds.includes(a.id)) {
+        fail(`${a.id}: add this ID to assetIds of "${a.brand}" in ${VERDICTS}`);
+      }
     }
     const limit = sizeLimit(a.type, a.ext);
     if (a.bytes > limit) {
@@ -394,9 +455,22 @@ export function checkAssets(index: AssetIndex, refs: AssetRef[]): Problem[] {
   }
 
   // References.
+  const nameOnly = nameOnlyLogos(index);
   for (const r of refs) {
     const a = assets.get(r.id);
     if (!a) {
+      // A brand whose logo we may not show (no file, listed in the verdict register): <TechIcon> shows its name.
+      if (nameOnly.has(r.id)) {
+        if (r.component !== "TechIcon" || !r.id.startsWith("logos/tech/")) {
+          problems.push({
+            file: r.file,
+            line: r.line,
+            level: "error",
+            message: `<${r.component}> can't show ${r.id} (a brand shown by name only, see ${VERDICTS})`,
+          });
+        }
+        continue;
+      }
       if (!remoteIds.has(r.id)) {
         problems.push({
           file: r.file,
@@ -443,6 +517,60 @@ export function checkAssets(index: AssetIndex, refs: AssetRef[]): Problem[] {
     if (!always && used.get(a.id)!.length === 0) {
       problems.push({ file: a.file, level: "warning", message: `${a.id} is not used by any page` });
     }
+  }
+  return problems;
+}
+
+/** A logo named outside the MDX tags: case-study frontmatter (`logo`, `modelledOn`), rendered by <SystemLogo>. */
+export interface LogoRef {
+  /** Asset ID, e.g. logos/systems/messenger. */
+  id: string;
+  /** Relative to apps/web. */
+  file: string;
+  line: number;
+  field: string;
+}
+
+/** `logo:` and `modelledOn:` of every MDX file's frontmatter (ids under assets/logos, written without `logos/`). */
+export function scanLogoRefs(contentDir: string, appDir: string): LogoRef[] {
+  const refs: LogoRef[] = [];
+  for (const rel of walkFiles(contentDir).filter((f) => f.endsWith(".mdx"))) {
+    const abs = path.join(contentDir, rel);
+    const text = fs.readFileSync(abs, "utf8");
+    if (!text.startsWith("---")) continue;
+    let data: Record<string, unknown>;
+    try {
+      data = matter(text).data;
+    } catch {
+      continue; // frontmatter errors are reported by the section checks
+    }
+    const lineOf = (field: string) => Math.max(1, text.split("\n").findIndex((l) => l.startsWith(`${field}:`)) + 1);
+    const add = (field: string, value: unknown) => {
+      if (typeof value !== "string" || !value) return;
+      refs.push({ id: `logos/${value}`, file: path.relative(appDir, abs), line: lineOf(field), field });
+    };
+    add("logo", data.logo);
+    if (Array.isArray(data.modelledOn)) for (const v of data.modelledOn) add("modelledOn", v);
+  }
+  return refs;
+}
+
+/**
+ * Frontmatter logo IDs must name a logo file, or a brand in the verdict register whose logo we may not show (the
+ * page then shows a monogram or the name). Anything else is a typo and fails.
+ */
+export function checkLogoRefs(index: AssetIndex, refs: LogoRef[]): Problem[] {
+  const nameOnly = nameOnlyLogos(index);
+  const problems: Problem[] = [];
+  for (const r of refs) {
+    const a = index.assets.get(r.id);
+    if (a ? a.group === "logos" : nameOnly.has(r.id)) continue;
+    problems.push({
+      file: r.file,
+      line: r.line,
+      level: "error",
+      message: `${r.field}: unknown logo ${r.id.replace(/^logos\//, "")} (no file in assets/logos and no brand in ${VERDICTS})`,
+    });
   }
   return problems;
 }
@@ -674,6 +802,28 @@ ${entries.join("\n")}
 `;
 }
 
+/** src/lib/brand-names.ts: the brand logos shown by name only, by asset ID, formatted as Prettier would. */
+export function brandNamesModule(names: Map<string, string>) {
+  const entries = [...names]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([id, name]) => `  ${quote(id)}: ${quote(name)},`);
+  return `${GENERATED}
+// Source: governance/logo-verdicts.yaml (repo root). Every asset ID listed there that has no file under
+// apps/web/assets/logos: a brand whose logo the site may not show (the logo rule in apps/web/assets/AGENTS.md).
+// Content may still name these IDs; each consumer shows the brand's name, a monogram or just the label instead.
+
+/** Asset ID → the name to show in place of the logo. */
+export const NAME_ONLY_LOGOS: Record<string, string> = {
+${entries.join("\n")}
+};
+
+/** The name to show for a logo ID that has no file, or undefined when the ID is not a known brand. */
+export function brandNameOf(assetId: string): string | undefined {
+  return Object.hasOwn(NAME_ONLY_LOGOS, assetId) ? NAME_ONLY_LOGOS[assetId] : undefined;
+}
+`;
+}
+
 /** src/components/diagrams/animated-specs.ts: every animated diagram spec by asset ID. */
 export function animatedSpecsModule(ids: string[]) {
   const sorted = [...ids].sort();
@@ -695,8 +845,8 @@ ${map}
 export const logoPrefix = (id: string) => `logo-${id.split("/").pop()}`;
 
 /**
- * The generated source files (src/lib/company-logos.ts, src/components/diagrams/animated-specs.ts) for the
- * current library. build-assets writes them; content-check fails when the committed copies are stale.
+ * The generated source files (src/lib/company-logos.ts, src/lib/brand-names.ts,
+ * src/components/diagrams/animated-specs.ts) for the current library. build-assets writes them; content-check fails when the committed copies are stale.
  */
 export function generatedModules(index: AssetIndex, appDir: string): { file: string; content: string }[] {
   const all = [...index.assets.values()];
@@ -709,6 +859,7 @@ export function generatedModules(index: AssetIndex, appDir: string): { file: str
     }));
   return [
     { file: "src/lib/company-logos.ts", content: companyLogosModule(logos, index.licenses) },
+    { file: "src/lib/brand-names.ts", content: brandNamesModule(nameOnlyLogos(index)) },
     {
       file: "src/components/diagrams/animated-specs.ts",
       content: animatedSpecsModule(all.filter((a) => a.type === "animated").map((a) => a.id)),

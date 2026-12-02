@@ -5,8 +5,9 @@
 //   npm run asset:find -- <query>       search assets by ID, title, tag, alt or type
 //
 // Build steps:
-//   1. Index apps/web/assets/ (sidecars validated with zod), scan content/**/*.mdx for references, and run
-//      the content-check asset rules; any error stops the build.
+//   1. Index apps/web/assets/ (sidecars validated with zod) and the logo verdict register
+//      (governance/logo-verdicts.yaml), scan content/**/*.mdx for references, and run the content-check asset
+//      rules; any error stops the build.
 //   2. Render each asset into .build-cache/assets/<hash>/ (skipped when already there): raster → AVIF + WebP
 //      at 480/960/1600 + a blur placeholder (sharp); SVG → SVGO + safe number rounding + prefixed ids;
 //      Mermaid (.mmd) → light/dark SVG through the build-time Mermaid pipeline and cache; Excalidraw →
@@ -14,8 +15,8 @@
 //   3. Publish per environment (APP_ENV, through the section registry): files of free assets used by a
 //      visible page, or in brand/ or og/, or tagged `shared`, go to public/_a/<hash>/. Premium assets are
 //      never written to public/; they go to .build/private-assets/<id>/ for the future R2 upload.
-//   4. Write src/generated/asset-manifest.json and regenerate src/lib/company-logos.ts and
-//      src/components/diagrams/animated-specs.ts.
+//   4. Write src/generated/asset-manifest.json and regenerate src/lib/company-logos.ts, src/lib/brand-names.ts
+//      (brands shown by name only, from governance/logo-verdicts.yaml) and src/components/diagrams/animated-specs.ts.
 //   5. Check public/_a holds nothing premium or unlisted.
 
 import fs from "node:fs";
@@ -26,12 +27,14 @@ import {
   SIDECAR_SUFFIX,
   assertNoLeaks,
   checkAssets,
+  checkLogoRefs,
   contentPages,
   generatedModules,
   indexAssets,
   logoPrefix,
   optimizeSvg,
   publishAssets,
+  scanLogoRefs,
   scanUsage,
   sha256,
   snippetFor,
@@ -79,7 +82,7 @@ async function build() {
   const index = indexAssets(ASSETS_DIR, APP_DIR);
   const pages = await contentPages(CONTENT_DIR);
   const refs = scanUsage(CONTENT_DIR, pages, APP_DIR);
-  const problems = checkAssets(index, refs);
+  const problems = [...checkAssets(index, refs), ...checkLogoRefs(index, scanLogoRefs(CONTENT_DIR, APP_DIR))];
   const errors = problems.filter((p) => p.level === "error");
   printProblems(errors);
   if (errors.length) {
@@ -318,6 +321,9 @@ function assetNew(args: string[]) {
       "tags: []",
       "access: free # free | premium (premium is never written to public/)",
       type === "logo" || type === "tech-icon" ? "source: TODO # a key from assets/LICENSES.yaml" : "source: original",
+      type === "logo" || type === "tech-icon"
+        ? "# brand: a key from governance/logo-verdicts.yaml whose verdict is ok (required for brand logos)"
+        : null,
       `created: ${new Date().toISOString().slice(0, 10)}`,
       "",
     ]

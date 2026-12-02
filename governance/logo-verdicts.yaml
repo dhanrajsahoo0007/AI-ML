@@ -1,0 +1,756 @@
+# Logo verdicts: one entry per brand (governance plan section 5.4, task card T-002).
+#
+# Owner's standing rule: a third-party logo is used only when a licence or the vendor's own terms clearly allow
+# it; otherwise the page shows the product or company NAME with no logo.
+#
+# - `verdict: ok` is the only verdict that lets a logo file exist under apps/web/assets/logos. The file's sidecar
+#   points here with `brand: <key>`; the asset build (`npm run assets -w web`) fails on a brand logo without one.
+# - Every other brand has no file. Its `assetIds` stay listed, so content that names them (<TechIcon id>, case-study
+#   `logo:`, diagram `icon: "logo:…"`) still builds and shows the name instead (generated map:
+#   apps/web/src/lib/brand-names.ts). An id that is neither a file nor listed here fails content-check.
+# - To allow a logo later: set `verdict: ok` with `basis` (`owner-decision` or `written-permission`) and
+#   `evidence`, add the SVG and its sidecar back, then run `npm run assets -w web`.
+#
+# Source: the logo audit of 2026-12-02 (verdicts from each company's own brand, trademark or terms pages).
+# `evidence` is null where the audit report gives no URL for the brand. Products of one owner that have their own
+# name and file (Apache Kafka, Microsoft Azure, Amazon Bedrock, LangSmith) have their own entry, so the name shown
+# in place of a logo is the product's.
+
+# ── OK: the logo may be used, under the conditions listed ──
+
+dropbox:
+  name: Dropbox
+  verdict: ok
+  basis: vendor-terms
+  evidence: null
+  conditions: "Educational use is allowed."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/systems/dropbox]
+
+hugging-face:
+  name: Hugging Face
+  verdict: ok
+  basis: vendor-terms
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/hugging-face, logos/tech/oss/hugging-face]
+
+langchain:
+  name: LangChain
+  verdict: ok
+  basis: vendor-terms
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/langchain]
+
+langsmith:
+  name: LangSmith
+  verdict: ok
+  basis: vendor-terms
+  evidence: null
+  conditions: "A LangChain product; covered by the LangChain verdict."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/ai/langsmith]
+
+opensearch:
+  name: OpenSearch
+  verdict: ok
+  basis: vendor-terms
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/opensearch]
+
+pinecone:
+  name: Pinecone
+  verdict: ok
+  basis: vendor-terms
+  evidence: https://www.pinecone.io/newsroom/media-kit/
+  decidingText: "Use the logo in articles, talks, and listings about Pinecone"
+  conditions: "Unaltered artwork from the media kit, shown at 24 px or larger."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/ai/pinecone]
+
+python:
+  name: Python
+  verdict: ok
+  basis: vendor-terms
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/python]
+
+pytorch:
+  name: PyTorch
+  verdict: ok
+  basis: vendor-terms
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/pytorch]
+
+redis:
+  name: Redis
+  verdict: ok
+  basis: vendor-terms
+  evidence: https://redis.io/legal/trademark-policy/
+  conditions: "Show the attribution line on /legal/attributions."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/redis]
+
+# ── Needs permission: name only ──
+
+alibaba:
+  name: Alibaba
+  verdict: needs-permission
+  evidence: null
+  conditions: "Audit note: the company page refused the fetch; the text came from a search engine's copy."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/alibaba]
+
+amazon-bedrock:
+  name: Amazon Bedrock
+  verdict: needs-permission
+  evidence: https://aws.amazon.com/trademark-guidelines
+  decidingText: "plain text only (no logos)"
+  conditions: "An AWS product; covered by the AWS verdict."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/ai/amazon-bedrock]
+
+anthropic:
+  name: Anthropic
+  verdict: needs-permission
+  evidence: https://anthropic.com/legal/trademark-guidelines
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/anthropic, logos/tech/oss/anthropic]
+
+apache:
+  name: Apache Software Foundation
+  verdict: needs-permission
+  evidence: https://apache.org/foundation/marks
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/apache]
+
+apache-cassandra:
+  name: Apache Cassandra
+  verdict: needs-permission
+  evidence: https://apache.org/foundation/marks
+  conditions: "An Apache Software Foundation mark."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/apache-cassandra]
+
+apache-flink:
+  name: Apache Flink
+  verdict: needs-permission
+  evidence: https://apache.org/foundation/marks
+  conditions: "An Apache Software Foundation mark."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/apache-flink]
+
+apache-kafka:
+  name: Apache Kafka
+  verdict: needs-permission
+  evidence: https://apache.org/foundation/marks
+  conditions: "An Apache Software Foundation mark."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/apache-kafka]
+
+apple:
+  name: Apple
+  verdict: needs-permission
+  evidence: https://apple.com/legal/intellectual-property/guidelinesfor3rdparties.html
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/apple]
+
+aws:
+  name: AWS
+  verdict: needs-permission
+  evidence: https://aws.amazon.com/trademark-guidelines
+  decidingText: "plain text only (no logos)"
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/systems/aws, logos/tech/ai/aws]
+
+clickhouse:
+  name: ClickHouse
+  verdict: needs-permission
+  evidence: https://clickhouse.com/legal/trademark-policy
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/clickhouse]
+
+cohere:
+  name: Cohere
+  verdict: needs-permission
+  evidence: null
+  conditions: "Audit note: the verdict rests on a terms-of-service clause, not a brand page."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/cohere, logos/tech/ai/cohere]
+
+deepseek:
+  name: DeepSeek
+  verdict: needs-permission
+  evidence: null
+  conditions: "Audit note: the verdict rests on a terms-of-service clause, not a brand page."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/deepseek]
+
+elasticsearch:
+  name: Elasticsearch
+  verdict: needs-permission
+  evidence: https://elastic.co/legal/trademarks
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/elasticsearch]
+
+google-cloud:
+  name: Google Cloud
+  verdict: needs-permission
+  evidence: https://partnermarketinghub.withgoogle.com
+  conditions: "Google brand terms: approval required."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/google-cloud]
+
+google-deepmind:
+  name: Google DeepMind
+  verdict: needs-permission
+  evidence: https://partnermarketinghub.withgoogle.com
+  conditions: "Google brand terms: approval required."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/google-deepmind]
+
+google-gemini:
+  name: Google Gemini
+  verdict: needs-permission
+  evidence: https://partnermarketinghub.withgoogle.com
+  conditions: "Google brand terms: approval required."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/google-gemini]
+
+google-maps:
+  name: Google Maps
+  verdict: needs-permission
+  evidence: https://partnermarketinghub.withgoogle.com
+  conditions: "Google brand terms: approval required."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/systems/google-maps]
+
+groq:
+  name: Groq
+  verdict: needs-permission
+  evidence: https://groq.com/trademark-policy
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/groq]
+
+meta:
+  name: Meta
+  verdict: needs-permission
+  evidence: https://meta.com/brand/resources
+  decidingText: "All usage of the Meta logo requires approval"
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/meta, logos/tech/oss/meta]
+
+microsoft:
+  name: Microsoft
+  verdict: needs-permission
+  evidence: https://microsoft.com/en-us/legal/intellectualproperty/trademarks
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/microsoft, logos/tech/ai/microsoft]
+
+microsoft-azure:
+  name: Microsoft Azure
+  verdict: needs-permission
+  evidence: https://microsoft.com/en-us/legal/intellectualproperty/trademarks
+  conditions: "A Microsoft product; covered by the Microsoft verdict."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/ai/microsoft-azure]
+
+moonshot-ai:
+  name: Moonshot AI
+  verdict: needs-permission
+  evidence: null
+  conditions: "Allowed for editorial and non-commercial use only; the site is paid, so the logo is not used."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/moonshot-ai]
+
+mysql:
+  name: MySQL
+  verdict: needs-permission
+  evidence: https://mysql.com/about/legal/logos.html
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/mysql]
+
+netflix:
+  name: Netflix
+  verdict: needs-permission
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/systems/netflix]
+
+nginx:
+  name: NGINX
+  verdict: needs-permission
+  evidence: null
+  conditions: "Audit note: the company page refused the fetch; the text came from a search engine's copy."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/nginx]
+
+nvidia:
+  name: NVIDIA
+  verdict: needs-permission
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/nvidia, logos/tech/oss/nvidia]
+
+ollama:
+  name: Ollama
+  verdict: needs-permission
+  evidence: null
+  conditions: "Audit note: the verdict rests on a terms-of-service clause, not a brand page."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/ollama]
+
+openai:
+  name: OpenAI
+  verdict: needs-permission
+  evidence: https://openai.com/brand
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/openai, logos/tech/ai/openai]
+
+perplexity:
+  name: Perplexity
+  verdict: needs-permission
+  evidence: null
+  conditions: "Audit note: the verdict rests on a terms-of-service clause, not a brand page."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/perplexity]
+
+postgresql:
+  name: PostgreSQL
+  verdict: needs-permission
+  evidence: https://postgresql.org/about/policies/trademarks
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/postgresql]
+
+qwen:
+  name: Qwen
+  verdict: needs-permission
+  evidence: null
+  conditions: "Audit note: the verdict rests on a terms-of-service clause, read from a search engine's copy."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/qwen]
+
+rabbitmq:
+  name: RabbitMQ
+  verdict: needs-permission
+  evidence: https://rabbitmq.com/trademark-guidelines
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/rabbitmq]
+
+tiktok:
+  name: TikTok
+  verdict: needs-permission
+  evidence: null
+  conditions: "Audit note: the company page refused the fetch; the text came from a search engine's copy."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/systems/tiktok]
+
+tinder:
+  name: Tinder
+  verdict: needs-permission
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/systems/tinder]
+
+together-ai:
+  name: Together AI
+  verdict: needs-permission
+  evidence: null
+  conditions: "Audit note: the verdict rests on a terms-of-service clause, read from a search engine's copy."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/together-ai]
+
+uber-eats:
+  name: Uber Eats
+  verdict: needs-permission
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/systems/uber-eats]
+
+unstructured:
+  name: Unstructured
+  verdict: needs-permission
+  evidence: null
+  conditions: "Audit note: the verdict rests on a terms-of-service clause, not a brand page."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/ai/unstructured]
+
+vertex-ai:
+  name: Vertex AI
+  verdict: needs-permission
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/ai/vertex-ai]
+
+voyage-ai:
+  name: Voyage AI
+  verdict: needs-permission
+  evidence: null
+  conditions: "Audit note: the verdict rests on a terms-of-service clause, not a brand page."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/ai/voyage-ai]
+
+whatsapp:
+  name: WhatsApp
+  verdict: needs-permission
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/systems/whatsapp]
+
+x:
+  name: "X"
+  verdict: needs-permission
+  evidence: null
+  conditions: "Audit note: the company page refused the fetch; the text came from a search engine's copy."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/systems/x]
+
+xai:
+  name: xAI
+  verdict: needs-permission
+  evidence: null
+  conditions: "Audit note: the company page refused the fetch; the text came from a search engine's copy."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/xai]
+
+youtube:
+  name: YouTube
+  verdict: needs-permission
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/systems/youtube]
+
+zhipu-ai:
+  name: Zhipu AI
+  verdict: needs-permission
+  evidence: null
+  conditions: "Audit note: the verdict rests on a terms-of-service clause, not a brand page."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/zhipu-ai]
+
+zillow:
+  name: Zillow
+  verdict: needs-permission
+  evidence: null
+  conditions: "Audit note: the company page refused the fetch; the text came from a search engine's copy."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/systems/zillow]
+
+# ── Unclear (no terms found, or the terms do not address this use): name only ──
+
+airbyte:
+  name: Airbyte
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/airbyte]
+
+amazon:
+  name: Amazon
+  verdict: unclear
+  evidence: null
+  conditions: "Audit note: the brand page returned 503; leans needs-permission."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/amazon]
+
+arize-phoenix:
+  name: Arize Phoenix
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/ai/arize-phoenix]
+
+baai:
+  name: BAAI
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/ai/baai]
+
+bitly:
+  name: Bitly
+  verdict: unclear
+  evidence: null
+  conditions: "Audit note: leans OK."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/systems/bitly]
+
+cursor:
+  name: Cursor
+  verdict: unclear
+  evidence: null
+  conditions: "Audit note: leans OK."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/cursor]
+
+databricks:
+  name: Databricks
+  verdict: unclear
+  evidence: null
+  conditions: "Audit note: leans needs-permission."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/databricks]
+
+deepeval:
+  name: DeepEval
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/ai/deepeval]
+
+elevenlabs:
+  name: ElevenLabs
+  verdict: unclear
+  evidence: null
+  conditions: "Audit note: leans OK."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/elevenlabs]
+
+etcd:
+  name: etcd
+  verdict: unclear
+  evidence: null
+  conditions: "Audit note: leans OK (CNCF allows educational use of its own brand)."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/etcd]
+
+haystack:
+  name: Haystack
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/haystack]
+
+instagram:
+  name: Instagram
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/systems/instagram]
+
+jina-ai:
+  name: Jina AI
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/ai/jina-ai]
+
+langfuse:
+  name: Langfuse
+  verdict: unclear
+  evidence: null
+  conditions: "Audit note: leans OK."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/ai/langfuse]
+
+llamaindex:
+  name: LlamaIndex
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/ai/llamaindex]
+
+messenger:
+  name: Messenger
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/systems/messenger]
+
+milvus:
+  name: Milvus
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/milvus]
+
+mistral-ai:
+  name: Mistral AI
+  verdict: unclear
+  evidence: null
+  conditions: "Audit note: brand assets are offered to partners only."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/mistral-ai, logos/tech/oss/mistral-ai]
+
+mongodb:
+  name: MongoDB
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/mongodb]
+
+opentelemetry:
+  name: OpenTelemetry
+  verdict: unclear
+  evidence: null
+  conditions: "Audit note: leans OK (CNCF allows educational use of its own brand)."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/opentelemetry]
+
+palantir:
+  name: Palantir
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/palantir]
+
+prometheus:
+  name: Prometheus
+  verdict: unclear
+  evidence: null
+  conditions: "Audit note: leans OK (CNCF allows educational use of its own brand)."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/prometheus]
+
+promptfoo:
+  name: promptfoo
+  verdict: unclear
+  evidence: null
+  conditions: "Audit note: leans OK."
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/ai/promptfoo]
+
+qdrant:
+  name: Qdrant
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/qdrant]
+
+ragas:
+  name: Ragas
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/ai/ragas]
+
+rocksdb:
+  name: RocksDB
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/rocksdb]
+
+snowflake:
+  name: Snowflake
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/snowflake]
+
+sqlite:
+  name: SQLite
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/oss/sqlite]
+
+tesla:
+  name: Tesla
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/companies/tesla]
+
+ticketmaster:
+  name: Ticketmaster
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/systems/ticketmaster]
+
+vllm:
+  name: vLLM
+  verdict: unclear
+  evidence: null
+  checkedOn: 2026-12-02
+  checkedBy: logo-audit
+  assetIds: [logos/tech/ai/vllm]

@@ -63,6 +63,8 @@ export const sidecarSchema = z
     access: z.enum(["free", "premium"]).default("free"),
     /** `original`, or a key from assets/LICENSES.yaml. */
     source: z.string().min(1).default("original"),
+    /** Brand logos only: the brand's key in governance/logo-verdicts.yaml, whose verdict must be `ok`. */
+    brand: z.string().regex(kebab, "brand keys are kebab-case").optional(),
     author: z.string().min(1).optional(),
     created: isoDate.optional(),
   })
@@ -89,6 +91,32 @@ export const licenseEntrySchema = z
   .strict();
 export const licensesSchema = z.record(z.string().regex(kebab, "licence keys are kebab-case"), licenseEntrySchema);
 export type LicenseEntry = z.output<typeof licenseEntrySchema>;
+
+/** A brand's standing in governance/logo-verdicts.yaml. Only `ok` lets its logo file exist under assets/logos. */
+export const LOGO_VERDICTS = ["ok", "needs-permission", "unclear"] as const;
+
+const logoVerdictSchema = z
+  .object({
+    /** The name pages show in place of the logo when the brand has no file. */
+    name: z.string().min(1),
+    verdict: z.enum(LOGO_VERDICTS),
+    basis: z.enum(["vendor-terms", "licence", "written-permission", "owner-decision"]).optional(),
+    evidence: z.url({ protocol: /^https$/ }).nullable(),
+    decidingText: z.string().min(1).optional(),
+    conditions: z.string().min(1).optional(),
+    checkedOn: isoDate,
+    checkedBy: z.string().min(1),
+    /** Every asset ID the brand has or had, e.g. `logos/tech/oss/redis`. */
+    assetIds: z.array(z.string().regex(/^logos\/[a-z0-9]+(?:[/-][a-z0-9]+)*$/, "asset IDs start with logos/")).min(1),
+  })
+  .strict()
+  .refine((e) => e.verdict !== "ok" || e.basis !== undefined, {
+    path: ["basis"],
+    message: "required when verdict is ok",
+  });
+/** governance/logo-verdicts.yaml (repo root): one entry per brand, keyed by a kebab-case brand key. */
+export const logoVerdictsSchema = z.record(z.string().regex(kebab, "brand keys are kebab-case"), logoVerdictSchema);
+export type LogoVerdict = z.output<typeof logoVerdictSchema>;
 
 export const remoteSchema = z
   .object({
@@ -143,6 +171,8 @@ export interface AssetEntry {
   tags: string[];
   access: "free" | "premium";
   source: string;
+  /** Brand logos: the brand's key in governance/logo-verdicts.yaml. */
+  brand?: string;
   license?: { key: string; name: string; license: string; url: string };
   /** Intrinsic size (raster pixels, or the SVG viewBox). */
   width?: number;

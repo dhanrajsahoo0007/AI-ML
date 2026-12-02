@@ -5,8 +5,10 @@
 // Validates the section registry against content folders and route folders, every section through
 // its kind's validate() (frontmatter schema, icons, nav index ↔ files), the interview question library,
 // question mapping for every section with `questions: true`, internal links, and the asset library (plan §5.6:
-// IDs exist, alt text, licences, size limits, duplicates, no premium asset on a free page, generated files
-// up to date; unused assets and repeated Mermaid fences are warnings). Prints
+// IDs exist, alt text, licences, the logo rule (a brand logo file needs an `ok` verdict in
+// governance/logo-verdicts.yaml; a logo id without a file must be a brand listed there), size limits, duplicates,
+// no premium asset on a free page, generated files up to date; unused assets and repeated Mermaid fences are
+// warnings). Prints
 // `file:line: level: message` and exits 1 when there are errors.
 //
 // --warn-cloud-questions  report cloud articles with practice questions that are not filed in
@@ -329,10 +331,14 @@ async function main() {
   const assetIndex = assetsLib.indexAssets(path.join(ROOT, "assets"), ROOT);
   const assetRefs = assetsLib.scanUsage(CONTENT_DIR, await assetsLib.contentPages(CONTENT_DIR), ROOT);
   problems.push(...assetsLib.checkAssets(assetIndex, assetRefs));
+  // Case-study `logo:` and `modelledOn:` ids: a logo file, or a brand the verdict register lists (shown by name).
+  problems.push(...assetsLib.checkLogoRefs(assetIndex, assetsLib.scanLogoRefs(CONTENT_DIR, ROOT)));
   problems.push(...assetsLib.duplicateMermaidFences(CONTENT_DIR, ROOT));
   for (const g of assetsLib.generatedModules(assetIndex, ROOT)) {
     const current = fs.existsSync(path.join(ROOT, g.file)) ? fs.readFileSync(path.join(ROOT, g.file), "utf8") : "";
-    if (current !== g.content) report(g.file, "generated from assets/ but out of date; run `npm run assets`");
+    if (current !== g.content) {
+      report(g.file, "generated from assets/ and governance/logo-verdicts.yaml but out of date; run `npm run assets`");
+    }
   }
 
   // Print.
