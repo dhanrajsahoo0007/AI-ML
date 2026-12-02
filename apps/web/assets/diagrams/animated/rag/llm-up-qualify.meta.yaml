@@ -1,0 +1,19 @@
+title: The qualification gate for a new answer model
+alt: >-
+  A table built in six steps that checks two candidate answer models against the archive's baseline and limits; A
+  costs twice the current model's price and B half. Step 1, quality per stratum: the paired change in correctness on
+  200 cases a stratum, with a margin of plus or minus 0.034, fails a stratum whose whole interval is below zero. A
+  improves every stratum, from +0.01 to +0.05; B is between −0.01 and +0.01 everywhere except spreadsheets, at −0.06,
+  which fails and is highlighted. Step 2: faithfulness has a baseline of 0.91 and a limit of at least 0.90; A scores
+  0.93 and B 0.90, both pass; valid citations must stay at 1.00, and A fails at 0.62 because it writes "(Source 2)",
+  while B passes. Step 3, safety: both match the expected behaviour on 100% of persona cases, and both stay under the
+  1% red-team limit, A at 0.4% and B at 0.8%. Step 4, latency: time to first token p50 must stay under 651 ms and p95
+  under 1,211 ms; A records 632 and 1,180 ms, B 552 and 1,020 ms, all passing. Step 5, cost: a searched question must
+  stay under 0.0093 USD; A costs 0.01589 USD and fails, B 0.00474 USD and passes. Step 6: both are blocked, A on cost
+  with a fixable citation format, B because spreadsheets got worse.
+caption: >-
+  An average can pass while one stratum, one suite or one column fails, so the gate reads every row: the pricier
+  model loses on cost and citation format, the cheaper one on spreadsheets.
+tags: [rag, llm, evaluation, deployment, genai]
+source: original
+created: 2026-12-01
