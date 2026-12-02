@@ -61,7 +61,8 @@ export interface AssetIndex {
 }
 
 /** The logo verdict register of the repo that holds `appDir` (apps/web): <repo>/governance/logo-verdicts.yaml. */
-export const logoVerdictsFile = (appDir: string) => path.resolve(appDir, "..", "..", "governance", "logo-verdicts.yaml");
+export const logoVerdictsFile = (appDir: string) =>
+  path.resolve(appDir, "..", "..", "governance", "logo-verdicts.yaml");
 
 /** A logo drawn in-house (a case-study glyph mark for a generic system, plan §6.1): not a brand, so no verdict. */
 const isGlyphMark = (a: Pick<IndexedAsset, "type" | "tags" | "source">) =>
@@ -137,7 +138,11 @@ export function indexAssets(
     for (const [key, brand] of Object.entries(brands)) {
       for (const id of brand.assetIds) {
         if (owner.has(id)) {
-          problems.push({ file: rel, level: "error", message: `${id} is listed under both ${owner.get(id)} and ${key}` });
+          problems.push({
+            file: rel,
+            level: "error",
+            message: `${id} is listed under both ${owner.get(id)} and ${key}`,
+          });
         }
         owner.set(id, key);
       }
