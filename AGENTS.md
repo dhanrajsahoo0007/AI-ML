@@ -282,6 +282,9 @@ Work on a feature branch from `development`; PR into `development` (deploys to s
 branch (deploys to production after review). Workflows, middleware, billing, entitlements, auth, the database layer
 and the section registry need code-owner review (`.github/CODEOWNERS`).
 
+The branch rules GitHub should enforce are in `.github/rulesets/` (`main`: pull request plus the `ci-gate` check, the
+last job of `.github/workflows/ci.yml`; `development`: no force-push or deletion). Applying them is an owner task.
+
 ## Planned
 
 **Not built yet**; the AGENTS.md check skips this section. Move an item up when it lands.

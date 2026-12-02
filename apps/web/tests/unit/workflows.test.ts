@@ -74,3 +74,38 @@ describe("deploy verifies with the whole CI suite", () => {
     }
   });
 });
+
+describe("ci-gate is the one required check", () => {
+  const rulesets = path.resolve(dir, "../rulesets");
+  type Ruleset = {
+    conditions: { ref_name: { include: string[] } };
+    bypass_actors: unknown[];
+    rules: { type: string; parameters?: { required_status_checks?: { context: string }[] } }[];
+  };
+  const ruleset = (file: string) => JSON.parse(fs.readFileSync(path.join(rulesets, file), "utf8")) as Ruleset;
+
+  it("needs every other job in ci.yml and fails unless all of them succeeded", () => {
+    const jobs = load("ci.yml").jobs as Record<string, Job & { needs?: string | string[] }>;
+    const gate = jobs["ci-gate"]!;
+    const others = Object.keys(jobs).filter((name) => name !== "ci-gate");
+    expect([...(gate.needs as string[])].sort()).toEqual(others.sort());
+    expect(gate.if).toContain("always()");
+    expect(gate.steps!.some((s) => s.run?.includes('all(.[]; .result == "success")'))).toBe(true);
+  });
+
+  it("is the only status check the main ruleset names, with pull requests required and no bypass", () => {
+    const main = ruleset("main.json");
+    expect(main.conditions.ref_name.include).toEqual(["refs/heads/main"]);
+    expect(main.bypass_actors).toEqual([]);
+    const types = main.rules.map((r) => r.type);
+    expect(types).toEqual(expect.arrayContaining(["deletion", "non_fast_forward", "pull_request"]));
+    const checks = main.rules.find((r) => r.type === "required_status_checks")!.parameters!.required_status_checks!;
+    expect(checks).toEqual([{ context: "ci-gate" }]);
+  });
+
+  it("protects development from force-pushes and deletion", () => {
+    const development = ruleset("development.json");
+    expect(development.conditions.ref_name.include).toEqual(["refs/heads/development"]);
+    expect(development.rules.map((r) => r.type)).toEqual(expect.arrayContaining(["deletion", "non_fast_forward"]));
+  });
+});

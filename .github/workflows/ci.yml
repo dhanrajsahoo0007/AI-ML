@@ -658,3 +658,40 @@ jobs:
           scan-args: |-
             --config=./osv-scanner.toml
             --lockfile=./package-lock.json
+
+  # ── The one required check ────────────────────────────────────────────────────────────────────────────────────
+  # Branch rulesets (.github/rulesets/) name only this job, so adding or renaming a job above never needs a change
+  # in GitHub settings. It fails unless every job it needs succeeded; a skipped or cancelled job counts as a
+  # failure. apps/web/tests/unit/workflows.test.ts checks that every job in this file is listed in `needs`.
+  ci-gate:
+    needs:
+      - typecheck
+      - lint
+      - format
+      - test
+      - knip
+      - build
+      - build-preview
+      - e2e-production-profile
+      - e2e-preview-profile
+      - e2e-cross-browser
+      - e2e-billing
+      - e2e-crawl
+      - visual
+      - a11y
+      - leak-scaffold
+      - size-limit
+      - lighthouse
+      - gitleaks
+      - semgrep
+      - osv
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' > /dev/null
