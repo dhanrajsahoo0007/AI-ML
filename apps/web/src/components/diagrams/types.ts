@@ -43,7 +43,8 @@ export interface DiagramNode {
   sub?: string;
   /**
    * Glyph from ./glyphs, a key from DIAGRAM_ICONS, any name from src/lib/icons.ts, or a product logo
-   * `"logo:<vendor>/<slug>"` (assets/logos/tech/<vendor>/<slug>.svg, card nodes only).
+   * `"logo:<vendor>/<slug>"` (assets/logos/tech/<vendor>/<slug>.svg, card nodes only; a brand shown by name only,
+   * per governance/logo-verdicts.yaml, draws the label without a tile).
    */
   icon?: string;
   /** Any diagram tone, including the diagram-only `pink` and `lime` (RAG and Transformer legends). */
@@ -202,7 +203,7 @@ export interface LayoutShape {
   sub?: string;
   /**
    * Box and cell: a product logo, `"logo:<vendor>/<slug>"` (assets/logos/tech), on a white tile at the left; the text
-   * centres in the room to its right.
+   * centres in the room to its right. A brand shown by name only (governance/logo-verdicts.yaml) draws no tile.
    */
   icon?: string;
   tone?: LayoutTone;
