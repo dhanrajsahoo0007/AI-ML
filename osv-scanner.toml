@@ -1,52 +1,41 @@
 # OSV-Scanner exceptions. Each entry needs a reason and an expiry; when it expires, CI fails again and the
 # exception must be fixed or renewed in a reviewed PR. Prefer fixing (Renovate opens the upgrade PRs).
+#
+# Rules (enforced by `npm run check:governance`, check G-SEC-01): every entry has a reason, expires no more than
+# 90 days out, and no more than 3 entries share one expiry date, so a lapse never blocks every deploy at once.
+# Last full review: 2026-12-03 (the three basic-ftp entries were fixed by @lhci/cli 0.16.1 and removed).
 
 [[IgnoredVulns]]
 id = "GHSA-g4xw-jxrg-5f6m"
-ignoreUntil = 2026-12-07
-reason = "next-mdx-remote 5: code execution when compiling UNTRUSTED MDX. All MDX is first-party, committed to content/ and compiled at build time. Fix: upgrade to v6 or the build-time content compiler (plan section 6)."
+ignoreUntil = 2027-01-12
+reason = "next-mdx-remote 5: code execution when compiling UNTRUSTED MDX. All MDX is first-party, committed to content/ and compiled at build time; no route compiles user-supplied MDX. Fixed in 6.0.0, a major upgrade that needs its own tested PR."
 
 [[IgnoredVulns]]
 id = "GHSA-238p-pmpm-9mq7"
-ignoreUntil = 2026-12-07
-reason = "katex 0.16 (low): fixed in 0.18, a breaking upgrade shared with rehype-katex and mermaid. Inputs are first-party content only."
-
-[[IgnoredVulns]]
-id = "GHSA-g3hv-75wg-m249"
-ignoreUntil = 2026-12-07
-reason = "minimatch 10 (dev-only, via typescript-eslint and the shadcn CLI): ReDoS on glob patterns, which come from our own config. Fix arrives with typescript-eslint / shadcn upgrades."
+ignoreUntil = 2027-01-12
+reason = "katex 0.16 (low): fixed in 0.18, a breaking upgrade. rehype-katex still requires ^0.16 (mermaid has moved to ^0.18). Inputs are first-party content only. Fix arrives with a rehype-katex release."
 
 [[IgnoredVulns]]
 id = "GHSA-gcqx-w48m-w2h4"
-ignoreUntil = 2026-12-07
-reason = "deepmerge (dev-only, via the shadcn CLI, which we use only for its tailwind.css). No fixed version yet."
-
-[[IgnoredVulns]]
-id = "GHSA-c475-qrg2-pj4r"
-ignoreUntil = 2026-12-07
-reason = "basic-ftp 5 (dev-only, via @lhci/cli -> proxy-agent -> get-uri): CPU denial of service when parsing an FTP server's directory listing. Lighthouse CI never talks to an FTP server. get-uri pins ^5; forcing 6 with an npm override breaks the tree. Fix arrives with a get-uri / @lhci/cli upgrade."
-
-[[IgnoredVulns]]
-id = "GHSA-5pm8-86m8-9m6r"
-ignoreUntil = 2026-12-07
-reason = "basic-ftp 5 (dev-only, same path as GHSA-c475-qrg2-pj4r): a hostile FTP server's directory listing can throw and crash the client. Lighthouse CI never talks to an FTP server. Fixed in 6.2.4, which get-uri (^5) cannot take yet."
-
-[[IgnoredVulns]]
-id = "GHSA-r4jh-29pc-gfqr"
-ignoreUntil = 2026-12-07
-reason = "basic-ftp 5 (dev-only, same path as GHSA-c475-qrg2-pj4r): a password or download path containing CR/LF crashes the process. Nothing here logs in to an FTP server or passes input to basic-ftp. Fixed in 6.2.3, which get-uri (^5) cannot take yet."
-
-[[IgnoredVulns]]
-id = "GHSA-67mh-4wv8-2f99"
-ignoreUntil = 2026-12-07
-reason = "esbuild 0.18 (dev-only, via drizzle-kit -> @esbuild-kit/core-utils): the esbuild development server answers any origin. drizzle-kit only uses esbuild to load TypeScript config and never starts that server; we run it on a laptop for db:generate. Fix arrives with drizzle-kit dropping @esbuild-kit."
+ignoreUntil = 2027-01-12
+reason = "deepmerge 4.3.1 (via the shadcn CLI in dev, and via @react-email/render -> html-to-text when building email text): no fixed version published (4.3.1 is the latest). The only objects merged are our own email-template options, never request input."
 
 [[IgnoredVulns]]
 id = "GHSA-3g3m-2fjr-6pw4"
-ignoreUntil = 2026-12-07
-reason = "glob 10 and 13 (build-only, via @opennextjs/cloudflare and @node-minify/core): an aborted async walk keeps reading directories. The OpenNext build walks our own build output and never aborts a walk. Fixed only in glob 14, a major version OpenNext doesn't accept yet."
+ignoreUntil = 2027-01-26
+reason = "glob 10 and 13 (build-only, via @opennextjs/cloudflare 1.20.16 and @node-minify/core): an aborted async walk keeps reading directories. The OpenNext build walks our own build output and never aborts a walk. @opennextjs/cloudflare 1.20.19 moves to glob 14; fix arrives with that upgrade (needs a tested deploy)."
 
 [[IgnoredVulns]]
 id = "GHSA-5j98-mcp5-4vw2"
-ignoreUntil = 2026-12-07
-reason = "glob 10.3.3 (build-only, via @node-minify/core, which pins it exactly): command injection in the glob COMMAND-LINE tool's -c option. Nothing here runs the glob CLI; OpenNext uses glob as a library. Fix arrives with a @node-minify/core release."
+ignoreUntil = 2027-01-26
+reason = "glob 10.3.3 (build-only, via @opennextjs/aws -> @node-minify/core 9, which pins it exactly): command injection in the glob COMMAND-LINE tool's -c option. Nothing here runs the glob CLI; OpenNext uses glob as a library. @opennextjs/aws 4.2.1 moves to @node-minify 10.5; fix arrives with the OpenNext upgrade."
+
+[[IgnoredVulns]]
+id = "GHSA-g3hv-75wg-m249"
+ignoreUntil = 2027-02-09
+reason = "minimatch 10 (dev-only, via typescript-eslint and the shadcn CLI; build-only via glob 13 in OpenNext): ReDoS on glob patterns, which come from our own config. Fix arrives with typescript-eslint, shadcn and OpenNext upgrades."
+
+[[IgnoredVulns]]
+id = "GHSA-67mh-4wv8-2f99"
+ignoreUntil = 2027-02-09
+reason = "esbuild 0.18 (dev-only, via drizzle-kit -> @esbuild-kit/esm-loader -> core-utils): the esbuild development server answers any origin. drizzle-kit only uses esbuild to load TypeScript config and never starts that server; we run it on a laptop for db:generate. drizzle-kit 0.31.11 (latest) still depends on @esbuild-kit."
