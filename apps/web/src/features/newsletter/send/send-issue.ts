@@ -12,14 +12,21 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
-import { business, SITE_URL } from "../../../config/business";
+import { business, SITE_URL, todoBusinessKeys } from "../../../config/business";
 import { sectionOfKind } from "../../sections/registry";
 import { DEFAULT_DEV_MAIL_DIR, toEml } from "../../email";
 import { renderIssueEmail } from "../email-issue";
 import { NEWSLETTER_FROM, NEWSLETTER_REPLY_TO } from "../emails";
 import { NEWSLETTER_KIND, newsletterKind } from "../kind";
 import { loadIssues } from "../source";
-import { broadcastName, RESEND_UNSUBSCRIBE_PLACEHOLDER, sendBlocker, testSubject, type SendMode } from "./plan";
+import {
+  broadcastName,
+  identityBlocker,
+  RESEND_UNSUBSCRIBE_PLACEHOLDER,
+  sendBlocker,
+  testSubject,
+  type SendMode,
+} from "./plan";
 
 const RESEND = "https://api.resend.com";
 
@@ -65,7 +72,7 @@ async function main() {
   if (mode === "broadcast" && new URL(SITE_URL).hostname.endsWith(".example")) {
     fail(`the site URL is still the placeholder ${SITE_URL}: set the NEXT_PUBLIC_SITE_URL variable first`);
   }
-  const blocker = mode ? sendBlocker(issue, mode) : null;
+  const blocker = mode ? (sendBlocker(issue, mode) ?? identityBlocker(todoBusinessKeys(), mode)) : null;
   if (blocker) fail(blocker);
 
   const unsubscribeUrl =

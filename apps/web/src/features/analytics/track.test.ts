@@ -64,3 +64,25 @@ describe("track() with PostHog on", () => {
     expect(capture).toHaveBeenCalledTimes(50);
   });
 });
+
+describe("Global Privacy Control", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("privacyOptOut is true only for an explicit GPC signal", async () => {
+    const { privacyOptOut } = await freshTrack();
+    expect(privacyOptOut({ globalPrivacyControl: true })).toBe(true);
+    expect(privacyOptOut({ globalPrivacyControl: false })).toBe(false);
+    expect(privacyOptOut({})).toBe(false);
+    expect(privacyOptOut(undefined)).toBe(false);
+  });
+
+  it("never loads PostHog or queues events for a visitor who sends GPC", async () => {
+    vi.stubEnv("NEXT_PUBLIC_POSTHOG_KEY", "phc_test");
+    vi.stubGlobal("navigator", { globalPrivacyControl: true });
+    const { track, loadAnalytics } = await freshTrack();
+    track("page_view", { path: "/pricing", section: "pricing" });
+    await loadAnalytics();
+    expect(startPostHog).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
+  });
+});

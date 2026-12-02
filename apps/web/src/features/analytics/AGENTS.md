@@ -41,3 +41,9 @@ belongs to, and cover any new prop shape in `track.test.ts`.
 
 `track.test.ts` (sets the key per test and imports a fresh module, because Vitest doesn't inline `NEXT_PUBLIC_*`);
 E2E `apps/web/tests/e2e/observability.spec.ts` asserts nothing loads when keys are unset.
+
+## Privacy
+
+- **Global Privacy Control:** `privacyOptOut()` in `track.ts` is true when the browser sends
+  `navigator.globalPrivacyControl`. For that visitor `track()` and `loadAnalytics()` do nothing, so PostHog never
+  loads. Keep any new analytics tool behind the same check.

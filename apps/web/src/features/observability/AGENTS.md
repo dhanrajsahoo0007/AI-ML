@@ -58,3 +58,6 @@ behind a literal env check in the island, add its hosts in `csp-hosts.ts`, and e
 
 `sentry-options.test.ts`, `sentry.worker.test.ts`, `vitals.test.ts`, `log.test.ts`; E2E
 `apps/web/tests/e2e/observability.spec.ts`.
+
+- **No session replay.** `sentry.browser.ts` loads no replay integration and keeps both replay sample rates at 0.
+  Turning replay on means describing it on the privacy page and asking for consent first.

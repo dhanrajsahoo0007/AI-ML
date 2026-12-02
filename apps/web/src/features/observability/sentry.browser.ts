@@ -18,13 +18,11 @@ export function initSentryBrowser(): boolean {
     environment: process.env.APP_ENV,
     dataCollection: DATA_COLLECTION,
     tracesSampleRate: TRACES_SAMPLE_RATE,
-    // Replay only the minute before an error, never whole sessions; every text node and input is masked.
+    // No session replay, not even on errors: a replay buffer records what a visitor does on the page, which the
+    // privacy page does not describe and which would need consent in the EU (governance plan, finding C7).
     replaysSessionSampleRate: 0,
-    replaysOnErrorSampleRate: 1,
-    integrations: [
-      Sentry.browserTracingIntegration(),
-      Sentry.replayIntegration({ maskAllText: true, maskAllInputs: true, blockAllMedia: true }),
-    ],
+    replaysOnErrorSampleRate: 0,
+    integrations: [Sentry.browserTracingIntegration()],
     // Browser extensions and injected scripts are noise.
     denyUrls: [/^chrome(-extension)?:\/\//i, /^moz-extension:\/\//i, /^safari(-web)?-extension:\/\//i],
     beforeSend: (event) => scrubEvent(event),
