@@ -1,0 +1,19 @@
+title: Lineage that makes deletion one query
+alt: >-
+  An architecture diagram built in seven steps around an accent card in the centre, the lineage table, which maps a
+  document to every id derived from it. Step 1: the source file in S3 with all its versions, and 17 chunk rows that
+  carry document id d-48213 and version 3, each point back to the lineage table with a dashed line. Step 2: the
+  enrichment rows with their source chunk ids, the vector index with doc_id in each payload, and the keyword index with
+  a doc_id field point back too; 306 index entries across 3 replicas. Step 3: answer caches that record cited chunk
+  ids, conversation memory with source chunk ids, and logs and traces indexed by chunk id. Step 4: evaluation sets
+  whose cases name chunk ids, and index snapshots that record their date and manifest. Step 5: a change log on the
+  right sends a delete event for d-48213 to the lineage table, which adds the id to a deny-list on the left that sits
+  in every search filter, hiding it within 15 minutes. Step 6: packets run from the lineage table out to every store,
+  one delete by id in each. Step 7: a dashed line from the change log to the snapshots shows that the change log keeps
+  every deletion and replays it on any restore before serving.
+caption: >-
+  Every derived artefact records the document id or the chunk ids it came from, so a deletion is one event that the
+  deny-list applies in minutes, one delete per store, and a ledger that a restore must replay before it serves.
+tags: [rag, deletion, lineage, privacy, genai]
+source: original
+created: 2026-12-01

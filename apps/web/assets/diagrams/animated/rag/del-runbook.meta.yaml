@@ -1,0 +1,18 @@
+title: The deletion runbook on a clock
+alt: >-
+  A timeline built in six steps on an axis that is not to scale, with ticks at the request, 15 minutes, 24 hours, 7
+  days, 1 month and 35 days. Each row names a phase and, in brackets, its owner. Step 1: stop serving, owned by on-call, from the
+  request to 15 minutes, with a deny-list and a cache flush; this bar is highlighted. Step 2: confirm the scope, owned
+  by legal and privacy, from the request to 24 hours: the ids, copies under other ids, and whether to delete or redact.
+  Step 3: purge derived data, owned by the platform team, from 15 minutes to 24 hours: 85 rows, 306 index entries and
+  caches. Step 4: compact segments, owned by the search team, from 24 hours to 7 days: vacuum, expunge deletes and
+  VACUUM. Step 5: backups expire, owned by the platform team, from 24 hours to 35 days: kept beyond use, with the
+  deletion ledger replayed on any restore. Step 6: verify and file proof, owned by the privacy owner, from 24 hours to
+  35 days: canary searches, counts and a proof record; a mark at one month notes that for an erasure request the reply
+  to the person is due within one month under Article 12(3) of the GDPR.
+caption: >-
+  Stopping a document being served takes minutes and can be undone; removing its bytes takes days to weeks and
+  cannot, so the runbook does the reversible part first and checks the scope before the rest.
+tags: [rag, deletion, runbook, privacy, genai]
+source: original
+created: 2026-12-01

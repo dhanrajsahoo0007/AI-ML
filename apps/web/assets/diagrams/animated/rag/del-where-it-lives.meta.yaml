@@ -1,0 +1,17 @@
+title: Where one document lives in a RAG system at the archive
+alt: >-
+  A layout diagram built in four steps around one highlighted box at the top: a contract of 6,000 tokens cut into 17
+  chunks, with 393 live copies. Arrows lead from it to four columns. Step 1, ingest-time copies: the source file and
+  its old versions, one file of parsed elements, 17 chunk rows in PostgreSQL, and enrichment of 17 summaries and 51
+  hypothetical questions. Step 2, index entries: 17 chunk vectors times 3 replicas is 51, 51 question vectors times 3
+  replicas is 153, 51 float32 rescoring copies on SSD and 51 chunks of keyword postings, 306 entries in all. Step 3,
+  serving copies: answer caches holding answers that cite it with a 24-hour TTL, a retrieval cache holding its chunk
+  ids, conversation memory holding facts from its answers, and about 40 of 150 million retrieval-log rows. Step 4,
+  offline copies: evaluation sets that quote or label it, 168 index snapshot files from 14 days on 12 nodes, 35
+  nightly database backups, and fine-tuning data if a model was trained on it.
+caption: >-
+  The index is only one of four places a document lives: 393 live copies come from one contract before a single cache,
+  log or backup is counted, and every one must be found by the document's id.
+tags: [rag, deletion, privacy, lineage, genai]
+source: original
+created: 2026-12-01
