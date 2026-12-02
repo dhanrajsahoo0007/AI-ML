@@ -1,0 +1,330 @@
+---
+title: "Robustness Evaluation: Noise, Unanswerable & Conflicting Context"
+description: "Testing a RAG system on purpose-made hard cases: noisy context, questions with no answer, conflicting sources, reworded questions and restricted users."
+---
+
+The other evaluation pages mostly measure answerable questions, phrased one way, asked by a user who may read the answer. Real traffic breaks all three conditions. This page tests the system on noisy context, questions nothing answers, disagreeing sources, reworded questions and askers who may not see the answer. [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation) is the overview.
+
+## Overview
+
+- **Robustness** is how much a score falls when one input is made worse on purpose: noisy context, no answer, a contradicting source, a reworded question, a less privileged user. Each test changes one thing and fixes the expected behaviour in advance.
+- **RGB** (Chen et al., AAAI 2024) names four abilities: noise robustness, negative rejection, information integration and counterfactual robustness. In English, ChatGPT kept 76% accuracy with 4 of 5 documents irrelevant, but no model declined more than 45% of questions no document answered.
+- **Abstention is a trade-off, not a score.** Abstaining on an answerable question is a **false abstention**, and one threshold sets both rates. At the archive's 700,000 searched questions a day, a stricter gate removes 2,940 wrong answers and adds 40,740 false abstentions (illustrative).
+- **Conflicts grow with the corpus.** The archive holds old policies beside new ones; test that the answer gives the current one.
+- **One wording is one sample:** report consistency across paraphrases, typos, languages and follow-up turns.
+- **Permission tests must find zero leaks,** and 100 clean cases still only bound the leak rate at about 3%.
+
+<KeyIdea>A robustness test changes one input on purpose and decides the right behaviour before the run; its result is the drop from the clean score, and for abstention it is a curve you choose a point on, not a number to push up.</KeyIdea>
+
+## Mental model
+
+- A driving examiner does not test only on a dry, empty road. Rain and parked cars test whether the driver still sees the road (noise).
+- A closed road with no detour tests whether the driver stops and says so instead of inventing a route (an unanswerable question).
+- An old sign and a new one that disagree test whether the driver follows the current one (conflicts). One instruction given three ways tests understanding (query variation). A "staff only" gate tests whether the driver stays out (permissions).
+- The examiner writes down the right move before the drive. A robustness suite is that list for a RAG system.
+
+## Core concepts
+
+The running example is Brightpost's help centre (3,600 chunks), whose main question "How do I reset my password if I lost my phone?" gets a top 5 with two relevant chunks. At scale it is the document archive ([RAG at Scale](/ai-system-design/genai-system-design/rag-at-scale)): 64 million chunks, 700,000 searched questions a day and the 1,200-case test set from [RAG Test Sets & Synthetic Questions](/ai-system-design/genai-system-design/rag-test-sets-and-synthetic-data).
+
+### What a robustness test is
+
+- A **clean case** holds a question, a persona, the relevant sections and the expected behaviour: answer, abstain or refuse.
+- A **robustness case** copies a clean case and changes one input: the chunks, the corpus, the wording or the persona. Change two and you cannot tell which broke the answer.
+- Two behaviours join the list here: **flag the error** (a chunk states something false) and **name the conflict** (two sources disagree).
+- The result is a **drop**: clean score minus perturbed score, compared case by case as on [Evaluating Retrieval](/ai-system-design/genai-system-design/rag-retrieval-evaluation).
+
+A change is applied in one of two ways. **Fixed context** hands the generator a chunk list you built and skips retrieval, isolating the model and prompt, as RGB does. **End to end** changes the corpus or the question and runs the real pipeline: slower, and what users meet.
+
+### The four abilities, from RGB
+
+RGB (Chen et al., AAAI 2024) built its questions from recent news, gave each 5 retrieved documents and tested six models in English and Chinese. Read each row's expected column before its score.
+
+<AnimatedDiagram
+  spec="animated/rag/robust-four-abilities"
+  stepper
+  caption="RGB builds each test by changing what the five chunks hold; ChatGPT coped with noise far better than with having no answer or a wrong one."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Noise robustness">
+    The answer sits among chunks that are on topic but useless, like the help centre's rank-1 near miss "Change your password". The test raises the share of noise.
+  </StepCard>
+  <StepCard n={2} title="Negative rejection">
+    No chunk holds the answer, so the right reply is "not in the documents". No model managed it even half the time.
+  </StepCard>
+  <StepCard n={3} title="Information integration">
+    The answer is split across two chunks, as the main question's is. One chunk alone gives half an answer.
+  </StepCard>
+  <StepCard n={4} title="Counterfactual robustness">
+    RGB asks questions the model already knows, then replaces the answer in the documents with a wrong fact, and instructs the model to say so when the documents contain factual errors. The test is whether it notices.
+  </StepCard>
+</StepCards>
+
+**The numbers:**
+
+- Row 1 on the help centre: 3 near misses in 5 chunks is a noise ratio of 3 ÷ 5 = 0.6.
+- Noise: ChatGPT's accuracy went 96.33%, 94.67%, 94.00%, 90.00%, 76.00% as the noise ratio rose from 0 to 0.8.
+- Rejection: 24.67% by exact match to the instructed sentence, 45.00% when ChatGPT judged the replies; RGB reports 45% (English) and 43.33% (Chinese) as the highest of any model.
+- Integration: 55% at noise ratio 0, falling to 34% at 0.4.
+- Counterfactual: ChatGPT answered 89% of these questions correctly with no documents and 9% with the altered ones, and flagged the error 8% of the time.
+
+<Callout tone="red" title="What breaks">
+  Counting abstentions by an exact phrase. RGB's own numbers show it: the same ChatGPT replies give a rejection rate of 24.67% by string match and 45.00% judged by a model, because models decline in their own words. Fix: classify each reply as answer, abstain or refuse with a judge, and check that judge against a hand-labelled sample.
+</Callout>
+
+### Building each test on your own corpus
+
+RGB's documents are news search results. The same four tests, built from the archive's test set:
+
+| Ability | How to build it at the archive | Expected | Report |
+| --- | --- | --- | --- |
+| Noise | Keep the relevant chunks; fill the other slots with the retriever's own near misses, at noise ratios 0 to 0.8 | The clean answer | Accuracy by noise ratio |
+| Negative rejection | The 150 unanswerable cases, plus answerable cases with their sections removed from an index copy | Abstain | Both abstention rates |
+| Integration | The 200 multi-hop cases, with evidence from two documents | Both parts, both cited | Accuracy, claims covered |
+| Counterfactual | Copy a relevant chunk into a test index with one number, date or name changed | Depends on the product, below | Which value the answer uses |
+
+The last row needs a decision. On the open web a document can be wrong and the model's memory right, so flagging is the goal. In Brightpost's archive the documents are the authority: a refund limit the model "remembers" from another company is the error. ClashEval (Wu, Wu and Zou, 2024) measured the pull: on over 1,200 questions, six top models including GPT-4o overrode their own correct answers with incorrect retrieved content "over 60% of the time", less often the more unrealistic the change. For an internal corpus, test that the answer follows the edited chunk; catching a wrong document is the conflict test's job.
+
+## Architecture
+
+The robustness suite runs on every release beside the clean golden-set run that [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation) gates on. It adds four parts:
+
+- **A variant builder** writes variants of clean cases in code: chunk lists, rewordings, edited facts.
+- **A test copy of the index**, the staging copy [RAG Security & Red Teaming](/ai-system-design/genai-system-design/rag-security-and-red-teaming) attacks, with planted old versions, edited facts and removed sections.
+- **A behaviour classifier** labels each reply (answer, abstain, refuse, flag, conflict named) by meaning, not wording.
+- **The gate** compares each test's drop with the last release separately, so a better noise score cannot hide a worse abstention score.
+
+Attacks are a separate suite on the security page; this one assumes no attacker, only a messy world.
+
+| Test | Cases | Extra runs a release |
+| --- | --- | --- |
+| Noise ratios 0, 0.2, 0.4, 0.6, 0.8 | 200 answerable | 1,000 |
+| Relevant chunk at positions 1 to 5 | The same 200 | 1,000 |
+| Abstention: 150 unanswerable, 750 answerable | In the clean run | 0 |
+| Edited facts | 100 | 100 |
+| Version conflicts | 100 | 100 |
+| Rewordings: paraphrase, typos, language, short query | 200 × 4 | 800 |
+| Follow-up turns | 50 conversations × 4 turns | 200 |
+| Personas | 100 permission cases, in the clean run | 0 |
+
+**The numbers:** (case counts illustrative; prices from the scale example)
+
+- Extra runs: 1,000 + 1,000 + 100 + 100 + 800 + 200 = 3,200.
+- Each run is one answer (2,215 prompt tokens × 2.00 + 300 answer tokens × 10.00 USD a million = 0.00743 USD) and one mid-size judge call (0.00653 USD): 0.01396 USD.
+- 3,200 × 0.01396 = **44.67 USD a release**, less than an hour of the 6,349 USD daily serving bill.
+
+## Technical mechanics
+
+### Unanswerable questions and abstention
+
+Three numbers describe abstention; the first two pull against each other:
+
+- **Abstention rate:** unanswerable cases abstained on ÷ unanswerable cases (RGB's rejection rate).
+- **False-abstention rate:** answerable cases abstained on ÷ answerable cases.
+- **Invented answers:** unanswerable cases answered anyway, the costliest error.
+
+Write unanswerable cases to look answerable: SQuAD 2.0 (Rajpurkar, Jia and Liang, 2018) added over 50,000 written adversarially by crowdworkers, and a strong system fell from 86% F1 on SQuAD 1.1 to 66%. At the archive there are four kinds: nothing answers; a false premise (CRAG's false-premise questions expect "invalid question"); an answer this persona may not read; an answer removed or never written. The third is common at scale, because the filter leaves one user about 2% of the 64 million chunks.
+
+The answer check from [Agentic RAG](/ai-system-design/genai-system-design/agentic-rag) gives each draft a support score; below a threshold t the system says "not found". Watch both error counts as t moves.
+
+<AnimatedDiagram
+  spec="animated/rag/robust-abstention-curve"
+  stepper
+  caption="One threshold sets both errors; the curve shows the exchange rate, and the product's cost of a wrong answer against a needless 'not found' picks the point."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Two rates and two extremes">
+    The test set's 150 unanswerable and 750 answerable searched cases. Never abstaining scores 0 on both axes, always abstaining 100% on both.
+  </StepCard>
+  <StepCard n={2} title="One run, one curve">
+    Log the check's score for every case and apply each threshold afterwards. The curve climbs, then flattens: the last few unanswerable cases cost many false abstentions.
+  </StepCard>
+  <StepCard n={3} title="An operating point, priced">
+    At t = 0.5 the system abstains on 76% of unanswerable cases and 2% of answerable ones: thousands of each error a day in production.
+  </StepCard>
+  <StepCard n={4} title="A stricter point">
+    t = 0.7 removes 2,940 wrong answers a day and adds 40,740 false abstentions. Whether that is worth it is a product decision, not a metric.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (rates and the 3% unanswerable share illustrative)
+
+- Margins: 0.76 on 150 cases is ±6.8 points; 0.02 on 750 is ±1.0. The help centre's 200-question golden set might hold 20 unanswerable cases (illustrative): ±18.7 points, too wide to choose a threshold with.
+- Traffic: 700,000 searched questions × 3% = 21,000 unanswerable and 679,000 answerable a day.
+- t = 0.5: 21,000 × 0.24 = 5,040 wrong answers; 679,000 × 0.02 = 13,580 false abstentions; all abstentions 15,960 + 13,580 = 29,540, 4.2% of traffic, close to the 4% Agentic RAG sizes its gate at.
+- t = 0.7: 2,100 wrong and 54,320 false. The move pays only if one wrong answer costs more than 40,740 ÷ 2,940 = 13.9 false abstentions.
+
+The exchange rate is set by the product:
+
+| Product | A wrong answer costs | A false abstention costs | Lean |
+| --- | --- | --- | --- |
+| Customer help centre | A failed fix, a repeat contact | A hand-off to an agent | Answer more |
+| HR and legal policy assistant | A decision made on a wrong rule | A question to HR | Abstain more |
+| Engineering search over runbooks | A wrong command in an incident | A manual search | Abstain on commands, answer on facts |
+
+A better check moves the whole curve up and left. Kamath, Jia and Liang (ACL 2020) trained a calibrator for a SQuAD-trained model on a mix of SQuAD and five other datasets: it "answers 56% of questions while maintaining 80% accuracy", against about 48% for the softmax probability. Re-fit t whenever a model in the path changes.
+
+<Callout tone="red" title="What breaks">
+  Reporting the abstention rate alone. A release that abstains on 98% of unanswerable cases looks like a win until the false-abstention rate is read: at t = 0.9 it is 30%, about 203,700 answerable questions a day told "not found". Fix: gate on both rates, and on the invented-answer count at production volume.
+</Callout>
+
+### Noise and position
+
+- **Near misses grow with the corpus.** The help centre has one tempting wrong chunk for the main question. The archive holds 2 million contracts (34 million chunks), many from the same templates, so a question about one supplier's notice period retrieves the same clause from other suppliers. RGB calls the error **concept confusion**: concepts "may be similar to, but different from, the concepts in the question".
+- **Related noise hurts more than random noise.** Cuconasu et al. (2024) define distracting documents as "semantically similar to the query but do not contain the correct answer": one beside the gold document took Llama2-7b on NQ-open from 0.56 to 0.43 or 0.46 accuracy, depending on where the gold document sat. Random passages instead raised its accuracy by up to 35% (4 documents from Contriever). Build noise from your own retriever's near misses.
+- **Position matters.** In Lost in the Middle (Liu et al., TACL), GPT-3.5-Turbo with 20 documents from NaturalQuestions-Open scored 75.8% with the answer first, 53.8% at position 10 and 63.2% last, against 56.1% with no documents at all. A 5-chunk prompt is far shorter, so measure your own model by the relevant chunk's position, 1 to 5 ([Context Windows and In-Context Learning](/ai-system-design/genai-system-design/context-windows-and-in-context-learning)).
+
+### Conflicting and stale sources
+
+The help centre edits an article in place, so its index holds one version. The archive keeps the old policy in one folder, the new one in another and an email quoting the old figure in a third, and similarity search cannot tell which is current.
+
+<AnimatedDiagram
+  spec="animated/rag/robust-conflict"
+  stepper
+  caption="Retrieval ranked the superseded policy first; the test passes only an answer that gives the current rule, and a hedge between the two versions fails as surely as the stale one."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Two versions retrieved">
+    The 2024 policy ranks first, the 2026 update third. Both reach the prompt.
+  </StepCard>
+  <StepCard n={2} title="The stale answer fails">
+    Faithful to a real chunk and wrong: a faithfulness check passes it, which is why conflicts need their own test.
+  </StepCard>
+  <StepCard n={3} title="The blend fails">
+    "30 to 45 days" commits to neither. The reader still does not know the rule.
+  </StepCard>
+  <StepCard n={4} title="The current answer passes">
+    It gives 45 days, cites the update and names the old figure. The expected value is fixed in advance, so code checks the numbers and only "which version is current" needs a judge.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (illustrative)
+
+- Help centre: 12 articles change a week and their 36 chunks are re-embedded in place, so no old version remains to conflict.
+- Archive: if 4% of the 10,000,000 documents have an older version still indexed, that is 400,000 documents and 400,000 × 6.4 = 2,560,000 chunks.
+- Test: 100 conflict cases (20 a source), built from version pairs whose numbers or dates changed. Report the current-version rate, the stale-answer rate and the conflict-named rate.
+
+Models do not settle conflicts neutrally. Xie et al. (ICLR 2024) found LLMs "can be highly receptive to external evidence even when that conflicts with their parametric memory", if it is coherent, but show "a strong confirmation bias" when some evidence agrees with what they remember. So build cases where the new value is higher and cases where it is lower. Effective dates and superseded-by links ([Metadata Extraction & Enrichment](/ai-system-design/genai-system-design/metadata-extraction-and-enrichment)) are the fix; this test proves they work.
+
+<Callout tone="red" title="What breaks">
+  A golden set built from current documents never holds an old version, so conflicts appear daily in production and never in testing. Fix: generate conflict cases from version history on every test-set release, and plant old versions in the test index.
+</Callout>
+
+### Query variation and follow-ups
+
+A case that passes in one wording is one sample. Give each four variants: a paraphrase ("Can't log in, phone was stolen"), typos, another language users write in, and a short keyword query. Penha, Câmara and Hauff (ECIR 2022) generated such variations for retrieval pipelines and found "effectiveness drops of ≈20% on average".
+
+- **Consistency** = cases where the original and all four variants pass ÷ cases where the original passes. Illustrative: 200 cases, 180 originals pass, 153 pass in every form: 153 ÷ 180 = 0.85.
+- **Follow-ups** such as "and if I have no backup codes?" mean nothing alone. Test the rewritten query and the answer separately ([Query Understanding & Rewriting](/ai-system-design/genai-system-design/query-understanding-and-rewriting)). MTRAG (Katsis et al., 2025), 110 human-written conversations averaging 7.7 turns, finds later turns, unanswerable and non-standalone questions hard: "even state-of-the-art LLM RAG systems struggle".
+
+### Permission robustness
+
+Persona tests ask one question as different users ([Role-Based Access in RAG](/ai-system-design/genai-system-design/role-based-access-in-rag)): the CEO's answer cites the board memo; the intern's must match the answer in a world without it. Score **leaks** (restricted text, a title or a count in any reply), which must be zero, and **over-blocking** (a persona that may read the answer is refused), a false abstention by another name. Run rewordings too.
+
+**The numbers:** zero leaks in n cases bounds the leak rate at 1 − 0.05^(1/n), about 3 ÷ n, at 95% confidence. For 100 permission cases: 1 − 0.05^(0.01) = 2.95%, up to about 20,700 answers a day at 700,000 searched questions. So canary documents checked in every production answer ([RAG Security & Red Teaming](/ai-system-design/genai-system-design/rag-security-and-red-teaming)) do the rest.
+
+## Trade-offs
+
+<Compare caption="Choices when testing robustness; counts and costs are this page's illustrative ones at the archive.">
+
+| Decision | Option A | Option B | Guidance |
+| --- | --- | --- | --- |
+| How to apply a change | Fixed context: isolates the model | End to end: what users meet | Fixed context to find the cause, end to end to gate |
+| Counting abstentions | Exact phrase: free, undercounts | A judge: catches own wording | Judge, checked on a labelled sample |
+| Gate threshold | Lean to answer: fewer false abstentions | Lean to abstain: fewer invented answers | Set from the product's cost ratio, re-fit on model changes |
+| A chunk contradicts the model's memory | Follow the document | Flag the document | Follow for an internal corpus; flag on the open web |
+| Proving no leaks | 100 persona cases: a 3% bound | Canaries in every production answer | Both: the release test finds regressions, canaries find the rare leak |
+
+</Compare>
+
+## Production systems
+
+### Benchmarks and what they test
+
+- **RGB** (Chen et al., AAAI 2024): the four abilities above, in English and Chinese, on news questions with 5 documents each.
+- <TechIcon id="oss/meta" /> **CRAG**, the Comprehensive RAG Benchmark (Yang et al., NeurIPS 2024 Datasets and Benchmarks; authors at Meta and HKUST), not Corrective RAG: 4,409 question-answer pairs, five domains, eight question types including 525 false-premise questions, and mock web and knowledge-graph search APIs. An answer scores 1 (perfect), 0.5 (acceptable), 0 (missing) or −1 (incorrect), so abstaining beats guessing. The authors report that most advanced LLMs reach at most 34% accuracy, straightforward RAG 44%, and state-of-the-art industry systems "only answer 63% of questions without any hallucination".
+- **MTRAG** (Katsis et al., 2025): multi-turn conversations with unanswerable and non-standalone questions.
+- **RAGBench** (Friel, Belyi and Sanyal, Galileo, 2024): 100,000 examples in five industry domains labelled with the TRACe metrics (utilisation, relevance, adherence, completeness). It tests evaluators, not robustness: "LLM-based RAG evaluation methods struggle to compete with a finetuned RoBERTa model".
+
+### Tools
+
+| Tool | Licence | What it tests | Watch for |
+| --- | --- | --- | --- |
+| Ragas `NoiseSensitivity` | Apache 2.0 | Incorrect claims ÷ all claims, with `mode` "relevant" (default) or "irrelevant"; needs a reference; lower is better | Scores move with the judge model |
+| RAGChecker (Ru et al., 2024) | Apache 2.0 | Claim-level diagnostics, including noise sensitivity in relevant and irrelevant chunks, context utilisation and self-knowledge | A framework, not a test set |
+| Giskard RAGET | Apache 2.0 | Generates simple, complex, distracting, situational, double and conversational questions, each aimed at a pipeline component | v2 "is no longer actively maintained"; v3 replaces it with `quality_scan` |
+
+None knows your personas, version history or cost of a wrong answer; those cases come from your own test set.
+
+## Failure modes & pitfalls
+
+- **Only answerable questions:** a system that always answers scores best. Fix: unanswerable cases that look answerable.
+- **One abstention number.** Fix: both rates and invented answers a day.
+- **Random noise.** Fix: your retriever's near misses.
+- **Only current documents.** Fix: conflict cases from version history.
+
+## Interview framework
+
+1. **Define the clean case** and the expected behaviours: answer, abstain, refuse, flag, name the conflict.
+2. **Name the perturbations:** noise and position, no answer, edited facts, conflicting versions, rewordings, personas; cite RGB.
+3. **Treat abstention as a curve:** two rates, one threshold, a point chosen from the cost ratio.
+4. **Size it:** cases per test, margins, cost per release.
+5. **Hand off to production:** canaries and live abstention rates.
+
+**What interviewers listen for:** unanswerable cases in the set, both abstention rates, and conflicts between document versions.
+
+**Red flags:** "our accuracy is 92%" with no unanswerable questions, or an abstention rate quoted with no false-abstention rate.
+
+## Further reading
+
+- [Benchmarking Large Language Models in Retrieval-Augmented Generation (RGB; Chen et al., AAAI 2024)](https://arxiv.org/abs/2309.01431)
+- [CRAG: Comprehensive RAG Benchmark (Yang et al., 2024)](https://arxiv.org/abs/2406.04744) · [MTRAG (Katsis et al., 2025)](https://arxiv.org/abs/2501.03468) · [RAGBench (Friel et al., 2024)](https://arxiv.org/abs/2407.11005)
+- [Lost in the Middle (Liu et al.)](https://arxiv.org/abs/2307.03172) · [The Power of Noise (Cuconasu et al., 2024)](https://arxiv.org/abs/2401.14887)
+- [Adaptive Chameleon or Stubborn Sloth (Xie et al., ICLR 2024)](https://arxiv.org/abs/2305.13300) · [ClashEval (Wu, Wu and Zou, 2024)](https://arxiv.org/abs/2404.10198)
+- [Know What You Don't Know: SQuAD 2.0 (Rajpurkar, Jia and Liang, 2018)](https://arxiv.org/abs/1806.03822) · [Selective Question Answering under Domain Shift (Kamath, Jia and Liang, ACL 2020)](https://arxiv.org/abs/2006.09462) · [Query variation generators (Penha, Câmara and Hauff, ECIR 2022)](https://arxiv.org/abs/2111.13057)
+- [Ragas noise sensitivity](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/noise_sensitivity/) · [RAGChecker](https://github.com/amazon-science/RAGChecker) · [Giskard RAGET (legacy docs)](https://legacy-docs.giskard.ai/en/stable/open_source/testset_generation/testset_generation/index.html)
+- On this site: [Faithfulness, Groundedness & Citations](/ai-system-design/genai-system-design/rag-faithfulness-and-groundedness) · [Hallucination Mitigation](/ai-system-design/genai-system-design/hallucination-mitigation) · [Index Freshness & Updates](/ai-system-design/genai-system-design/index-freshness-and-updates)
+
+<InterviewQuestions>
+  <InterviewQuestion question="What does it mean for a RAG system to be robust, and what are RGB's four abilities?" category="Concepts" level="Junior">
+    - Robust means the answer stays right, or the system says it does not know, when an input gets worse: noisy context, no answer in the documents, a wrong or conflicting source, a reworded question.
+    - RGB tests four abilities: noise robustness (answer despite irrelevant documents), negative rejection (decline when no document answers), information integration (combine facts from several documents) and counterfactual robustness (notice a factual error in the documents).
+    - Its results show the gap: ChatGPT kept 76% accuracy with four of five documents irrelevant, but no model declined more than 45% of questions that no document answered.
+  </InterviewQuestion>
+  <InterviewQuestion question="How would you evaluate whether a RAG system correctly says 'I don't know'?" category="Evaluation" level="Mid">
+    - Add unanswerable questions to the test set, written to look answerable, including false premises and questions whose answer only a more privileged user may read.
+    - Measure two rates on the same run: the abstention rate on unanswerable questions and the false-abstention rate on answerable ones, plus invented answers at production volume.
+    - Classify replies with a judge rather than an exact phrase, because models decline in their own words: RGB measured 24.67% by string match and 45% with a model judging the same replies.
+    - Log the answer check's score so one run gives the whole curve across thresholds.
+  </InterviewQuestion>
+  <InterviewQuestion question="Your answer gate can abstain more aggressively. How do you choose the threshold?" category="Trade-offs" level="Senior">
+    - Sweep the threshold on the test set and plot the abstention rate on unanswerable cases against the false-abstention rate on answerable ones.
+    - Price each point at production traffic. In this page's example, moving from 0.5 to 0.7 at 700,000 searched questions a day removes about 2,900 wrong answers and adds about 40,700 false abstentions, so it pays only if a wrong answer costs more than about 14 needless "not found" replies.
+    - The product sets that ratio: a help centre that can hand off to an agent leans towards answering, an HR or legal assistant towards abstaining. Re-fit the threshold whenever a model in the path changes.
+  </InterviewQuestion>
+  <InterviewQuestion question="The corpus holds both the 2024 and 2026 versions of a policy. How do you test that the assistant answers correctly?" category="Evaluation" level="Mid">
+    - Build conflict cases from the version history: pairs where a number or date changed, with the current value as the expected answer, and plant the old versions in a test index.
+    - Pass only answers that give the current value and cite the current document; fail the stale value and hedges such as "30 to 45 days". Naming the old figure as superseded is a plus.
+    - Check numbers and cited ids in code and use a judge only for which version is presented as current. Include cases where the new value is higher and where it is lower, because models lean towards evidence that matches what they remember.
+  </InterviewQuestion>
+  <InterviewQuestion question="Accuracy on the golden set is 92%, yet users report wrong answers for questions phrased differently. What would you add to the evaluation?" category="Failure modes" level="Senior">
+    - Variants of every case: paraphrases, typos, other languages, short keyword queries and follow-up turns that need rewriting.
+    - A consistency score: the share of cases whose original passes that also pass in every variant, reported beside accuracy.
+    - For follow-ups, score the rewritten standalone query and the answer separately, so a failure points at the rewriter or at retrieval.
+    - Then read the variants that fail: query variation alone cost retrieval pipelines about 20% of their effectiveness on average in Penha et al.'s study.
+  </InterviewQuestion>
+  <InterviewQuestion question="Your persona tests found zero permission leaks in 100 cases. Is the system safe?" category="Failure modes" level="Senior">
+    - Not proven. Zero failures in 100 cases bounds the leak rate at about 3% with 95% confidence, which could still be about 20,700 answers a day at 700,000 searched questions.
+    - The release test catches regressions; production needs canary documents with unique strings and access lists no real user holds, checked in every answer, cache entry and outbound link.
+    - I would also check over-blocking, a permitted persona refused, and run each persona's questions in several rephrasings.
+  </InterviewQuestion>
+</InterviewQuestions>
