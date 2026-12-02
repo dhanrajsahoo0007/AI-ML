@@ -117,7 +117,7 @@ export function CompanyExplorer({
           </div>
         )}
         <InterviewQuestions
-          title={current ? `Reported ${current.name} questions` : "Questions tagged with a company"}
+          title={current ? `Publicly reported ${current.name} questions` : "Questions tagged with a company"}
           company={selected}
           footer={footer}
           icons={icons}

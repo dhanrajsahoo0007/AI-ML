@@ -5,7 +5,7 @@ import { createElement } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { LibraryQuestion } from "@/lib/question-bank";
 import { furtherReadingLabel, InterviewQuestions } from "./interview-qa";
-import { questionItems, TopicQuestions } from "./question-bank";
+import { QuestionList, questionItems, SourceCredit, TopicQuestions } from "./question-bank";
 import { AnswerBody, compileAnswer } from "./question-answer";
 
 // A premium answer with a diagram (plan §6.2). The locked path must not compile it: neither the answer text
@@ -141,16 +141,54 @@ describe("further reading", () => {
   });
 });
 
+// Only questions marked `source: outcome-school` are adapted from Outcome School's list; the rest are in-house.
+// Crediting all of them to Outcome School would be false, and so would leaving the credit out when one is listed.
+describe("SourceCredit", () => {
+  const inHouse: LibraryQuestion = { ...fixture, id: "in-house", source: "original" };
+  const fromArticle: LibraryQuestion = { ...fixture, id: "from-article", source: "article" };
+  const adapted: LibraryQuestion = { ...fixture, id: "adapted", source: "outcome-school" };
+  const credit = (questions: LibraryQuestion[]) => renderHtml(createElement(SourceCredit, { questions }));
+  const SENTENCE = "Some questions are adapted from";
+
+  it("shows no credit when none of the listed questions comes from Outcome School", async () => {
+    expect(await credit([inHouse, fromArticle])).toBe("");
+    expect(await credit([])).toBe("");
+  });
+
+  it("credits some questions, never all, when part of the list comes from Outcome School", async () => {
+    const html = await credit([inHouse, adapted, fromArticle]);
+    expect(html).toContain(SENTENCE);
+    expect(html).not.toContain("Company-tagged questions are");
+    expect(html).toContain("Outcome School");
+    expect(html).toContain("(Apache 2.0)");
+    expect(html).toContain("imply no affiliation");
+  });
+
+  it("uses the same sentence when every listed question comes from Outcome School", async () => {
+    expect(await credit([adapted, { ...adapted, id: "adapted-2" }])).toBe(await credit([inHouse, adapted]));
+    expect(await credit([adapted])).toContain(SENTENCE);
+  });
+
+  it("a question list carries the credit only when it lists an adapted question", async () => {
+    const list = (questions: LibraryQuestion[]) =>
+      renderHtml(createElement(QuestionList, { questions, title: "Questions" }));
+    expect(await list([inHouse])).not.toContain("Outcome School");
+    expect(await list([inHouse, adapted])).toContain(SENTENCE);
+  });
+});
+
 describe("TopicQuestions", () => {
   it("renders nothing for a page with no tagged question", async () => {
     topicQuestions.list = [];
     expect(await renderHtml(createElement(TopicQuestions, { href: "/system-design/patterns/caching" }))).toBe("");
   });
 
-  it("lists the tagged questions under 'Asked in interviews', locked where asked", async () => {
+  it("lists the tagged questions under 'Reported in interviews', locked where asked", async () => {
     topicQuestions.list = [parent];
     const open = await renderHtml(createElement(TopicQuestions, { href: "/system-design/patterns/caching" }));
-    expect(open).toContain("Asked in interviews");
+    expect(open).toContain("Reported in interviews");
+    // The heading never claims a company asked the question.
+    expect(open).not.toContain("Asked in interviews");
     expect(open).toContain("Design a chat app");
     expect(open).toContain(SECRET);
     const locked = await renderHtml(

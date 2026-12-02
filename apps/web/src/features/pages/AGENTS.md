@@ -32,6 +32,10 @@ security, pricing FAQ), fills in business placeholders, and renders them in a co
   owner's instruction; the refund policy is the 7-day money-back guarantee (2026-11-07).
 - The founder email `dhanrajsahoo.work@gmail.com` must appear on Contact, Refunds, Terms and Privacy.
 - These pages are deliberately copyable and printable (`data-copy-ok="page"`); content pages are not.
+- The plan bullets on `/pricing` come from `planFeatures()` in `apps/web/src/app/pricing/plan-features.ts`: section
+  names are read from the registry and only sections that are `on` in the build's environment are named (a `hidden`
+  or `off` section is never advertised). Don't hard-code a section name in pricing copy, and don't promise a
+  schedule ("every month") or an outcome.
 - Prices shown on `/pricing` are labelled estimates; the checkout (MoR) shows the final amount with tax. The page
   is prerendered per checkout state and regional price tier (`apps/web/src/app/pricing/pricing-view.tsx`, routes
   `apps/web/src/app/pricing/[tier]/` and `apps/web/src/app/pricing/live/[tier]/`); middleware picks the visitor's

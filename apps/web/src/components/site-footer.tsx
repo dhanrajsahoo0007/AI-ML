@@ -17,6 +17,9 @@ const legalLinks = [
   { href: "/legal/copyright", label: "Copyright" },
 ];
 
+/** Shown on every page: the company and product names on this site belong to others and imply no link to us. */
+const TRADEMARK_NOTICE = `Product and company names are trademarks of their respective owners. ${business.BRAND} is not affiliated with, sponsored by or endorsed by any company named on this site.`;
+
 function LinkList({ links }: { links: { href: string; label: string }[] }) {
   return (
     <ul className="mt-4 space-y-2.5 text-[15px]">
@@ -38,7 +41,7 @@ export function SiteFooter() {
       <Container className="grid gap-10 py-14 md:grid-cols-12">
         <div className="md:col-span-4">
           <p className="font-display text-3xl leading-tight text-balance sm:text-4xl">
-            From scratch to <em className="text-primary">job-ready AI.</em>
+            From first principles to <em className="text-primary">production AI systems.</em>
           </p>
           <p className="mt-4 max-w-md text-[15px] leading-relaxed text-muted-foreground">
             AI system design deep-dives, system design case studies and interview drills in one place.
@@ -71,11 +74,17 @@ export function SiteFooter() {
       </Container>
 
       <div className="border-t border-hairline">
-        <Container className="flex flex-col gap-3 py-6 text-[13px] leading-relaxed text-muted-foreground md:flex-row md:items-start md:justify-between md:gap-10">
-          <span className="shrink-0 text-xs font-semibold uppercase tracking-[0.08em]">
-            &copy; {new Date().getFullYear()} {business.BRAND}. All rights reserved.
-          </span>
-          <span className="max-w-2xl md:text-right">{MOR_NOTICE} 7-day money-back guarantee.</span>
+        <Container className="py-6 text-[13px] leading-relaxed text-muted-foreground">
+          <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between md:gap-10">
+            <span className="shrink-0 text-xs font-semibold uppercase tracking-[0.08em]">
+              &copy; {new Date().getFullYear()} {business.BRAND}. All rights reserved.
+            </span>
+            <span className="max-w-2xl md:text-right">{MOR_NOTICE} 7-day money-back guarantee.</span>
+          </div>
+          {/* Says in short what the Terms say (content/pages/legal/terms.mdx, sections 6 and 7); keep them in step. */}
+          <p data-testid="trademark-notice" className="mt-3 text-xs">
+            {TRADEMARK_NOTICE}
+          </p>
         </Container>
       </div>
     </footer>

@@ -66,7 +66,7 @@ export default async function CompaniesPage() {
         <CompanyExplorer
           groups={COMPANY_GROUPS.filter((g) => companies.some((c) => c.group === g))}
           companies={companies}
-          footer={<SourceCredit />}
+          footer={<SourceCredit questions={tagged} />}
           icons={questionIcons()}
         >
           {questionItems(

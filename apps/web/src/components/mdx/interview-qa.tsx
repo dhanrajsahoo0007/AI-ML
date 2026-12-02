@@ -243,7 +243,7 @@ function QuestionItem({
           )}
           {companies && companies.length > 0 && (
             <span className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              <span className="mr-0.5 text-[12.5px] text-muted-foreground">Asked at</span>
+              <span className="mr-0.5 text-[12.5px] text-muted-foreground">Reported at</span>
               {companies.slice(0, TAGS_SHOWN).map((c) => (
                 <CompanyChip key={c.slug} company={c} />
               ))}
@@ -543,7 +543,8 @@ export function InterviewQuestions({ title, footer, company, icons, practice, ch
           No questions match. Try a different search or filter.
         </p>
       </div>
-      {footer && <div className="mt-6 text-xs leading-relaxed text-muted-foreground">{footer}</div>}
+      {/* `empty:hidden`: a footer that renders nothing (a source credit with no credited question) takes no room. */}
+      {footer && <div className="mt-6 text-xs leading-relaxed text-muted-foreground empty:hidden">{footer}</div>}
     </section>
   );
 }

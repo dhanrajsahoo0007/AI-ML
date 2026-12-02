@@ -563,7 +563,7 @@ export function getQuestions({
 }
 
 /**
- * The library questions tagged to a page (`topics`), for the "Asked in interviews" list on that page. A follow-up
+ * The library questions tagged to a page (`topics`), for the "Reported in interviews" list on that page. A follow-up
  * tagged to the page is returned on its own unless its parent is tagged too (the parent then carries it).
  */
 export function getQuestionsForTopic(href: string) {

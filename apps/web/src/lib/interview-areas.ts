@@ -32,7 +32,7 @@ export const INTERVIEW_TRACKS: readonly { slug: InterviewTrack; title: string; n
     title: "AI & ML interviews",
     noun: "AI and ML",
     description:
-      "LLMs, RAG, agents, evaluation, AI system design and machine learning, tagged with the companies reported to ask them.",
+      "LLMs, RAG, agents, evaluation, AI system design and machine learning, tagged with the companies where they were publicly reported.",
   },
   {
     slug: "design",

@@ -11,6 +11,6 @@ export default function InterviewsOpengraphImage() {
   return ogImage({
     title: section.label,
     subtitle:
-      "AI interview questions with clear answers, organized by topic and tagged with the companies that ask them.",
+      "AI interview questions with clear answers, organized by topic and tagged with the companies where they were publicly reported.",
   });
 }
