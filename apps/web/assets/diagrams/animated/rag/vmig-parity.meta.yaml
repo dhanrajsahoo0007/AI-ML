@@ -1,0 +1,16 @@
+title: Parity between the old and the new vector store
+alt: >-
+  A figure of horizontal bars on a scale from 0.5 to 1.0, built in five steps. Step 1: a sample of 1,000 real
+  questions with their filters, whose exact top 100 is computed by brute force over the float32 vectors in PostgreSQL,
+  1,000 times 26.2 seconds, 7.3 hours. Step 2: recall at 100 against that exact search is 0.95 for the old pgvector
+  index and 0.96 for the new store, so both are approximate. Step 3: a dashed line marks the bound for overlap at 100
+  between the two stores, 0.95 plus 0.96 minus 1, which is 0.91. Step 4: mean overlap by filter slice: no filter, 400
+  questions, 0.94; department, 250, 0.93; date range, 150, 0.92; all above the line; status not superseded, 100, 0.86,
+  and excludes a group, 100, 0.64, both below the line in red, the second highlighted. Step 5: the verdict: below the
+  bound is a bug, not noise, so fix the group and status filters and re-run before the shadow.
+caption: >-
+  Two correct approximate stores never agree perfectly, but they cannot disagree more than their recall allows; a slice
+  below that bound points at a filter or score difference, not at the index.
+tags: [rag, vector-search, migration, evaluation, genai]
+source: original
+created: 2026-12-01

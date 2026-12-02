@@ -1,0 +1,312 @@
+---
+title: "Migrating the Vector Store"
+description: "Moving 64 million vectors from pgvector to a dedicated engine under live traffic: what must match, dual writes, backfill, parity checks, cut-over and rollback."
+---
+
+Brightpost's archive (10 million documents, 64 million chunks, 1 million users) began as a department search on pgvector inside the main PostgreSQL database. This page is the decision and the runbook for moving its vectors to a dedicated engine, or between engines and providers, while 40.5 searches a second keep arriving.
+
+## Overview
+
+- **The situation:** the archive's index needs **112.1 GB a replica on 12 nodes**, and it lives inside the database that takes every write. Rebuilds outgrow the maintenance window and vector queries compete with transactions.
+- **The vectors do not change.** The model stays, so the 64M stored vectors are copied as they are: no **142.2 GPU-hours** of re-embedding.
+- **The behaviour around the vectors does change.** Filters treat nulls, arrays and capital letters differently; scores come back on another scale; hybrid fusion uses other constants. None of these raises an error.
+- **The plan:** PostgreSQL stays the record. A new collection is fed from its change log, backfilled at **2,000 upserts a second (8.9 hours)**, checked, shadowed, canaried and cut over; the old index is the rollback.
+- **The numbers:** **15 days** to cut-over, **29** to the end; about **10,000 USD** for the days two stores run, the same order as the embedding switch, with no GPU bill.
+
+<KeyIdea>A vector store migration keeps every vector and changes everything that reads them: so prove the new store returns the same chunks for the same question, filter and threshold, slice by slice, before any user depends on it, and keep the old store current until you no longer need it.</KeyIdea>
+
+## Mental model
+
+- A hospital moves its medicines from shelves to an automated store. The medicines are the same; the machine reads the labels its own way. It treats "Paracetamol" and "paracetamol" as two drugs, and a blank expiry field as "never expires".
+- Before the shelves close, the pharmacy fills the same thousand prescriptions from both and compares every basket. Differences are traced to a label rule, not to the medicine.
+- The medicines are vectors, the labels are filter fields and scores, the thousand prescriptions are the parity sample, and the old shelves stay stocked until the machine has run two weeks.
+
+## Core concepts
+
+### Why it is more than a copy
+
+- **On the help centre** the index is 3,600 vectors, 22 MB. A dump and a load take seconds, and five test questions compared by eye cover it.
+- **At the archive** there are 64M × 4,096 B = **262.1 GB** of float32 vectors to move, 64M points to index, and a comparison that must be statistical: no one reads 64M results.
+
+### When to move: the signals
+
+pgvector was the right choice at the department rung (640,000 chunks, 2.6 GB). These are the signals that the archive has outgrown it. Thresholds are illustrative.
+
+<Compare caption="What says the vectors should leave the main database, what to measure, and the bar. Thresholds are illustrative.">
+
+| Signal | Measure | Move when |
+| --- | --- | --- |
+| Rebuilds outgrow the database | HNSW build time; pgvector's notice that the graph "no longer fits into maintenance_work_mem" | A rebuild no longer fits an 8-hour maintenance window |
+| Vector queries compete with writes | CPU and I/O used by searches on the primary at peak | Ingestion lag or transaction p95 breaks its target at peak |
+| Search latency | Filter plus search p95 against its 90 ms budget | Still over 90 ms after tuning `ef_search` and iterative scans |
+| Narrow filters | Rows returned at the archive's 2% permission filter | Common filters exhaust `hnsw.max_scan_tuples` (20,000 by default) |
+| Growth | Vectors × bytes in RAM | Question vectors (371.7 GB a replica) or a second region are planned |
+| Engine or provider | Licence, price, residency, support | A contract or rule forces it; a benchmark alone does not |
+
+</Compare>
+
+- **Try PostgreSQL first:** binary quantisation with re-ranking ("to keep indexes in-memory at scale", says pgvector's README), `halfvec` (131.1 GB of vectors instead of 262.1), iterative scans, or a separate PostgreSQL instance for vectors only.
+- **What it cannot change:** pg_basebackup copies "the entire database cluster", so every replica carries the whole index; sharding needs Citus or PgDog. At 4 shards × 3 replicas the archive wants an engine that shards.
+
+### What must match before cut-over
+
+Five things must match, and four of them fail silently:
+
+1. **The embeddings:** same model and version, copied from the system of record.
+2. **Filter semantics:** missing values under a negation, conditions on array fields, letter case.
+3. **Distance and normalisation:** the same metric and treatment of vector length.
+4. **Hybrid scoring:** the keyword ranking function and fusion constants.
+5. **Recall at the same latency:** the exact top 100 found as often, within the same p95.
+
+Here is one question on both stores with the filter translated line by line. Step through each difference.
+
+<AnimatedDiagram
+  spec="animated/rag/vmig-traps"
+  stepper
+  caption="A filter translated word for word from SQL loses one chunk, leaks another and admits a third, and a score threshold copied unchanged means something else on the new scale."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="One question, five chunks; A and D agree">
+    Supplier notice periods, filtered to Legal, not shared with contractors, not superseded. PostgreSQL returns A and E. Both stores return A and drop D; three rows differ.
+  </StepCard>
+  <StepCard n={2} title="Case: E says LEGAL, and the new store drops it">
+    The column is `citext`, which "internally calls `lower` when comparing values"; Qdrant's match "checks if the stored value equals the given one". Recall falls with no error.
+  </StepCard>
+  <StepCard n={3} title="Arrays: C is shared with contractors, and the new store returns it">
+    SQL said `NOT (groups && ARRAY['contractors'])`: no element in common. Qdrant's `except` on an array needs "at least one value not matching", and C also holds "legal". A permission leak; the correct form is `must_not` with `match any`.
+  </StepCard>
+  <StepCard n={4} title="Missing value: B has no status, and only the new store returns it">
+    SQL's `status <> 'superseded'` is null for a null status, so the row drops. Qdrant's `must_not` is true when no condition inside is satisfied, and a missing field satisfies none. Choose one behaviour and write it in both.
+  </StepCard>
+  <StepCard n={5} title="Scores: one gate, three numbers">
+    pgvector's `<=>` is cosine distance, lower is better; Qdrant's Cosine is similarity, higher is better; Elasticsearch scores (1 + cosine) ÷ 2. One gate, three numbers.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (the chunks, fields and distances are illustrative)
+
+- Old store: A and E. Translated new store: A, B and C. One chunk in common out of 4 distinct, from one question whose vector search was correct in both.
+- Gate: cosine similarity = 1 − 0.35 = **0.65**; Elasticsearch (1 + 0.65) ÷ 2 = **0.825**. A gate copied as "≤ 0.35" on similarity passes almost nothing; flipped to "≥ 0.35" it passes chunks with a distance up to 0.65.
+
+<Callout tone="red" title="What breaks">
+  The leak in step 3 passes every count check: 64M points, 5 results a question. Fix: one tested function that emits both the SQL and the engine's filter, and a fixture of edge rows (null, missing, empty array, mixed case, several groups) that both stores must answer alike.
+</Callout>
+
+- **Distance and normalisation.** In Qdrant "Vectors are automatically normalized during upload" for Cosine, and Elasticsearch's cosine normalises at index time, so vectors read back differ from the database's: compare ids and scores, never raw vectors. If the old index used `<#>` (the "negative inner product") on vectors that are not unit length, Cosine ranks differently. Check norms on a sample before fixing the metric at collection creation.
+- **Hybrid scoring.** PostgreSQL's `ts_rank` "Ranks vectors based on the frequency of their matching lexemes", not BM25. Qdrant's RRF uses k "set to 2 by default" with zero-based ranks; Elasticsearch's `rank_constant` defaults to 60, as does this site's pipeline ([Hybrid Search & Re-ranking](/ai-system-design/genai-system-design/hybrid-search-and-reranking)). Set k explicitly and compare fused lists too.
+
+## Architecture
+
+### The plan: the system of record feeds both stores
+
+[Changing the Embedding Model in Production](/ai-system-design/genai-system-design/rag-scenario-embedding-model-change) runs the same blue-green sequence for a new model. Here two things differ: nothing is embedded again, and the old index stays current by itself. Step through the eight moves.
+
+<AnimatedDiagram
+  spec="animated/rag/vmig-dual-write"
+  stepper
+  caption="The system of record feeds both stores, so the new one fills without re-embedding and the old one stays current as the rollback until its index is dropped."
+/>
+
+**How to read it:**
+
+<StepCards>
+  <StepCard n={1} title="Today: PostgreSQL holds the rows and answers vector searches">
+    Each chunk row holds text, metadata, access groups and its vector, with the HNSW index beside them. Filters, joins and writes all happen in one place.
+  </StepCard>
+  <StepCard n={2} title="Dual write: the change log feeds an indexer">
+    Create the collection with its metric and payload indexes first; Qdrant wants them "before you start uploading points". The outbox, written in each row's transaction, drives an indexer that copies vector and fields. Older rows are still missing.
+  </StepCard>
+  <StepCard n={3} title="Backfill: 64M rows at 2,000 a second, 8.9 hours">
+    A job reads every row from a read replica and upserts it by its deterministic chunk id, so a restart overwrites instead of duplicating.
+  </StepCard>
+  <StepCard n={4} title="Parity: overlap and recall@100 against exact search">
+    Counts per source must match PostgreSQL; a sample of real questions runs on both stores against an exact top 100. The parity section reads the results.
+  </StepCard>
+  <StepCard n={5} title="Shadow: live questions also run on the new store">
+    Each question goes to both; both lists, latencies and empty results are logged. Users see only pgvector's answer.
+  </StepCard>
+  <StepCard n={6} title="Canary: 5%, then 25%, then 50% of users">
+    A share of users, sticky per user, reads the new store. Abstentions, thumbs-down, groundedness and p95 are compared with the rest at each share.
+  </StepCard>
+  <StepCard n={7} title="Cut-over: all reads go to the new store">
+    One setting moves reads. pgvector stays current with no dual write, because every commit already updates its index: the rollback is the setting moved back.
+  </StepCard>
+  <StepCard n={8} title="Retire: drop the HNSW index after 14 days">
+    Dropping the index frees the primary's memory. The vector column stays, because the next rebuild, re-shard or migration reads it.
+  </StepCard>
+</StepCards>
+
+**The numbers:** (the upsert rate and the dual-write rate are illustrative)
+
+- Backfill: 64,000,000 ÷ 2,000 a second = 32,000 s = **8.9 hours**. Each point carries 4,096 B of float32 and about 200 B of fields: 4,296 B, so **274.9 GB** moves at 8.6 MB a second. Qdrant's guide suggests one upload thread per shard to start: 4 threads of 500 a second.
+- Dual writes: 1% of chunks a week, the help centre's change rate, is 640,000 a week, about **1.1 upserts a second**.
+- GPU-hours: **zero**, against 142.2 for a model change. The new store's 12 nodes cost **345.6 USD a day** from step 2; the shadow adds its future load, 40.5 searches a second at peak.
+
+<Callout tone="red" title="What breaks">
+  A document is deleted during the backfill. The backfill read its rows at 10:00, the delete reached the new store at 10:05 and found nothing, the backfill wrote the rows at 10:20: a takedown is searchable again. Fix: note the change log position before the backfill and replay from it afterwards (Qdrant's APIs "are idempotent"), then compare id sets per source. Qdrant's update pre-conditions test equality ("must be equal to the value it read initially"), not "only if newer".
+</Callout>
+
+### Leaving another engine, or a provider
+
+- **Engine to engine** (say Elasticsearch to Qdrant): the old store is not the record, so the indexer must keep writing to it until it retires. If the database never kept the vectors, read them out of the old store or re-embed.
+- **Within one engine** (self-hosted Qdrant to Qdrant Cloud): a snapshot restores only on the same or the next minor version and is taken per node; Qdrant Cloud blocks restores from a URL. Qdrant also documents a Migration Tool.
+- **Out of a managed service:** check how vectors and fields export, and how fast, before signing.
+- **Alias or setting:** inside one engine an alias swap is atomic (Qdrant: "all changes of aliases happen atomically"); across engines the switch is a versioned setting in the search service.
+
+## Technical mechanics
+
+### The runbook
+
+Each step has one owner, a check that must pass before the next step starts, and a way back.
+
+| # | Step | Owner | Check to pass | Rollback point |
+| --- | --- | --- | --- | --- |
+| 1 | Inventory the coupling | Search team | Every query sent to pgvector is listed: filters, joins, operators, thresholds, fusion, `hnsw.*` settings | Nothing has changed |
+| 2 | Write one filter and score adapter | Search team | The edge-row fixture returns the same ids from both stores; every gate converted | Nothing has changed |
+| 3 | Create the collection, dual write | Platform team | Metric and payload indexes set; daily write counts equal in both | Delete the collection |
+| 4 | Backfill, then replay the log | Platform team | Id sets per source equal PostgreSQL's; live ingestion lag inside its target | Pause; resume from the last chunk id |
+| 5 | Parity | Evaluation owner | Recall@100 on target; every slice's overlap at or above the bound | Fix the adapter; no user saw the store |
+| 6 | Shadow | Search team | Empty-result rate, answer-gate pass rate and p95 match pgvector's | Stop the copy |
+| 7 | Canary | Search team, on-call | Abstentions, thumbs-down, groundedness and p95 no worse at each share | Send the canary back to pgvector |
+| 8 | Cut over | On-call | Paging alerts quiet for 24 hours | Move the setting back; pgvector is current |
+| 9 | Retire | Platform team, database team | 14 days with no rollback | Rebuild the HNSW index from the vector column |
+
+### Ids: one chunk, one id, everywhere
+
+- Qdrant accepts "64-bit unsigned integers and UUID" as point ids. A non-negative `bigint` chunk id maps across; a string such as `doc_id#chunk_no` becomes a UUIDv5, built from "names" within a "namespace" (RFC 9562), so retries and replays overwrite.
+- **Never truncate a hash to fit.** In Qdrant "points with the same id will be overwritten when re-uploaded", so a collision deletes a chunk silently. With 64M chunks a 32-bit hash expects n² ÷ 2³³ = 4.1 × 10¹⁵ ÷ 8.6 × 10⁹ ≈ **476,800** colliding pairs; a 64-bit hash about 0.0001.
+- **Sequences per source collide too:** tickets and contracts both numbered from 1. Count parity per source catches both.
+
+### Parity: overlap and recall
+
+Two approximate stores never return identical lists, so overlap alone cannot separate a bug from noise. Recall against exact search sets the bound that can.
+
+<AnimatedDiagram
+  spec="animated/rag/vmig-parity"
+  stepper
+  caption="Two correct approximate stores never agree perfectly, but they cannot disagree more than their recall allows; a slice below that bound points at a filter or score difference, not at the index."
+/>
+
+**How to read it:**
+
+- **Recall@100:** the share of the exact top 100, by brute force over PostgreSQL's float32 vectors, that each store finds ([Scaling Vector Search](/ai-system-design/genai-system-design/vector-search-at-scale) runs it for every build). Quantisation and graphs differ, so near-ties swap.
+- **Overlap@100:** the share of one store's top 100 also in the other's, averaged per filter slice; 100 is the list the reranker reads.
+- **The bound:** if each list holds a share r of the exact top k, they share at least (r_old + r_new − 1) × k. Below it, something other than approximate search differs: here the two translations from the traps figure.
+
+**The numbers:** (recall and overlap values illustrative)
+
+- Exact search for the sample: 1,000 × 26.2 s = **7.3 hours**, once per parity round.
+- Bound: 0.95 + 0.96 − 1 = **0.91**; the group slice, 0.64, is 27 points below. Every filter shape gets at least 100 questions.
+
+<Callout tone="red" title="What breaks">
+  Parity run on questions without filters. The unfiltered slice passes at 0.94, the team cuts over, and the leak appears in the first week's access review. Fix: sample real questions with the filters they were sent with, slice by filter shape, and add the edge-row fixture to every parity round.
+</Callout>
+
+### Hidden coupling to the old engine
+
+Some of the search code's correctness came from the old engine. List these in runbook step 1.
+
+- **Joins.** A permission join becomes access groups copied beside every vector (64M × about 200 B = 12.8 GB a replica), and an access change becomes a payload update ([Access Control & Multi-Tenancy in RAG](/ai-system-design/genai-system-design/rag-access-control-multi-tenancy)).
+- **Read-your-writes.** In Qdrant "Any point modification operation is asynchronous and takes place in 2 steps", so a file uploaded a moment ago may not be found yet: measure the lag, show "still indexing".
+- **Deletes in one transaction** become a second write: monitor takedown latency.
+- **Per-query settings** such as `hnsw.ef_search` need the new engine's equivalents, tuned against recall again.
+- **Other readers of the table:** evaluation scripts, dashboards, the exact top-100 job.
+
+### The calendar and the bill
+
+- **Phases** (illustrative): day 0 create and dual write; day 1 backfill (8.9 hours) and replay; day 2 graph build and optimisation; days 3 to 4 parity; days 5 to 11 shadow; days 12 to 15 canary; **day 15** cut-over; **day 29** drop the index.
+- **Both stores run 29 days:** between two 12-node engines, 29 × 345.6 = **10,022 USD**. From pgvector, the old cost is PostgreSQL memory that cannot shrink before day 29 anyway.
+- **One replica until the shadow:** 4 nodes instead of 12 for days 0 to 4 saves 5 × (345.6 − 115.2) = **1,152 USD**.
+- **Against a model change** (10,032 USD, 356 of it GPU time): no GPU line, and the calendar is again set by the days two stores run.
+
+## Trade-offs
+
+<Compare caption="Five choices in a vector store migration, with the archive's numbers.">
+
+| Decision | Option A | Option B | Guidance |
+| --- | --- | --- | --- |
+| Stay or move | Tune pgvector: `halfvec`, binary quantisation, iterative scans, a vector-only instance | A dedicated engine: 4 shards × 3 replicas | Tune first; move when a signal still holds after tuning |
+| How the new store is fed | The change log (outbox) | The application writes to both stores | The change log: one commit, and no half-finished write in application code |
+| Backfill rate | 2,000 a second: 8.9 hours | 500 a second: 35.6 hours, lighter on the replica | As fast as live ingestion lag allows |
+| Replicas before the shadow | 3: 345.6 USD a day | 1: 115.2 USD a day | One copy for backfill and parity; three before the shadow traffic |
+| Filter quirks | Copy the old behaviour, quirks included | Fix them during the move | Copy, cut over, then fix each as its own measured change |
+
+</Compare>
+
+## Production systems
+
+Each checked at its source on 2 December 2026:
+
+- <TechIcon id="oss/postgresql" title="pgvector (PostgreSQL)" /> **pgvector** (the source): "Use `COPY` for bulk loading data", indexes after the load; `<=>` distance; filters after the index scan unless iterative scans are on.
+- <TechIcon id="oss/qdrant" /> **Qdrant** (the target): integer or UUID ids, overwrite on the same id, Cosine normalised on upload, RRF k = 2, atomic aliases; its bulk-upload guide suggests "two to four concurrent threads".
+- <TechIcon id="oss/elasticsearch" /> **Elasticsearch**: a bulk `index` action "adds or replaces" a document and `create` fails on an existing id; cosine scores (1 + cosine) ÷ 2; term queries match "including whitespace and capitalization".
+- The general release pattern is on [Rollback & Blue-Green Deployment](/ai-system-design/genai-system-design/rollback-blue-green-deployment); snapshots and lineage on [Data Versioning & Lineage](/ai-system-design/genai-system-design/data-versioning-lineage); the change log and alias swaps on [Index Freshness & Updates](/ai-system-design/genai-system-design/index-freshness-and-updates).
+
+## Failure modes & pitfalls
+
+- **Filters translated word for word.** Symptom: a leak or missing chunks, every count correct. Fix: one tested filter function, edge rows, parity by slice.
+- **Thresholds copied across score scales.** Symptom: abstentions jump, or weak chunks pass. Fix: convert each gate; compare pass rates in the shadow.
+- **Deletes lost during the backfill.** Symptom: removed documents return. Fix: replay the log from the backfill's start; compare id sets.
+- **Colliding ids.** Symptom: fewer points than rows. Fix: the `bigint` or a UUIDv5, never a truncated hash.
+- **The old index dropped at cut-over.** Symptom: a rollback needs hours of index build. Fix: keep it through the window.
+
+## Interview framework
+
+How to answer "You are asked to move a live RAG system's vectors from pgvector to a dedicated engine. Walk me through it":
+
+1. **Say why, with signals:** rebuild time, competition with writes, p95, narrow filters, growth; and what you tried in PostgreSQL first.
+2. **Name what must match:** the same embeddings (no re-embed), filter semantics, metric and normalisation, hybrid scoring, recall at the same latency.
+3. **Keep the database as the record:** dual write from the change log, backfill from rows with deterministic ids, replay the log.
+4. **Prove parity:** recall@100 against exact search per store, overlap per filter slice against the bound.
+5. **Release in stages:** shadow, canary 5% to 50%, cut-over by one setting, 14 days with pgvector current, then drop the index.
+6. **Price it:** 8.9 hours of backfill, no GPU, about 10,000 USD for 29 days of two stores.
+
+**What interviewers listen for:** filter and score semantics, deletes during the backfill, a rollback that stays current.
+
+**Red flags:** "export, import, switch", parity by counts alone, thresholds copied unchanged.
+
+## Further reading
+
+- [pgvector (GitHub)](https://github.com/pgvector/pgvector) · [PostgreSQL comparison operators and NULL](https://www.postgresql.org/docs/current/functions-comparison.html) · [citext](https://www.postgresql.org/docs/current/citext.html) · [Collations](https://www.postgresql.org/docs/current/collation.html) · [Array operators](https://www.postgresql.org/docs/current/functions-array.html) · [Ranking search results](https://www.postgresql.org/docs/current/textsearch-controls.html) · [pg_basebackup](https://www.postgresql.org/docs/current/app-pgbasebackup.html)
+- [Qdrant filtering](https://qdrant.tech/documentation/concepts/filtering/) · [collections: metrics and aliases](https://qdrant.tech/documentation/concepts/collections/) · [points: ids, upsert, conditional updates](https://qdrant.tech/documentation/manage-data/points/) · [bulk upload](https://qdrant.tech/documentation/manage-data/bulk-upload/) · [hybrid queries](https://qdrant.tech/documentation/concepts/hybrid-queries/) · [snapshots](https://qdrant.tech/documentation/snapshots/)
+- [Elasticsearch dense vector](https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/dense-vector) · [term query](https://www.elastic.co/docs/reference/query-languages/query-dsl/query-dsl-term-query) · [exists query](https://www.elastic.co/docs/reference/query-languages/query-dsl/query-dsl-exists-query) · [aliases](https://www.elastic.co/docs/manage-data/data-store/aliases) · [bulk API](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-bulk) · [RRF](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/reciprocal-rank-fusion)
+- [RFC 9562: Universally Unique IDentifiers](https://www.rfc-editor.org/rfc/rfc9562.html)
+- Related pages: [Scaling Vector Search](/ai-system-design/genai-system-design/vector-search-at-scale) · [Vector Databases](/ai-system-design/genai-system-design/vector-databases) · [The Production RAG Stack](/ai-system-design/genai-system-design/rag-production-stack) · [Metadata Extraction & Enrichment](/ai-system-design/genai-system-design/metadata-extraction-and-enrichment) · [RAG in Production](/ai-system-design/genai-system-design/rag-production-operations)
+
+<InterviewQuestions>
+  <InterviewQuestion question="When would you move vectors out of pgvector into a dedicated vector engine?" category="Trade-offs" level="Mid">
+    - When signals hold after tuning: index rebuilds no longer fit the maintenance window, vector searches compete with transactional writes on the primary, filtered search misses its latency budget, or growth such as question vectors is planned.
+    - Before moving I would try halfvec, binary quantisation with re-ranking, iterative scans and a separate PostgreSQL instance for vectors.
+    - PostgreSQL scales up or out with full replicas, so at a size that wants 4 shards and 3 replicas a sharding engine fits better, with PostgreSQL kept as the system of record.
+  </InterviewQuestion>
+  <InterviewQuestion question="The embedding model is unchanged. Why is a vector store migration still risky?" category="Concepts" level="Junior">
+    - The vectors move safely, but every query around them is interpreted by a different engine.
+    - Filters can treat missing values, array fields and letter case differently; scores come back on another scale, so thresholds move; hybrid fusion uses different constants.
+    - None of these raises an error: the new store returns full result lists that are subtly different, so the risk is a silent recall loss or a permission leak.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do you check that the new vector store returns the same results as the old one?" category="Evaluation" level="Mid">
+    - I take a sample of real questions with the filters they were sent with and compute the exact top 100 for each by brute force from the vectors in the database.
+    - I measure recall at 100 of each store against that exact list, and the overlap between the two stores' lists per filter slice.
+    - If each store finds a share r of the exact list, their overlap must be at least the sum of the two recalls minus one; a slice below that bound has a filter or score difference, not approximate-search noise.
+    - I also compare counts and id sets per source with the database.
+  </InterviewQuestion>
+  <InterviewQuestion question="Walk me through migrating a live RAG system from one vector store to another with no downtime." category="Architecture" level="Senior">
+    - I keep the relational database as the system of record, create the new collection with its metric and payload indexes, and feed it from the change log.
+    - A rate-limited backfill copies every row with deterministic ids, then I replay the change log from the backfill's start so deletes and edits made during it are not lost.
+    - Parity checks gate a shadow phase, then a canary at 5%, 25% and 50% of users, then a cut-over by one setting.
+    - The old store stays current through a rollback window before its index is dropped. In the example that is 15 days to cut-over and 29 to the end.
+  </InterviewQuestion>
+  <InterviewQuestion question="A filter that excluded contractors in SQL leaks contractor documents after a migration. What happened?" category="Failure modes" level="Senior">
+    - The SQL said no access group in common with contractors, and it was translated to the new engine's exclusion operator, which on an array field passes a point if at least one of its values is outside the list.
+    - A chunk shared with legal and contractors therefore passed because of its legal group.
+    - The fix is the correct form, a must-not condition with match-any, generated by one tested filter function, plus a fixture of edge rows and parity per filter slice so the next difference is caught before users see it.
+  </InterviewQuestion>
+  <InterviewQuestion question="How do score thresholds change when you move from pgvector to another engine?" category="Concepts" level="Mid">
+    - pgvector's cosine operator returns a distance, lower is better; Qdrant's Cosine returns a similarity, higher is better; Elasticsearch maps cosine to one plus cosine over two.
+    - So a gate of distance 0.35 is similarity 0.65 in one and a score of 0.825 in the other.
+    - I convert every gate, cache threshold and alert, then check in the shadow that the share of questions passing each gate matches the old store.
+  </InterviewQuestion>
+</InterviewQuestions>
