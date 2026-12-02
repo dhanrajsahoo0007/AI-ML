@@ -3,6 +3,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { brandNameOf } from "@/lib/brand-names";
 import { SERVICE_BY_ID } from "@/lib/cloud-catalog";
 import { getIconComponent } from "@/lib/icons";
 import { DIAGRAM_ICONS, logoId } from "./diagram-icons";
@@ -56,15 +57,18 @@ const drawsIcon = (name: string | undefined) =>
   !!name && (!!logoId(name) || isGlyph(name) || !!DIAGRAM_ICONS[name] || !!getIconComponent(name));
 
 /**
- * A product logo, `icon: "logo:<vendor>/<slug>"`, must name a file in assets/logos/tech (the ids <TechIcon> takes).
- * Read from the source folder, so the check does not depend on a built asset manifest.
+ * A product logo, `icon: "logo:<vendor>/<slug>"`, must name a file in assets/logos/tech (the ids <TechIcon> takes)
+ * or a brand whose logo we may not show (governance/logo-verdicts.yaml, via src/lib/brand-names.ts), which the
+ * renderers draw with its label only. Read from the source folder, so the check does not depend on a built asset
+ * manifest. The text-room rules below still leave space for the tile, so a brand cleared later fits unchanged.
  */
 function lintLogo(icon: string | undefined, what: string): string[] {
   const id = logoId(icon);
   if (id === undefined) return [];
   const known =
-    /^[a-z0-9-]+\/[a-z0-9-]+$/.test(id) && fs.existsSync(path.join(process.cwd(), "assets/logos/tech", `${id}.svg`));
-  return known ? [] : [`${what}: unknown logo "${icon}" (no assets/logos/tech/${id}.svg)`];
+    /^[a-z0-9-]+\/[a-z0-9-]+$/.test(id) &&
+    (fs.existsSync(path.join(process.cwd(), "assets/logos/tech", `${id}.svg`)) || !!brandNameOf(`logos/tech/${id}`));
+  return known ? [] : [`${what}: unknown logo "${icon}" (no assets/logos/tech/${id}.svg and no such brand)`];
 }
 
 /** True when `text` in `font` fits in `room` units. */

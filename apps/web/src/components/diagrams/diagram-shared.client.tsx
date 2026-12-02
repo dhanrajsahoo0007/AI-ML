@@ -6,7 +6,7 @@ import { getIconComponent } from "@/lib/icons";
 import { cn } from "@/lib/utils";
 import type { Phase } from "./build-view";
 import type { Bounds } from "./geometry";
-import { DIAGRAM_ICONS } from "./diagram-icons";
+import { DIAGRAM_ICONS, logoId } from "./diagram-icons";
 import { Glyph, isGlyph } from "./glyphs";
 import {
   TONES,
@@ -572,7 +572,8 @@ const LOGO_SIZE = 24;
  * A product logo (`icon: "logo:<vendor>/<slug>"`) centred on (cx, cy), on a white rounded tile in both themes, as
  * <SystemLogo> does, so a black or dark brand mark still reads on a dark card. `svg` is the logo's inline markup,
  * resolved from the asset manifest by the server wrapper (./diagram.tsx); marks drawn in currentColor come out
- * near-black. Without markup (a renderer used directly, or a logo missing in `next dev`) the tile shows initials.
+ * near-black. The renderers draw a tile only when they have the markup (`drawnLogo`); a node or shape whose logo we
+ * may not show, or that is missing, keeps its label only.
  */
 export function LogoTile({
   id,
@@ -582,14 +583,12 @@ export function LogoTile({
   cy,
 }: {
   id: string;
-  svg: string | undefined;
+  svg: string;
   tone: LayoutTone;
   cx: number;
   cy: number;
 }) {
   const half = LOGO_TILE / 2;
-  const words = (id.split("/").pop() ?? id).split("-");
-  const initials = (words.length > 1 ? words[0][0] + words[1][0] : words[0].slice(0, 2)).toUpperCase();
   return (
     <g data-logo={id}>
       <rect
@@ -601,20 +600,20 @@ export function LogoTile({
         style={{ fill: "#ffffff", stroke: stroke(tone) }}
         strokeOpacity={0.35}
       />
-      {svg ? (
-        <svg
-          x={cx - LOGO_SIZE / 2}
-          y={cy - LOGO_SIZE / 2}
-          width={LOGO_SIZE}
-          height={LOGO_SIZE}
-          style={{ color: "#171717" }}
-          dangerouslySetInnerHTML={{ __html: svg }}
-        />
-      ) : (
-        <text x={cx} y={cy + 4} textAnchor="middle" fontSize={11} fontWeight={600} style={{ fill: "#171717" }}>
-          {initials}
-        </text>
-      )}
+      <svg
+        x={cx - LOGO_SIZE / 2}
+        y={cy - LOGO_SIZE / 2}
+        width={LOGO_SIZE}
+        height={LOGO_SIZE}
+        style={{ color: "#171717" }}
+        dangerouslySetInnerHTML={{ __html: svg }}
+      />
     </g>
   );
+}
+
+/** The logo id of `icon` when its markup is in `logos` (so a tile is drawn), else undefined (label only). */
+export function drawnLogo(icon: string | undefined, logos: Record<string, string>): string | undefined {
+  const id = logoId(icon);
+  return id && logos[id] ? id : undefined;
 }

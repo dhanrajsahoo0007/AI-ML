@@ -17,6 +17,7 @@ import {
   DiagramFigure,
   HighlightRing,
   LogoTile,
+  drawnLogo,
   NewRing,
   Packet,
   LabelPill,
@@ -235,9 +236,11 @@ function CardNode({ node, logos }: { node: DiagramNode; logos: Record<string, st
   const tone = node.tone ?? "neutral";
   const x = node.x - w / 2;
   const y = node.y - h / 2;
-  const logo = logoId(node.icon);
+  // A logo icon draws a tile only when its markup was resolved; otherwise the node shows its label only.
+  const logo = drawnLogo(node.icon, logos);
   const glyph = isGlyph(node.icon) ? node.icon : undefined;
-  const Icon = !glyph && !logo && node.icon ? (DIAGRAM_ICONS[node.icon] ?? getIconComponent(node.icon)) : undefined;
+  const Icon =
+    !glyph && !logoId(node.icon) && node.icon ? (DIAGRAM_ICONS[node.icon] ?? getIconComponent(node.icon)) : undefined;
   const hasIcon = !!glyph || !!Icon || !!logo;
   const textX = hasIcon ? x + 52 : node.x;
   const anchor = hasIcon ? "start" : "middle";

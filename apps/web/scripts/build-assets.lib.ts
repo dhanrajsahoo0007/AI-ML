@@ -526,7 +526,10 @@ export function checkAssets(index: AssetIndex, refs: AssetRef[]): Problem[] {
   return problems;
 }
 
-/** A logo named outside the MDX tags: case-study frontmatter (`logo`, `modelledOn`), rendered by <SystemLogo>. */
+/**
+ * A logo named outside the asset tags: case-study frontmatter (`logo`, `modelledOn`) and hub cards
+ * (`<ModelCard logo="…">`), all rendered by <SystemLogo>.
+ */
 export interface LogoRef {
   /** Asset ID, e.g. logos/systems/messenger. */
   id: string;
@@ -536,33 +539,42 @@ export interface LogoRef {
   field: string;
 }
 
-/** `logo:` and `modelledOn:` of every MDX file's frontmatter (ids under assets/logos, written without `logos/`). */
+/**
+ * `logo:` and `modelledOn:` of every MDX file's frontmatter, and `logo="…"` of every `<ModelCard>` (ids under
+ * assets/logos, written without `logos/`).
+ */
 export function scanLogoRefs(contentDir: string, appDir: string): LogoRef[] {
   const refs: LogoRef[] = [];
   for (const rel of walkFiles(contentDir).filter((f) => f.endsWith(".mdx"))) {
     const abs = path.join(contentDir, rel);
+    const file = path.relative(appDir, abs);
     const text = fs.readFileSync(abs, "utf8");
-    if (!text.startsWith("---")) continue;
-    let data: Record<string, unknown>;
-    try {
-      data = matter(text).data;
-    } catch {
-      continue; // frontmatter errors are reported by the section checks
-    }
-    const lineOf = (field: string) => Math.max(1, text.split("\n").findIndex((l) => l.startsWith(`${field}:`)) + 1);
-    const add = (field: string, value: unknown) => {
-      if (typeof value !== "string" || !value) return;
-      refs.push({ id: `logos/${value}`, file: path.relative(appDir, abs), line: lineOf(field), field });
+    const add = (field: string, value: unknown, line: number) => {
+      if (typeof value === "string" && value) refs.push({ id: `logos/${value}`, file, line, field });
     };
-    add("logo", data.logo);
-    if (Array.isArray(data.modelledOn)) for (const v of data.modelledOn) add("modelledOn", v);
+    if (text.startsWith("---")) {
+      let data: Record<string, unknown> | undefined;
+      try {
+        data = matter(text).data;
+      } catch {
+        data = undefined; // frontmatter errors are reported by the section checks
+      }
+      if (data) {
+        const lineOf = (field: string) => Math.max(1, text.split("\n").findIndex((l) => l.startsWith(`${field}:`)) + 1);
+        add("logo", data.logo, lineOf("logo"));
+        if (Array.isArray(data.modelledOn)) for (const v of data.modelledOn) add("modelledOn", v, lineOf("modelledOn"));
+      }
+    }
+    for (const m of text.matchAll(/<ModelCard\b[^>]*?\blogo="([^"]*)"/g)) {
+      add("<ModelCard logo>", m[1], text.slice(0, m.index).split("\n").length);
+    }
   }
   return refs;
 }
 
 /**
- * Frontmatter logo IDs must name a logo file, or a brand in the verdict register whose logo we may not show (the
- * page then shows a monogram or the name). Anything else is a typo and fails.
+ * Logo IDs from frontmatter and hub cards must name a logo file, or a brand in the verdict register whose logo we
+ * may not show (the page then shows a monogram or the name). Anything else is a typo and fails.
  */
 export function checkLogoRefs(index: AssetIndex, refs: LogoRef[]): Problem[] {
   const nameOnly = nameOnlyLogos(index);

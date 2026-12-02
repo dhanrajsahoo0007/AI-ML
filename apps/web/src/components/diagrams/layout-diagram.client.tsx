@@ -8,6 +8,7 @@ import {
   LabelPill,
   LOGO_TILE,
   LogoTile,
+  drawnLogo,
   NewRing,
   Packet,
   Zone,
@@ -15,7 +16,6 @@ import {
 } from "./diagram-shared.client";
 import { LAYOUT_ONLY_TONES, TONES, markerUrl, pastel, phaseOpacity, soft, stroke, toneText } from "./diagram-style";
 import { arrowPoints, boundsCentre, pathD, pointAt, shapeBounds, smoothPathD, type Point } from "./geometry";
-import { logoId } from "./diagram-icons";
 import { layoutTags, shapeRingPad, type TagSpot } from "./new-tags";
 import type { LayoutShape, LayoutSpec, LayoutTone } from "./types";
 
@@ -123,7 +123,8 @@ function Shape({
 }) {
   const tone = shape.tone ?? "neutral";
   const b = shapeBounds(shape);
-  const logo = shape.type === "box" || shape.type === "cell" ? logoId(shape.icon) : undefined;
+  // A logo draws a tile only when its markup was resolved; otherwise the text centres in the whole shape.
+  const logo = shape.type === "box" || shape.type === "cell" ? drawnLogo(shape.icon, logos) : undefined;
   const [centreX, cy] = boundsCentre(b);
   const cx = logo ? (b.x1 + LOGO_TEXT_X + b.x2) / 2 : centreX;
   const w = b.x2 - b.x1;
