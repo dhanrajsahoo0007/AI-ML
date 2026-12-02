@@ -7,10 +7,16 @@ import { getCompanies, getQuestionsForTopic, type LibraryQuestion, getCategories
 
 const SOURCE_URL = "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise";
 
-export function SourceCredit() {
+/**
+ * The credit under a question list. Only the questions marked `source: outcome-school` in the question YAML are
+ * adapted from Outcome School's list (the rest are written in-house), so the credit is shown only when at least
+ * one of the listed `questions` is, and it never claims more than "some".
+ */
+export function SourceCredit({ questions }: { questions: Pick<LibraryQuestion, "source">[] }) {
+  if (!questions.some((q) => q.source === "outcome-school")) return null;
   return (
     <p>
-      Company-tagged questions are adapted from{" "}
+      Some questions are adapted from{" "}
       <a href={SOURCE_URL} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
         AI Engineering Interview Questions Company Wise
       </a>{" "}
@@ -110,14 +116,13 @@ export function QuestionList({
   locked?: (q: LibraryQuestion) => boolean;
 }) {
   if (questions.length === 0) return null;
-  const credited = questions.some((q) => q.source === "outcome-school");
   // Behavioural answers are spoken stories, so those lists offer practice mode (timer, self-rating, follow-ups).
   const tracks = new Map(getCategories().map((c) => [c.slug, c.track]));
   const practice = questions.every((q) => tracks.get(q.category) === "leadership");
   return (
     <InterviewQuestions
       title={title}
-      footer={credited ? <SourceCredit /> : undefined}
+      footer={<SourceCredit questions={questions} />}
       icons={questionIcons()}
       practice={practice}
     >
@@ -126,7 +131,7 @@ export function QuestionList({
   );
 }
 
-// "Asked in interviews" at the end of a topic page: the library questions tagged to that page (`topics` in the
+// "Reported in interviews" at the end of a topic page: the library questions tagged to that page (`topics` in the
 // question YAML). The page's own questions, written in its MDX, are listed by the article itself above this.
 export function TopicQuestions({ href, locked }: { href: string; locked?: (q: LibraryQuestion) => boolean }) {
   const questions = getQuestionsForTopic(href);
@@ -136,7 +141,7 @@ export function TopicQuestions({ href, locked }: { href: string; locked?: (q: Li
     <div data-topic-questions>
       <QuestionList
         questions={questions}
-        title="Asked in interviews"
+        title="Reported in interviews"
         tagOf={(q) => titles.get(q.category) ?? q.category}
         locked={locked}
       />
