@@ -1,1 +1,600 @@
-[]
+# Scale and Failure Deep Dives: incident-style scenario questions with probing follow-ups.
+# All answers are written by TokensToScale. Format: eight bold labels in each scenario answer (Short answer, What breaks
+# first, Root cause, Two ways to fix it, What I would pick, How you would see it in production, What sets a senior answer
+# apart, Watch out for); four or five follow-ups in the order bottleneck, failure, correctness, tradeoff, operations.
+# `category: system-design-deep-dives`, `subcategory` from taxonomy.yaml. Do not change the id of a published question.
+
+# --- overload-cascades ---
+- id: scale-slow-dependency-cascade-in-90-seconds
+  q: A ride-hailing API serves 6,000 requests a second on 60 instances. A pricing service that 40 % of requests call slows from 20 ms to 2 s. It never returns an error. Ninety seconds later every endpoint is down, including ones that never call pricing. Walk me through those 90 seconds, then fix it.
+  level: Senior
+  category: system-design-deep-dives
+  subcategory: overload-cascades
+  topics:
+    - /system-design/patterns/bulkheads-and-cell-architecture
+    - /system-design/patterns/circuit-breaker-and-retries
+    - /system-design/patterns/load-balancing
+  refs:
+    - title: Addressing Cascading Failures (Google SRE Book)
+      url: https://sre.google/sre-book/addressing-cascading-failures/
+    - title: Slack's Outage on January 4th 2021
+      url: https://slack.engineering/slacks-outage-on-january-4th-2021/
+  a: |-
+    **Short answer.** Give pricing calls a 200 ms deadline and a cap of 10 concurrent calls per instance (a bulkhead), and reject requests queued for 100 ms. Answer health checks outside the worker pool and, as they then miss a stuck pool, cap how many instances the balancer removes.
+
+    **What breaks first.** Assume 64 worker threads per instance with an unbounded queue, 30 ms of work per request, a 10 s pricing timeout, an app that times out at 3 s and makes 3 attempts with no backoff, and a balancer that checks /health every 5 s (2 s timeout) and removes an instance after 3 misses.
+
+    Each instance takes 100 requests a second, 40 to pricing. Healthy, 100 × 0.03 + 40 × 0.02 = 3.8 threads are busy. Stuck pricing calls take 40 more a second, so the pool is full after (64 − 3.8) ÷ 40 ≈ 1.5 s. A full pool finishes 64 ÷ (0.4 × 2.03 + 0.6 × 0.03) ≈ 77 requests a second while 100 arrive: the queue grows 23 a second, and the wait is queue ÷ 77.
+
+    - **t ≈ 5 s.** The wait passes 1 s: pricing requests (1 s + 2 s) miss the 3 s app timeout, and retries start 3 s later, at t ≈ 8 s.
+    - **t ≈ 8 s.** The wait passes 2 s: health checks fail.
+    - **t ≈ 11.5 s.** Every request served has waited over 3 s. Useful output is zero; arrivals climb towards 300 a second.
+    - **t = 20 to 25 s.** Third failed check in a row (first sent at t = 8 to 13 s, third 10 s later, plus 2 s). The balancer marks all 60 unhealthy, then answers 503 or sends to all anyway; neither helps.
+    - **t ≈ 40 s on.** Assume the orchestrator restarts instances after 30 s of failed checks; each refills in about a second.
+
+    **Root cause.** One pool serves every endpoint, so pricing starves login and driver location. A 10 s timeout never fires on a 2 s slowdown; a slow service holds every thread, a dead one (refused in 1 ms) none. Failed health checks remove capacity, each step feeding the next: a cascading failure.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Deadline plus bulkhead | Timeout 200 ms (assume healthy p99.9 is about 150 ms). The 11th concurrent call gets the cached fare at once. With pricing at 2 s, 40 × 0.2 = 8 calls are in flight. | Estimated fares, which can lose money. |
+    | Circuit breaker | Count calls over 200 ms as failures; open at 50 % of the last 100; serve the cached fare. | Late: it needs 50 failed results, 0.2 + 50 ÷ 40 ≈ 1.5 s with the deadline, 2 + 50 ÷ 40 ≈ 3.3 s without. |
+
+    **What I would pick.** The bulkhead: it needs no results, so it works from the first second. Add the breaker later, so a long outage stops costing 200 ms a call. Gives up exact fares and adds a limit to tune per dependency.
+
+    **How you would see it in production.** Alert when over 80 % of threads stay busy for 30 s on 10 % of instances, or pricing timeouts plus cap rejections pass 5 % of calls for 1 minute, naming the dependency. The fleet goes in 25 s: the cap protects, the alert explains.
+
+    **What sets a senior answer apart.** Says slow is worse than dead, and shows it with threads. Notices CPU falls, so CPU-based autoscaling does nothing or scales in.
+
+    **Watch out for.** Raising the pool to 500 threads. At 2 s only 40 × 2 = 80 are wanted. But pricing now holds 80 calls per instance instead of 0.8 and slows further. Past the 3 s app timeout retries triple the rate, and at the 10 s timeout 120 × 10 = 1,200 threads are wanted.
+  followUps:
+    # probe: bottleneck
+    - q: Traffic grows ten times, to 60,000 requests a second on 600 instances, with the cap of 10 in place. Pricing slows again. What fails next?
+      level: Senior
+      a: |-
+        **Short answer.** The pricing service itself. The cap of 10 protects each caller, but not pricing.
+
+        **Why.** 600 × 40 = 24,000 pricing calls a second; healthy, they need 24,000 × 0.02 = 480 in flight. With the 200 ms deadline each instance holds 40 × 0.2 = 8, under its cap, so the cap is never reached and pricing still gets all 24,000 a second. A caller's deadline does not stop pricing working unless the cancellation is passed on, so pricing has up to 24,000 × 2 = 48,000 calls running or queued, a hundred times the healthy 480. Each holds a worker and often a database connection, so pricing cannot recover.
+
+        Fixes: pricing sheds for itself with its own concurrency limit, callers pass cancellation on, and callers use an adaptive limit that shrinks as latency rises. A fixed number no longer divides: assume pricing can hold 1,200 calls, so 1,200 ÷ 600 = 2 per instance. With 0.8 in flight on average and random arrivals, about 15 % of healthy calls find both slots busy and are rejected.
+
+        **Watch out for.** A limit set once and never revisited: 10 was roomy at 60 instances and is wrong at 600.
+    # probe: failure
+    - q: "One of the pricing service's three zones dies outright: connections are refused instead of slow. What changes for the API tier?"
+      level: Senior
+      a: |-
+        **Short answer.** Very little at first. A refused connection fails in about 1 ms, so no threads pile up: a third of pricing calls fail fast to the cached price. The risk comes later, when two zones carry the full load.
+
+        **Why.**
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | t = 0 | One pricing zone is lost | Nothing yet |
+        | 0 to 10 s | A third of pricing calls fail in 1 ms | One fare in three is an estimate |
+        | about 10 s | Health checks or outlier detection remove the dead zone | Exact fares again |
+        | 10 s on | Two zones carry 1.5 times their load | Fine if they ran at or under 66 %, slow fares if not |
+        | minutes | Replacement capacity arrives | Normal |
+
+        Run each zone at or under 66 % of its capacity, or the survivors pass 100 % and the slow case returns.
+
+        **Watch out for.** Assuming dead means refused. A zone that loses power or network sends no reply, so connects hang. The 200 ms deadline must cover the connect; then 13 calls a second × 0.2 s ≈ 3 of the 10 slots are held.
+    # probe: correctness
+    - q: A rider taps Request, the app times out after 3 s and retries, and the first request is still sitting in the queue. Can the rider end up with two trips?
+      level: Senior
+      a: |-
+        **Short answer.** Yes. Nothing cancelled the first request, so it creates a trip when it reaches a thread, and so does the retry. Drop work whose caller has gone, and tie every attempt to one ride request.
+
+        **Why.** A ride request calls pricing, so it took 2 s plus its queue wait. From about t = 5 s the wait passed 1 s, so ride requests took over 3 s and the app sent them again, up to three attempts in all. Each attempt that reached a thread ran in full.
+
+        - **Deadline on the request.** The app sends the time it will give up; the server drops any request whose deadline has passed before work starts. Stale attempts never run, and their threads go to live requests.
+        - **Idempotency key per ride request.** The app creates one key when the rider asks for a ride and reuses it on every attempt, and on a second tap of Request, until it knows the outcome of the first. A unique constraint on rider id plus key makes a second insert return the first trip.
+
+        **Watch out for.** A key per attempt or per tap. A rider who sees an error and taps again sends a new key, and a slow incident turns into double bookings and double holds on cards.
+    # probe: tradeoff
+    - q: With a 200 ms timeout the arithmetic already gives 8 busy threads. Why add a concurrency cap as well?
+      level: Mid
+      topics: [/system-design/patterns/bulkheads-and-cell-architecture]
+      a: |-
+        **Short answer.** A timeout limits how long each call lasts. It does not limit how many calls run at once, because you do not control the arrival rate. The cap does.
+
+        **Why.** Threads stuck = calls a second × time per call. The timeout fixes only the second term. Two common events change the first:
+
+        - App retries triple the rate: 120 × 0.2 = 24 threads.
+        - A ten times traffic spike: 400 × 0.2 = 80 threads, more than the 64 in the pool.
+
+        Some dependencies cannot have a short timeout at all, such as an export that takes 5 s. And if the timeout does not cover waiting for a pooled connection or a DNS answer, real calls run longer than the setting says.
+
+        The cap gives a hard ceiling: threads stuck on pricing never exceed 10, whatever the rate or the latency. The timeout and the cap work together. The timeout keeps each slot turning over, and the cap keeps the number of slots fixed.
+
+        **Watch out for.** Setting the cap too low. It then rejects healthy bursts, and it is one more number per dependency to tune as traffic grows.
+    # probe: operations
+    - q: You are paged at t = 60 s with the old design still in place. What do you do, in what order?
+      level: Mid
+      a: |-
+        **Short answer.** Stop the cause from holding threads, stop the fleet from losing capacity, clear the dead queues, then let traffic back in steps.
+
+        **Why.**
+
+        1. **Cut the cause.** Switch fare estimates to the cached price with a feature flag, or block the route to pricing. Threads stop getting stuck.
+        2. **Stop losing capacity.** Pause instance removal by the balancer and restarts by the orchestrator. The instances are overloaded and will recover when load drops, and each restart throws away a warm instance.
+        3. **Clear the queues.** After step 1 a request costs 30 ms, so a pool finishes 64 ÷ 0.03 ≈ 2,100 a second against at most 300 arriving: even 10,000 queued clear in about 6 s. Drop them instead if they hold writes such as ride requests, whose callers have gone. Use a flush command; a restart is the last resort.
+        4. **Let traffic back in steps.** The apps are still retrying at up to three times the normal rate.
+
+        The order matters. Restarting before step 1 refills every pool within a second.
+
+        **Watch out for.** Calling it done when graphs recover. Prove the fix in a game day: add 2 s of latency to pricing on 5 % of instances and check that endpoints which do not call pricing keep their p99.
+
+- id: scale-retries-at-four-layers
+  q: "Placing an order passes through four layers: phone app, API gateway, order service and inventory service. Each makes three attempts. The inventory database fails over in 30 seconds, but checkout stays down for 40 minutes. Normal load is 1,500 orders a second and the database handles 4,000 queries a second. Explain why, and fix it."
+  level: Mid
+  category: system-design-deep-dives
+  subcategory: overload-cascades
+  topics:
+    - /system-design/patterns/circuit-breaker-and-retries
+    - /system-design/patterns/back-pressure
+    - /system-design/patterns/idempotency
+  refs:
+    - title: Timeouts, retries, and backoff with jitter (AWS Builders' Library)
+      url: https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/
+    - title: Handling Overload (Google SRE Book)
+      url: https://sre.google/sre-book/handling-overload/
+  a: |-
+    **Short answer.** Retry at one layer only, the order service: at most 2 retries, full jitter backoff, and a budget of 10 % of its calls. Other layers make one attempt and pass up a typed error, and the gateway refuses repeat attempts from old apps.
+
+    **What breaks first.** Assume a 1 s query timeout and layers that retry on any error. The inventory database breaks, at the moment it comes back. While every query fails, one order can cause 3 × 3 × 3 × 3 = 81 queries, so offered load can reach 1,500 × 81 = 121,500 queries a second against 4,000. The new primary accepts the flood, queries wait longer than the 1 s timeout, every attempt still fails, and the multiplier stays near 81. The loop does not end by itself: a 30 s failover becomes a 40 minute outage that lasts until someone turns retries off.
+
+    The multiplier depends on the failure rate p at the bottom. If failures are independent, each layer makes 1 + p + p² attempts and fails with probability p³, which is the p the layer above sees. Through four layers: p = 50 % gives 2.0 queries per order, 90 % gives 10, 100 % gives 81.
+
+    **Root cause.** Each layer decides to retry on its own, so attempts multiply instead of adding. Retries help when failures are rare and independent. In an outage they are neither: the retry fails too, and adds load to the failing part. Because the multiplier is only 2 at "half fail", a test with a few injected errors shows nothing wrong.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | One layer retries, inside a budget | Only the order service retries, with full jitter (waits random between 0 and 100 ms, then 0 and 200 ms). A token bucket keeps retries under 10 %: each first attempt earns 0.1 token, each retry spends 1. Worst case 1,500 × 1.1 = 1,650 queries a second, once the gateway refuses repeat attempts from the app. | Blips above the order service reach users. Four teams must agree on typed errors such as "overloaded, do not retry". Old apps keep retrying for weeks: until the gateway stops them, 1,500 × 3 × 1.1 = 4,950. |
+    | A 10 % budget at all four layers | Every client library gets the same token bucket. Worst case 1.1 to the power 4 = 1.46, so about 2,200 queries a second. | Four budgets to maintain; one that is dropped brings back a factor of 3. A budget inside each phone does not bound the fleet: one stored token per phone gives 2 × 1.1³ = 2.66 times, about 4,000 a second. |
+
+    **What I would pick.** One retrying layer with a budget, plus a gateway that refuses second and third attempts from the same device (a per-device limit, and an attempt-number header once apps send one). Lower worst case (1.1 against 1.46), one place to reason about, one deadline. The budget is required: 3 attempts without it still offer 1,500 × 3 = 4,500 queries a second. It gives up hiding blips above the order service.
+
+    **How you would see it in production.** Attempts per order = database queries ÷ first attempts at the gateway, baseline 1.0. Alert when it is above 1.5 for 1 minute, or when any layer's retry budget is exhausted for 1 minute. Page: "inventory-db: 9.8 attempts per order (baseline 1.0), retry budget exhausted, likely retry storm".
+
+    **What sets a senior answer apart.** Shows the multiplier as a curve (2, 10, 81). Separates a retry that did no work (connection refused), safe at any layer, from an end-to-end retry, which belongs to one layer. Gives phones a server-side Retry-After.
+
+    **Watch out for.** "Add exponential backoff." Backoff moves retries later; it does not remove any. Each order still makes up to 81 attempts; once the outage outlasts the backoff schedule, the query rate is the same.
+  followUps:
+    # probe: bottleneck
+    - q: Orders grow ten times to 15,000 a second and the retry fix is in place. The database fails over again. What breaks first now?
+      level: Senior
+      a: |-
+        **Short answer.** The moment of recovery. Steady retries fit, but people tapping again and every connection pool reopening at once hit a primary that is cold.
+
+        **Why.** Steady retries are fine: 15,000 × 1.1 = 16,500 queries a second on a database sized for 40,000. The trouble is the 30 s of failed checkouts: 15,000 × 30 = 450,000 people. Assume the app shows "back, try again" and half of them tap within 10 s of recovery: 225,000 ÷ 10 = 22,500 extra orders a second. They earn 10 % retries too, so 16,500 + 22,500 × 1.1 ≈ 41,000 against 40,000, on a new primary whose cache is empty.
+
+        Connections spike too. Assume 300 inventory-service instances with 30 database connections each: 300 × 30 = 9,000 new connections in the same second, each with a handshake and authentication.
+
+        Fixes:
+
+        - An admission ramp at the gateway, answering the excess with a fast "try again shortly".
+        - A cap on how fast each pool may open connections, with jitter, so the 9,000 spread over about 10 s, 900 a second.
+
+        **Watch out for.** Counting on the retry budget here. Human retries are new requests to every layer, outside any client budget, so only server-side admission control limits them.
+    # probe: failure
+    - q: After the fix, a bad deploy makes 20 % of order-service instances return 503. No layer above the order service retries now. What does the user see?
+      level: Senior
+      a: |-
+        **Short answer.** One checkout in five fails until the bad instances leave rotation. Allow the gateway one retry on a different instance, only when the request provably did no work: connection refused, or a 503 marked "not processed".
+
+        **Why.** The order service never ran for the failed attempt, so this retry cannot multiply with its retries. The budget matters: with 10 %, only half of the 20 % failures are retried, and 10 % + 10 % × 0.2 = 12 % of checkouts fail. Give "did no work" retries their own 25 % budget, since they cost the backend almost nothing: 0.2 × 0.2 = 4 %.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | t = 0 | Deploy reaches 20 % of instances | Nothing yet |
+        | 0 to 10 s | 20 % of first attempts get a fast 503 and are retried elsewhere | 4 % of checkouts fail |
+        | about 10 s | Outlier detection removes the bad instances | Checkout works |
+        | about 60 s | Canary analysis rolls the deploy back | Normal |
+
+        **Watch out for.** Retrying any 503. If the order service did part of the work, this is an end-to-end retry again.
+    # probe: correctness
+    - q: The gateway times out and the app shows 'order failed'. A second later the order service's retry succeeds. What has gone wrong, and how do you prevent it?
+      level: Senior
+      topics: [/system-design/patterns/idempotency]
+      a: |-
+        **Short answer.** The customer was told "failed" for an order that exists. Stock is reserved and the card is charged; they order again and get two deliveries. Pass the deadline down, key the order to the checkout, and never show an unknown result as a failure.
+
+        **Why.** The lower layer kept retrying after its caller had given up. Four fixes work together:
+
+        - **Deadline.** The gateway sends the time it will give up. The order service stops retrying when the time left is shorter than one attempt.
+        - **Idempotency key per checkout.** Use cart id plus cart version, not one key per tap, so the key stays the same until the outcome is known and "try again" returns the order that already exists.
+        - **Honest status.** Show a timeout as "checking your order" and look it up by key. Only a typed, final error may be shown as "failed".
+        - **Idempotent reservation.** The inventory service reserves once per order id, so the retry that did succeed counts once.
+
+        **Watch out for.** Fixing only the screen text. Without the deadline the order service keeps doing work nobody waits for, and without the checkout key the customer's second tap still creates a second order.
+    # probe: tradeoff
+    - q: Why not remove retries at every layer and let the customer tap again?
+      level: Mid
+      a: |-
+        **Short answer.** Because small, unrelated failures are real, and one hidden retry removes almost all of them. The target is one retrying layer, a cap and jitter.
+
+        **Why.** Assume 0.2 % of reservation calls fail on a dropped connection or a database deadlock.
+
+        - **No retries.** 1,500 × 0.002 = 3 failed checkouts every second.
+        - **One hidden retry.** 1,500 × 0.002 × 0.002 = 0.006 failed checkouts a second, about one every 3 minutes.
+
+        A human retry takes seconds, and some customers leave instead. A budgeted retry keeps the benefit in normal times, because 0.2 % is far below the 10 % budget, and removes the harm in an outage, because the budget runs out at 10 % and the extra load stops there.
+
+        **Watch out for.** Assuming independence. The second try succeeds only when failures are unrelated, such as one dropped connection. If the cause is shared, such as a full database, the retry fails too. That is the case the budget exists for.
+    # probe: operations
+    - q: The storm is running now and the phone app cannot be changed for weeks. What do you do in the next five minutes?
+      level: Mid
+      a: |-
+        **Short answer.** Turn off server-side retries by runtime flag, make refusals at the gateway cheap and spread out, and let users back in steps.
+
+        **Why.**
+
+        1. **Retries to 0** at the gateway, order service and inventory client, with a runtime flag and no deploy. The ceiling drops from 81 to 3, the app's own attempts. That is still 1,500 × 3 = 4,500 a second against 4,000, so the next steps are needed.
+        2. **Fast refusals.** At the gateway, answer excess requests with a 503 before any work is done; a refusal must cost far less than a request. Add a Retry-After of a random 20 to 60 s, but do not count on it: an app that cannot change may ignore it.
+        3. **Per-checkout limit.** Count attempts per device and idempotency key (or, if the app sends none, device plus a hash of the cart), and refuse the third at the edge.
+        4. **Ramp.** Admit a share of users and raise it while the database answers normally.
+
+        Afterwards, have the app fetch its retry policy from remote config at start, so next time it changes in minutes.
+
+        **Watch out for.** Restarting the database or the services first. The storm is still arriving, so a fresh primary meets the same 81 times load and falls over again.
+
+- id: scale-rollback-done-outage-continues
+  q: A chat app's inbox API takes 8,000 requests a second on a fleet built for 12,000. A bad deploy slows it for four minutes and is rolled back. Thirty minutes later it still answers almost nothing. Clients time out at 2 seconds and try three times. What holds it down, and how do you recover?
+  level: Senior
+  category: system-design-deep-dives
+  subcategory: overload-cascades
+  topics:
+    - /system-design/patterns/back-pressure
+    - /system-design/patterns/circuit-breaker-and-retries
+    - /system-design/fundamentals/capacity-planning
+  refs:
+    - title: Metastable Failures in Distributed Systems (HotOS 2021)
+      url: https://sigops.org/s/conferences/hotos/2021/papers/hotos21-s11-bronson.pdf
+    - title: Metastable Failures in the Wild (OSDI 2022)
+      url: https://www.usenix.org/system/files/osdi22-huang-lexiang.pdf
+  a: |-
+    **Short answer.** Retries hold it down; the deploy only started it. Cut admission to 25 % of users, drop the queues, ramp back in steps, and take the loop out on the server side before passing 50 %.
+
+    **What breaks first.** Assume 40 instances at 300 requests a second, each queueing up to 12,000 requests (40 s of work), oldest first, never checking how long one has waited. Capacity is 40 × 300 = 12,000 a second; demand is 8,000. The bad deploy tripled CPU per request, so capacity fell to 4,000 and the queue grew 4,000 a second. After 2 s it held 8,000 requests, 2 s of work: the client timeout. From then every request was tried 3 times: offered load became 8,000 × 3 = 24,000 a second.
+
+    After the rollback capacity is 12,000, but 24,000 still arrive. Every request served has waited over 2 s, so every one is retried, and load stays at 24,000. Servers finish 12,000 a second at 100 % CPU, almost none of them useful. Two thirds of arrivals (16,000 of 24,000) are retries. Autoscaling to an assumed maximum of 60 instances, 60 × 300 = 18,000, is still short.
+
+    **Root cause.** A metastable failure: two stable states at the same real demand. Healthy: 8,000 offered, all succeed. Sick: 24,000 offered, all time out and are retried. A loop keeps it sick: late answers cause retries, retries push load above capacity, and that makes answers late. Removing the trigger does not break the loop.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Cut load at the edge, then ramp | Admit 25 % of users by a hash of user id; refuse the rest with a fast 503 and a random Retry-After of 30 to 90 s. Worst case 0.25 × 24,000 = 6,000. Drop the queues. Ramp 25, 50, 75 %, then smaller steps to 100 %, while queue age stays under 100 ms. | Fails 75 % of users on purpose. Needs a switch built and tested in advance. Recovery takes 10 to 15 minutes. |
+    | Add capacity above the retry load | Scale to 100 instances (30,000 a second) and drop the queues. Above 24,000 answers are no longer late, so retries stop. | New instances take 5 to 10 minutes. Assume the database is sized for the same 12,000: it may get 24,000. The loop remains. |
+
+    **What I would pick.** Cutting load. It works in seconds and cannot overload the database. Any share under 50 % breaks the loop, since 0.5 × 24,000 = 12,000, but above 50 % it can form again (0.75 × 24,000 = 18,000). So before passing 50 %, remove the loop on the server side: drop requests older than the 2 s deadline, and have the gateway refuse repeat attempts (same user, same call, within 2 s) once retries pass 10 % of first attempts. Worst case 8,000 × 1.1 = 8,800. A client retry budget follows in the next release.
+
+    **How you would see it in production.** Goodput ratio = answers sent within the client deadline ÷ requests received. Alert when it is under 50 % for 2 minutes while throughput is above 80 % of capacity. Page: "inbox-api: 12,000 finished a second, 3 % inside the 2 s deadline, 67 % of arrivals are retries. Cut admission to 25 %".
+
+    **What sets a senior answer apart.** Tests for the vulnerable state: peak demand × attempts above capacity means the 33 % headroom was never real. Separates trigger from loop.
+
+    **Watch out for.** "The rollback is out, give it a few minutes." It will not recover on its own. Restarting everything empties the queues, but 24,000 a second still arrives for the next 2 s. A fleet at full strength would only just cope: the wait peaks at 2 s. Instances come back cold and a few at a time, so capacity is under 12,000, the wait passes 2 s and the loop restarts.
+  followUps:
+    # probe: bottleneck
+    - q: "The same service is ten times larger: 80,000 requests a second of real demand, 240,000 offered when sick. What breaks in the recovery plan itself?"
+      level: Senior
+      topics: [/system-design/patterns/rate-limiting]
+      a: |-
+        **Short answer.** The admission switch's own dependencies. Deciding who gets in needs the user id and the current share, and at 240,000 requests a second the services that supply them become the new overload.
+
+        **Why.** Assume the gate looks up each request's session in a session store sized, like the API, for 1.5 times normal demand: 120,000 lookups a second. Sick, it is asked for 240,000, so lookups time out and the gate cannot decide. If it then lets requests through, all 240,000 reach the API; if it refuses them, nobody gets in, the admitted 25 % included.
+
+        - **Decide from the request alone.** Put the user id in a signed token that the edge checks locally, and admit by a hash of it. No call per request.
+        - **Push the share, do not fetch it.** Send the admission percentage to every edge node, and keep the last value if the config system is unreachable. A switch that depends on the sick service, or on a config system that calls it, is stuck in the outage it should stop.
+        - **Test at full size.** Rehearse the switch at 240,000 a second, not at normal traffic.
+
+        **Watch out for.** A gate that fails open when its lookup is slow. It lets everything through at the one moment it must hold.
+    # probe: failure
+    - q: You are at the 50 % step of the ramp and one of three zones is lost. What happens and what do you decide?
+      level: Senior
+      a: |-
+        **Short answer.** It holds: 4,000 a second on 8,000 of capacity. But 50 % is no longer safe from the loop.
+
+        **Why.** For 10 to 15 s a third of requests still hit dead instances. Those 1,333 a second time out and retry, so offered load is at most 4,000 + 2 × 1,333 = 6,667, under 8,000. Now share × 24,000 must stay under 8,000: any share above 33 % is vulnerable.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | t = 0 | One zone lost | A third of requests hang |
+        | 0 to 15 s | They time out and retry | Slow inbox, errors |
+        | about 15 s | Balancer removes the zone | Admitted users fine |
+
+        Freeze at 50 % and turn client retries off by remote flag, if one exists. If a returning user costs 3 times a normal request, climb in 10 % steps: 60 % costs 4,000 + 800 × 3 = 6,400, 70 % costs 4,800 + 2,400 = 7,200. Stop there until the zone is back; 80 % would need all 8,000.
+
+        **Watch out for.** Calling 50 % stable. With no retry flag, drop to 30 % (0.3 × 24,000 = 7,200).
+    # probe: correctness
+    - q: While queues were 40 seconds deep, 'mark as read', 'edit message' and 'delete message' requests ran late and in no fixed order. What can be wrong in the data afterwards?
+      level: Senior
+      topics: [/system-design/patterns/idempotency]
+      a: |-
+        **Short answer.** Later actions undone by earlier ones that ran after them: read markers that moved backwards, edits that reverted, deleted messages that came back. Make updates carry the client's order and only move forward.
+
+        **Why.** Each action was sent up to 3 times, and attempts landed on instances with different queue depths, so an old attempt could run after a newer action. The server applied whatever reached a thread last.
+
+        - **Read markers.** "Read up to 120" applied after "read up to 150" moves the marker back. Make the update only raise it, to the larger of the two. Such an update is idempotent: running it twice or late does no harm.
+        - **Edits.** An old edit lands after a newer one and reverts the text. Each edit carries the version it was based on, and the server applies it only if that version is still current.
+        - **Deletes.** A late edit brings a deleted message back. Keep a tombstone (a record that the message was deleted) and refuse later changes to it.
+        - **Late work.** A deadline on each request stops attempts from 40 s ago running at all.
+
+        **Watch out for.** Assuming the data is fine because the outage is over. Look for read markers that went down and deleted messages with later edits.
+    # probe: tradeoff
+    - q: Why not double the fleet so that capacity is always above demand times three?
+      level: Mid
+      topics: [/system-design/fundamentals/capacity-planning]
+      a: |-
+        **Short answer.** It costs too much and only moves the problem. Removing the loop with a retry budget gives the same safety on the fleet you have.
+
+        **Why.** Safety by capacity means handling 8,000 × 3 = 24,000 a second: more than 80 instances instead of 40, running at 33 % at peak, for ever. Every tier behind the API, including the database, must also take three times the load, or the loop moves there.
+
+        A 10 % retry budget makes the worst case 8,000 × 1.1 = 8,800 a second. That is 73 % of the existing 12,000, so the sick state can no longer exist at this demand. Add a server-side deadline check and late requests stop costing CPU too.
+
+        Spare capacity is still needed, for real traffic spikes and for a lost zone. It is the wrong tool for this failure.
+
+        **Watch out for.** Sizing from "demand × 3" once and forgetting it. Demand grows, and the day 8,000 becomes 10,000 the doubled fleet is vulnerable again. A budget scales with demand by itself.
+    # probe: operations
+    - q: How do you size the ramp steps on the way back to 100 %?
+      level: Mid
+      a: |-
+        **Short answer.** From the cost of a returning client. A returning user costs more than a steady one, so each step must fit steady load plus the burst of newcomers.
+
+        **Why.** Assume a returning client's first request is a full inbox sync costing 3 times a normal request. Each 25 % step adds 2,000 requests a second of demand.
+
+        - **0 to 25 %.** 2,000 × 3 = 6,000 on 12,000. Fine.
+        - **25 to 50 %.** 2,000 steady + 2,000 × 3 = 8,000.
+        - **50 to 75 %.** 4,000 + 6,000 = 10,000.
+        - **75 to 100 %.** 6,000 + 6,000 = 12,000, all of the capacity. Split it: to 87.5 %, 6,000 + 3,000 = 9,000; then to 100 %, 7,000 + 3,000 = 10,000.
+
+        Move to the next step only after queue age stays under 100 ms and retry share under 10 % for two minutes. If the hash can be weighted, admit active or paying users first.
+
+        **Watch out for.** Equal steps all the way up. The last step adds newcomers on top of the most steady load, so it needs the smallest increment.
+
+- id: scale-circuit-breaker-never-opened
+  q: "Card authorisation calls a fraud-scoring service on every payment: 3,000 payments a second across 30 instances, behind a circuit breaker that opens at 50 % failures. One of the fraud service's three zones starts taking 3 seconds per call. The breaker never opens and payment success falls to about 40 %. Why, and what do you change?"
+  level: Senior
+  category: system-design-deep-dives
+  subcategory: overload-cascades
+  topics:
+    - /system-design/patterns/circuit-breaker-and-retries
+    - /system-design/patterns/bulkheads-and-cell-architecture
+    - /system-design/patterns/tail-latency-and-degradation
+  refs:
+    - title: CircuitBreaker (Resilience4j documentation)
+      url: https://resilience4j.readme.io/docs/circuitbreaker
+  a: |-
+    **Short answer.** The breaker watched the whole service and counted only errors and timeouts, but the fault was one zone in three: 33 % never reaches 50 %. Cut the timeout to 300 ms and eject slow hosts one by one.
+
+    **What breaks first.** Assume a 3 s fraud timeout, so each slow call ends as a timeout; 60 fraud threads per instance, where a call that finds no free thread is rejected at once and its payment fails; and a breaker per instance over the last 100 calls that ran, which stays open 60 s and then goes half-open, letting 10 trial calls through.
+
+    The fraud threads run out first, in about 2 s. Per instance, 33 fraud calls a second go to the slow zone and take 3 s; 67 take 40 ms. Threads wanted: 33 × 3 + 67 × 0.04 ≈ 103, against 60. The pool fills in 60 ÷ 33 ≈ 1.8 s. A full pool then finishes 60 threads ÷ 1.03 s per average call ≈ 58 calls a second, and two thirds of those get a score: about 39 payments a second out of 100. A dependency that is 67 % healthy has made a caller that is 39 % healthy. The breaker reads 33 % failures and almost always stays closed.
+
+    **Root cause.** A breaker is one switch over an average. The average is under the threshold, while the slow third holds almost every thread: a slow call lasts 3 s ÷ 0.04 s = 75 times longer than a fast one. Three settings were wrong: the failure definition (a slow call counted only when it timed out), the timeout (3 s for a 40 ms call), and the unit watched (the service, not the zone).
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Retune the service breaker | Count calls over 300 ms as failures and open at 25 %. It opens within seconds and every payment takes the fallback rules. | All payments take the fallback while one zone is bad. Each trial call is slow with chance 1/3, and 3 slow of 10 reopen it: about 7 trial rounds in 10 fail; the other 3 close it by luck, the pool fills again in 2 s and it reopens. It flaps. |
+    | Short timeout plus per-host ejection | Timeout 300 ms. Move balancing to the caller (or a sidecar proxy) so it sees each host; eject a host after 5 timeouts in a row, never more than half the hosts. Threads: 33 × 0.3 + 67 × 0.04 ≈ 13 of 60, then 100 × 0.04 = 4 once the zone is ejected. | The two healthy zones carry 1.5 times their load, so each needs that headroom. Rare honest slow scores are cut off. More settings to test. |
+
+    **What I would pick.** Per-host ejection. The fault is one zone, so the fix acts on hosts: remove the bad ones, keep the good. Keep a breaker that counts slow calls for a total outage. It gives up spare capacity in every zone and a few honest slow calls.
+
+    **How you would see it in production.** Alert when fraud calls over 300 ms, split by zone, are above 10 % for 1 minute while the breaker is closed, or when the fraud pool is above 80 % busy. The alert names the zone and the breaker state.
+
+    **What sets a senior answer apart.** Asks three questions of any breaker: what counts as a failure, over what window and minimum number of calls, and at what unit (host, zone, service, tenant). Knows the bulkhead protects the caller's threads, while the breaker protects the callee. Prices the open-state fallback in advance.
+
+    **Watch out for.** "There is a circuit breaker, so we are covered." It never opened. Lowering the threshold until it opens sends all traffic to the fallback for a fault in one zone.
+  followUps:
+    # probe: bottleneck
+    - q: At ten times the traffic there are 300 authorisation instances. The fraud service has a full outage, then returns. What goes wrong when the breakers close?
+      level: Senior
+      a: |-
+        **Short answer.** All 300 breakers act in step. They opened within the same second or two, so their 60 s waits end together, and the fraud service gets full traffic in one jump just after a restart. It falls over, the breakers reopen, and the cycle repeats every 60 s.
+
+        **Why.**
+
+        - **Full load at once.** After closing, traffic goes from 0 to 30,000 calls a second in one step, onto cold model caches and empty connection pools.
+        - **Trials close them together.** Half-open lets a few trial calls through. The trials are small (300 × 10 = 3,000, a tenth of a second of normal traffic), but they all pass together, so all 300 breakers close together.
+        - **A smaller fleet.** While the breakers were open, the fraud service's autoscaler saw no traffic for minutes and may have shrunk it, so full load lands on a fraction of the capacity.
+
+        Fixes: add jitter to the open wait (60 s plus or minus 20 %, so 48 to 72 s), ramp traffic after closing (10 % rising to 100 % over a minute), and pin the fraud fleet's minimum size while callers report open breakers.
+
+        **Watch out for.** Testing the breaker on one instance. The herd only appears when hundreds of callers share the same timer.
+    # probe: failure
+    - q: The whole fraud service is down for 10 minutes. What does the breaker on one authorisation instance do, state by state and with times?
+      level: Senior
+      a: |-
+        **Short answer.** It opens after a few seconds, fails fast with a trial burst each minute, and closes up to 60 s after the service is back.
+
+        **Why.** Assume a 10 s time-based window. Half of the window must be failures to reach 50 %, so it opens about 5 s after the outage starts. A window of the last 100 calls opens at 0.3 + 50 ÷ 100 = 0.8 s, but is noisier in normal times. Until it opens, every call waits the 300 ms timeout: 100 × 0.3 = 30 of 60 threads busy for nothing.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | t = 0 | Fraud service down | Payments wait 300 ms, then fallback rules decide |
+        | about 5 s | Breaker opens | Fallback in under 1 ms |
+        | 65 s, then every 60 s | Half-open: 10 trial calls fail, open again | 10 slow payments per minute |
+        | 600 s | Fraud service back | Still fallback |
+        | up to about 660 s | Next trial passes, breaker closes | Normal scoring |
+
+        **Watch out for.** Forgetting the tail: up to 60 s of fallback after recovery is the price of a fixed open wait.
+    # probe: correctness
+    - q: While the breaker is open, payments are approved by fallback rules. How much money is at risk, and how do you bound it?
+      level: Senior
+      a: |-
+        **Short answer.** With assumed numbers, about USD 190,000 of fraud exposure in ten minutes, against USD 72 million of sales if everything were declined. Bound it with limits that need no remote call.
+
+        **Why.** Ten minutes is 3,000 × 600 = 1,800,000 payments with no score. Assume the rules approve 70 % of them (under USD 50, card seen before at this merchant): 1,260,000 approvals. Assume 0.5 % of those are fraud because nothing filters them: 6,300 payments at about USD 30 each is roughly USD 190,000. Declining everything instead, at an assumed USD 40 average, would refuse 1,800,000 × USD 40 = USD 72 million of sales. That comparison is why this path fails open for small amounts.
+
+        Bounds:
+
+        - A cap on amount, and a per-card count limit kept locally.
+        - A total exposure budget per minute that switches to step-up when spent.
+        - A durable log of every fallback approval, so each is scored after recovery. Where capture comes later, void the bad ones before capture; where it does not, they become refunds or disputes.
+
+        **Watch out for.** Letting the fallback be a code default. Failing open or closed for payments is a product decision with money attached, made before the incident.
+    # probe: tradeoff
+    - q: The pool and the 300 ms timeout already protect the caller. Why keep a breaker at all?
+      level: Mid
+      a: |-
+        **Short answer.** The bulkhead and the timeout protect the caller's threads. The breaker also protects the caller's latency and the callee, which the other two cannot.
+
+        **Why.**
+
+        - **Latency.** During a full outage the timeout still adds 300 ms to every payment.
+        - **The callee.** Without a breaker the fraud service keeps receiving 3,000 calls a second while it tries to restart, which slows its recovery.
+        - **A clear signal.** An open breaker answers in under 1 ms, sends nothing to the dependency, and gives one plain state to alert on.
+
+        The three work at different sizes: the timeout bounds one call, the bulkhead bounds the calls in flight, and the breaker stops calls altogether when the whole dependency is gone.
+
+        It is worth less when the callee sheds load for itself and refuses in a millisecond. The caller then fails fast already, and the breaker adds only its open wait after recovery.
+
+        **Watch out for.** The breaker's own costs. It is a mode that rarely runs, so it can be broken without anyone knowing.
+    # probe: operations
+    - q: How do you make sure the breaker and the fallback work the first time they are needed?
+      level: Mid
+      a: |-
+        **Short answer.** Exercise them on purpose, with the partial fault that actually happened, and alert on breaker state as well as on errors.
+
+        **Why.**
+
+        - **Force it open.** During working hours, open the breaker on one instance, then on one zone, and check that payments still flow and the exposure counters move.
+        - **Inject the real fault.** Add 3 s of delay to a third of fraud calls. A test that only kills the whole service would have passed with the old settings.
+        - **Alert on state.** Page when any breaker is open for more than 10 minutes, when more than 10 % of instances are open, or when one closes and reopens more than 3 times in 5 minutes.
+        - **Roll settings out like code.** One instance, one zone, then the fleet.
+        - **Show the cost.** Put fallback approvals and their value on the incident dashboard, so the person deciding can see what failing open costs each minute.
+
+        **Watch out for.** A game day that only tests the happy path of the breaker. The fallback rules, the exposure budget and the reversal job need the same test.
+
+- id: scale-busy-servers-zero-useful-answers
+  q: A crypto exchange's API tier can serve 10,000 requests a second. A price crash takes traffic from 6,000 to 25,000 in 30 seconds. CPUs sit at 100 %, the tier completes 10,000 requests a second, and almost every client still times out at 2 seconds. Why is useful output near zero, and which requests would you serve?
+  level: Senior
+  category: system-design-deep-dives
+  subcategory: overload-cascades
+  topics:
+    - /system-design/patterns/back-pressure
+    - /system-design/patterns/tail-latency-and-degradation
+    - /system-design/patterns/rate-limiting
+  refs:
+    - title: Using load shedding to avoid overload (AWS Builders' Library)
+      url: https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/
+    - title: Addressing Cascading Failures (Google SRE Book)
+      url: https://sre.google/sre-book/addressing-cascading-failures/
+  a: |-
+    **Short answer.** Bound the queue in time instead of entries, drop requests whose caller has given up, and serve reads newest first. Shed in a fixed order, with cancels last.
+
+    **What breaks first.** Assume 50 instances that each serve 200 requests a second with a first-in, first-out (FIFO) queue of 2,000; traffic rising evenly over the 30 s; and a mix of 55 % market-data polls, 20 % account reads, 18 % new orders and 7 % cancels.
+
+    The queue breaks first. The tier serves 50 × 200 = 10,000 a second, so the wait is queue ÷ 10,000. Traffic climbs 19,000 ÷ 30 ≈ 633 a second each second and passes 10,000 at 4,000 ÷ 633 ≈ 6.3 s. After s more seconds the queue holds 633 × s² ÷ 2 ≈ 317 × s²: 20,000, a 2 s wait (the client timeout), at s ≈ 8 (t ≈ 14 s), and the full 50 × 2,000 = 100,000 at s ≈ 18 (t ≈ 24 s). From then every request served has waited 10 s; its caller left 8 s earlier. Useful output is about zero, although the tier could answer 10,000 ÷ 25,000 = 40 % of callers in time.
+
+    **Root cause.** The queue is bounded in entries and served oldest first. 100,000 entries is 10 s of work, five times the client timeout, so the bound protects nobody, and oldest first always picks the request most likely to be dead. The server cannot tell which callers are still waiting, and it treats a cancel and a bot's price poll the same.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Short FIFO queue | Bound each queue at 0.2 s of work: 200 × 0.2 = 40 entries. Beyond that, an immediate 429 or 503. All 10,000 served a second are useful. | Still a bound in entries. If a dependency makes requests ten times slower, an instance serves 20 a second and 40 entries is 2 s of work: dead again, with no alarm. |
+    | Deadline-aware queue, newest first | Each request carries its deadline (default 2 s). At dequeue, drop any request that cannot finish in time. Once a queue has been non-empty for 100 ms, serve reads newest first, so old ones sink and expire. Orders stay oldest first and expire after 500 ms; cancels go ahead of orders and do not expire. | Unfair by design: of two reads a moment apart, the later may be served, the earlier dropped. Median latency looks healthy during overload, so watch drop counts. |
+
+    **What I would pick.** The deadline-aware queue: its bound is in time, so it stays right when request cost drifts. At 25,000 the mix gives 1,750 cancels and 4,500 orders, which leaves 3,750 of the 10,000 for 5,000 account reads; polls come from a snapshot. Shedding order, first dropped to last:
+
+    1. Reads and orders past their deadline.
+    2. Traffic above a client's own quota.
+    3. Public market-data polls (serve a one-second-old snapshot).
+    4. Account and history reads.
+    5. New orders.
+    6. Cancels: shed last; a late cancel is still applied.
+
+    It gives up fairness between reads and simple latency graphs.
+
+    **How you would see it in production.** Useful share = answers inside the client deadline ÷ requests completed; with shedding working it stays near 100 %. Queue age = how long the oldest request has waited. Alert when useful share is under 80 % for 1 minute, or queue age is above 500 ms for 30 s. Track refusals by class separately.
+
+    **What sets a senior answer apart.** States every queue bound in seconds of work, next to the caller's timeout. Keeps arrival order for orders, and puts cancels above new orders because a trader who cannot cancel carries risk they did not choose.
+
+    **Watch out for.** "The queue was bounded, so we were protected", or making it bigger to stop rejections. A longer queue turns fast errors into slow ones.
+  followUps:
+    # probe: bottleneck
+    - q: The next crash brings 100,000 requests a second against the same 10,000. Even perfect queueing serves one in ten. What fails next?
+      level: Senior
+      topics: [/system-design/patterns/rate-limiting]
+      a: |-
+        **Short answer.** The cost of saying no. Refusing 90,000 requests a second eats so much of the tier that even cancels no longer fit.
+
+        **Why.** Assume the same mix, and that a refusal costs a twentieth of a real request, for TLS, authentication and classification. If the tier serves S requests a second and refuses the rest, S + (100,000 − S) ÷ 20 = 10,000, so S ≈ 5,300 a second of real capacity. Cancels alone are 7 % × 100,000 = 7,000 a second, so the most important class no longer fits.
+
+        The fix is to refuse at a cheaper layer:
+
+        - Per-key and per-address token buckets at the edge proxy, before authentication.
+        - Market data served from an edge cache, so polls never reach the tier.
+
+        With refusals moved out, the tier serves in order: all 7,000 cancels first, then 3,000 of the 18,000 new orders, one in six, chosen by per-client fair share so no single bot takes them all.
+
+        **Watch out for.** Serving everything badly. If even cancels do not fit, narrow what the exchange accepts, for example a cancel-only mode, instead of letting every class time out.
+    # probe: failure
+    - q: During the spike the matching engine's primary for one market dies and its standby takes 5 seconds to take over. What happens to orders and cancels for that market?
+      level: Senior
+      a: |-
+        **Short answer.** In this design, held orders for that market are refused as "market paused" after 500 ms and new ones at once, cancels are held and applied first, and the market reopens with a short cancel-only period. Other markets keep trading.
+
+        **Why.** Holding 5 s of orders and releasing them in a burst would fill them at stale prices. The standby replays the sequenced order log, so acknowledged orders survive. An order sent but not acknowledged has an unknown result; the client looks it up by its own order id.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | t = 0 | Primary dies; orders and cancels for this market are held | Orders pending |
+        | 0.5 s | Held orders refused; new orders refused at once from here | "Market paused" |
+        | 5 s | Standby is primary, log replayed, held cancels applied | Cancels confirmed |
+        | 5 to 15 s | Cancel-only period, so stale orders can be pulled | New orders refused |
+        | 15 s | Matching resumes | Normal trading |
+
+        **Watch out for.** Letting one market's held requests occupy shared API workers. Hold them in a separate, bounded queue per market, or one engine's failover blocks trading everywhere.
+    # probe: correctness
+    - q: A market order waited 6 seconds in the queue and then filled 4 % worse than the price the trader saw. The app had shown 'timed out'. What rule was missing?
+      level: Senior
+      topics: [/system-design/patterns/idempotency]
+      a: |-
+        **Short answer.** A maximum age for orders, checked at the engine as well as at the queue. The server did work for a caller who had gone. For a read that is waste; for an order it is harm.
+
+        **Why.** Every order should carry a maximum age, for example 500 ms from arrival at the API. It is checked when the order leaves the queue and again by the matching engine, since it can also wait on the way there. An order that is too old is rejected with a clear status and never executed.
+
+        Two more gaps made it worse:
+
+        - **No price limit.** A market order takes any price. Give it a protection limit, for example 1 % from the price the trader saw, and have the engine reject a fill beyond it. The 4 % fill would have been refused.
+        - **Wrong message.** The app said "timed out" as if the order had failed. It should say the result is unknown and look the order up, or the trader may place a second order on top of a filled one.
+
+        **Watch out for.** Treating it as one bad fill. After the incident, review every order executed more than 2 s after arrival, because the same rule was missing for all of them.
+    # probe: tradeoff
+    - q: Newest-first worked well for reads. Why not serve orders newest-first too?
+      level: Mid
+      a: |-
+        **Short answer.** Because orders have an expected fairness, and newest first rewards spam. For orders, use a short time bound and a fast, explicit refusal.
+
+        **Why.**
+
+        - **Fairness.** Traders expect first to arrive, first to be matched at a price. Newest first breaks that openly.
+        - **Incentives.** A client that resubmits every 100 ms always has a new request near the top. Every bot learns to spam, and load rises.
+        - **Cost of lateness.** A late fill is worse than a refusal. A refused order can be sent again at a fresh price; a filled one cannot be undone.
+
+        Reads are different. Any recent answer is as good as another, and a dropped read can be retried without harm, so serving the newest first costs nothing but fairness.
+
+        **Watch out for.** Using newest first for reads without per-client quotas. One client sending many requests can then crowd the top of the stack, and the same spam incentive appears on the read path.
+    # probe: operations
+    - q: Four minutes into the spike, autoscaling delivers 100 new instances with cold caches and empty connection pools. How do you bring them in?
+      level: Mid
+      topics: [/system-design/patterns/load-balancing]
+      a: |-
+        **Short answer.** Slowly. Warm them before they count as ready, then raise their share of traffic over about a minute.
+
+        **Why.** Assume a cold instance starts at 50 requests a second and warms to 200 over about a minute. An equal share of 25,000 across 150 instances is 25,000 ÷ 150 ≈ 167 a second each, more than three times what a cold instance can do at first, so it would shed or time out most of what it gets.
+
+        - **Ready means warm.** Mark an instance ready only after it has opened its connection pools and loaded its local caches.
+        - **Slow start.** At the balancer, raise a new instance's share from 10 % to 100 % over about 60 s: from 17 to 167 a second, which stays under its capacity as it warms from 50 to 200.
+        - **Honest capacity.** Do not count new instances in the shedding thresholds until they are warm, or the tier admits work it cannot serve.
+        - **Keep them.** Set a long scale-in delay, so the fleet does not shrink between two waves of the same crash.
+
+        **Watch out for.** Equal load balancing on day one of an instance. Cold instances that time out look unhealthy, get removed, and the new capacity never arrives.
