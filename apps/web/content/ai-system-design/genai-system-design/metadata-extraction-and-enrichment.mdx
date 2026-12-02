@@ -161,8 +161,8 @@ A hard filter keeps a share of the corpus. That share, not the filter's meaning,
 
 Checked in each project's documentation on 1 December 2026:
 
-- **pgvector** applies a filter after the index is scanned. Its README's example: with HNSW's default candidate list of 40 and a condition matching 10% of rows, about 4 rows match on average (at the archive's 2%, 0.8). Since 0.8.0, **iterative index scans** (`hnsw.iterative_scan`) keep scanning until enough rows pass, up to `hnsw.max_scan_tuples` (20,000 by default). It notes that exact indexes suit conditions matching a low percentage of rows.
-- **Qdrant** estimates from its payload index how many points a filter matches. Below `full_scan_threshold` the query planner runs a full scan; above it, a **filterable HNSW** graph with extra edges built from indexed payload values keeps the walk working under the filter. The payload indexes must exist before the graph is built.
+- <TechIcon id="oss/postgresql" title="pgvector (PostgreSQL)" /> **pgvector** applies a filter after the index is scanned. Its README's example: with HNSW's default candidate list of 40 and a condition matching 10% of rows, about 4 rows match on average (at the archive's 2%, 0.8). Since 0.8.0, **iterative index scans** (`hnsw.iterative_scan`) keep scanning until enough rows pass, up to `hnsw.max_scan_tuples` (20,000 by default). It notes that exact indexes suit conditions matching a low percentage of rows.
+- <TechIcon id="oss/qdrant" /> **Qdrant** estimates from its payload index how many points a filter matches. Below `full_scan_threshold` the query planner runs a full scan; above it, a **filterable HNSW** graph with extra edges built from indexed payload values keeps the walk working under the filter. The payload indexes must exist before the graph is built.
 - **Weaviate** pre-filters with an allow-list from its inverted index. Since v1.34 its default filter strategy is **ACORN**, and below `flatSearchCutoff` (40,000 by default) it runs a flat search over the matches.
 
 All three make the figure's choice: estimate how many pass, then scan exactly, walk a filtered graph or post-filter.
@@ -251,9 +251,9 @@ Adding a field to 64M chunks is a backfill. A rule-based field is a CPU pass; a 
 Each checked at its source on 1 December 2026:
 
 - **Uber's Genie (2025)** put document summaries (one per document, on all its chunks), FAQs and keywords (per chunk) in chunk metadata, and ran a BM25 retriever over them beside vector search. With its other changes Uber reports a relative 27% rise in acceptable answers and a 60% fall in incorrect advice on a golden set of 100+ test queries curated by its subject-matter experts.
-- **Anthropic's contextual retrieval (2024)** has Claude 3 Haiku write 50 to 100 tokens of context per chunk from the whole document, for a one-off 1.02 US dollars per million document tokens with prompt caching.
+- <TechIcon id="oss/anthropic" /> **Anthropic's contextual retrieval (2024)** has Claude 3 Haiku write 50 to 100 tokens of context per chunk from the whole document, for a one-off 1.02 US dollars per million document tokens with prompt caching.
 - **docTTTTTquery** (Apache 2.0) sampled 80 queries per MS MARCO passage with T5 and appended the first 40 before BM25 indexing; all 80 gave only a tiny further gain.
-- **LlamaIndex** ships the three enrichments as ingestion-pipeline extractors: `SummaryExtractor`, `KeywordExtractor`, `QuestionsAnsweredExtractor` (which writes `questions_this_excerpt_can_answer`), with `TitleExtractor` and an `EntityExtractor`.
+- <TechIcon id="ai/llamaindex" /> **LlamaIndex** ships the three enrichments as ingestion-pipeline extractors: `SummaryExtractor`, `KeywordExtractor`, `QuestionsAnsweredExtractor` (which writes `questions_this_excerpt_can_answer`), with `TitleExtractor` and an `EntityExtractor`.
 
 ## Failure modes & pitfalls
 

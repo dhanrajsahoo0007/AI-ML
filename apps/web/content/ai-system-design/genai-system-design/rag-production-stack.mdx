@@ -69,8 +69,8 @@ Readers often ask "FAISS, Chroma or Pinecone?". The figure puts each in its own 
 
 **How to read it:**
 
-- **A library** (FAISS from Meta's FAIR group, hnswlib, Google's ScaNN) is code inside your process that builds and searches an index. FAISS saves an index with `write_index` and skips vectors by id with an `IDSelector`. No metadata store, network API or replication.
-- **An embedded database** (Chroma, LanceDB, sqlite-vec) adds storage and metadata filters, still in your process. Chroma's persistent client writes to a local path and filters with `where`; sqlite-vec is a SQLite extension, still "pre-v1". Chroma also runs as a server or as Chroma Cloud, the third column.
+- **A library** (<TechIcon id="oss/meta" title="FAISS (Meta)" /> FAISS from Meta's FAIR group, hnswlib, Google's ScaNN) is code inside your process that builds and searches an index. FAISS saves an index with `write_index` and skips vectors by id with an `IDSelector`. No metadata store, network API or replication.
+- **An embedded database** (Chroma, LanceDB, sqlite-vec) adds storage and metadata filters, still in your process. Chroma's persistent client writes to a local path and filters with `where`; <TechIcon id="oss/sqlite" /> sqlite-vec is a SQLite extension, still "pre-v1". Chroma also runs as a server or as Chroma Cloud, the third column.
 - **A server or service** (Qdrant, Pinecone, Milvus, Weaviate, pgvector, Elasticsearch, OpenSearch, Redis, MongoDB) runs on its own machines behind an API, with durable storage, shards and replicas.
 
 **The numbers:** the help centre's 3,600 vectors (22 MB) fit any column. The archive's 112.1 GB a replica needs 4 shards × 3 copies: a library can be the engine inside that, but you write the sharding, replication, filtering and API.
@@ -127,9 +127,9 @@ Real systems mix columns, for example a hosted LLM over a self-hosted index.
 
 Each large cloud sells a service that runs ingestion, chunking, embedding, the index and retrieval for you.
 
-- **Amazon Bedrock Knowledge Bases** writes to a store you pick: OpenSearch, Amazon S3 Vectors, Aurora PostgreSQL, Neptune Analytics, Pinecone, Redis Enterprise Cloud or MongoDB Atlas. See [A RAG assistant on AWS](/cloud/aws/ai-ml#a-rag-assistant-on-aws).
-- **Azure AI Search**, which Microsoft's docs now title "Foundry IQ (Azure AI Search)", runs full-text and vector queries "in parallel" and merges them with reciprocal rank fusion (RRF). See [AI & ML on Azure](/cloud/azure/ai-ml).
-- **Google's RAG Engine**, which its docs now call "a component of Gemini Enterprise Agent Platform" (earlier under Vertex AI), handles ingestion, chunking, embedding, indexing into a "corpus" and retrieval. See [AI & ML on Google Cloud](/cloud/gcp/ai-ml).
+- <TechIcon id="ai/amazon-bedrock" /> **Amazon Bedrock Knowledge Bases** writes to a store you pick: OpenSearch, Amazon S3 Vectors, Aurora PostgreSQL, Neptune Analytics, Pinecone, Redis Enterprise Cloud or MongoDB Atlas. See [A RAG assistant on AWS](/cloud/aws/ai-ml#a-rag-assistant-on-aws).
+- <TechIcon id="ai/microsoft-azure" /> **Azure AI Search**, which Microsoft's docs now title "Foundry IQ (Azure AI Search)", runs full-text and vector queries "in parallel" and merges them with reciprocal rank fusion (RRF). See [AI & ML on Azure](/cloud/azure/ai-ml).
+- <TechIcon id="ai/vertex-ai" /> **Google's RAG Engine**, which its docs now call "a component of Gemini Enterprise Agent Platform" (earlier under Vertex AI), handles ingestion, chunking, embedding, indexing into a "corpus" and retrieval. See [AI & ML on Google Cloud](/cloud/gcp/ai-ml).
 
 Check each one's limits on corpus size, filters and parsers against your numbers before committing 64 million chunks.
 
@@ -139,9 +139,9 @@ Layer by layer. Where another page compares products in depth, this one names th
 
 ### Connectors, parsing and frameworks
 
-- **Connectors.** Airbyte offers over 700 connectors, self-hosted or in its cloud. <TechIcon id="oss/apache-kafka" /> Apache Kafka carries change events, which Debezium captures from databases. LlamaIndex ships data connectors; the Unstructured platform lists "35+ connectors". See [Data Sources & Connectors](/ai-system-design/genai-system-design/data-sources-connectors).
-- **Parsing and OCR.** Apache Tika reads over a thousand file types; Docling (MIT) recovers layout, reading order and tables; Unstructured partitions documents into elements; LlamaParse is a hosted service; a vision-language model reads scans as images. [Document Parsing & Layout Extraction](/ai-system-design/genai-system-design/document-parsing-and-layout) compares them.
-- **Frameworks.** LangChain, LlamaIndex and Haystack (deepset) chunk text and run retrieval pipelines, wrapping most products on this page. They save glue code and add a layer to debug ([Document Processing & Chunking](/ai-system-design/genai-system-design/document-processing-chunking)).
+- **Connectors.** <TechIcon id="oss/airbyte" /> Airbyte offers over 700 connectors, self-hosted or in its cloud. <TechIcon id="oss/apache-kafka" /> Apache Kafka carries change events, which Debezium captures from databases. LlamaIndex ships data connectors; the Unstructured platform lists "35+ connectors". See [Data Sources & Connectors](/ai-system-design/genai-system-design/data-sources-connectors).
+- **Parsing and OCR.** <TechIcon id="oss/apache" title="Apache Tika (Apache Software Foundation)" /> Apache Tika reads over a thousand file types; Docling (MIT) recovers layout, reading order and tables; <TechIcon id="ai/unstructured" /> Unstructured partitions documents into elements; LlamaParse is a hosted service; a vision-language model reads scans as images. [Document Parsing & Layout Extraction](/ai-system-design/genai-system-design/document-parsing-and-layout) compares them.
+- **Frameworks.** <TechIcon id="oss/langchain" /> LangChain, <TechIcon id="ai/llamaindex" /> LlamaIndex and <TechIcon id="oss/haystack" /> Haystack (deepset) chunk text and run retrieval pipelines, wrapping most products on this page. They save glue code and add a layer to debug ([Document Processing & Chunking](/ai-system-design/genai-system-design/document-processing-chunking)).
 
 ### Embedding models
 
@@ -149,16 +149,16 @@ The model sets the vector's size and the longest chunk it reads. "Shortenable" m
 
 | Model | Provider, hosting | Dimensions | Max input (tokens) | Shortenable |
 | --- | --- | --- | --- | --- |
-| text-embedding-3-small / -large | OpenAI, hosted API | 1,536 / 3,072 | 8,192 | Yes, `dimensions` |
-| embed-v5.0-pro / -fast | Cohere, hosted (also Microsoft Foundry, SageMaker) | 2,048 default; 256 to 1,536 | 128k | Yes |
-| voyage-4-large, voyage-4, voyage-4-lite | Voyage AI (part of MongoDB), hosted | 1,024 default; 256, 512, 2,048 | 32,000 | Yes, `output_dimension` |
-| gemini-embedding-2 | Google, hosted | 3,072 default; 768, 1,536 suggested | 8,192 | Yes, `output_dimensionality` |
-| BGE-M3 | BAAI, open (MIT) | 1,024 | 8,192 | No; also sparse output |
-| multilingual-e5-large | Microsoft's E5 authors, open (MIT) | 1,024 | 512 | No; needs prefixes |
+| text-embedding-3-small / -large | <TechIcon id="ai/openai" /> OpenAI, hosted API | 1,536 / 3,072 | 8,192 | Yes, `dimensions` |
+| embed-v5.0-pro / -fast | <TechIcon id="ai/cohere" /> Cohere, hosted (also Microsoft Foundry, SageMaker) | 2,048 default; 256 to 1,536 | 128k | Yes |
+| voyage-4-large, voyage-4, voyage-4-lite | <TechIcon id="ai/voyage-ai" /> Voyage AI (part of MongoDB), hosted | 1,024 default; 256, 512, 2,048 | 32,000 | Yes, `output_dimension` |
+| gemini-embedding-2 | <TechIcon id="oss/google-gemini" /> Google, hosted | 3,072 default; 768, 1,536 suggested | 8,192 | Yes, `output_dimensionality` |
+| <TechIcon id="ai/baai" title="BGE (BAAI)" /> BGE-M3 | BAAI, open (MIT) | 1,024 | 8,192 | No; also sparse output |
+| multilingual-e5-large | <TechIcon id="ai/microsoft" /> Microsoft's E5 authors, open (MIT) | 1,024 | 512 | No; needs prefixes |
 | nomic-embed-text-v1.5 | Nomic, open (Apache 2.0) | 768; 512 to 64 | 8,192 | Yes |
-| Qwen3-Embedding-0.6B | Qwen, open (Apache 2.0) | up to 1,024; 32 to 1,024 | 32k | Yes |
+| Qwen3-Embedding-0.6B | <TechIcon id="oss/qwen" /> Qwen, open (Apache 2.0) | up to 1,024; 32 to 1,024 | 32k | Yes |
 
-**Sentence Transformers** (Apache 2.0, now under Hugging Face) runs the open models and cross-encoder rerankers. A 400-token chunk fits every model above. How to choose is on [Embedding Models & Selection](/ai-system-design/genai-system-design/embedding-models-and-selection).
+<TechIcon id="oss/hugging-face" title="Sentence Transformers (Hugging Face)" /> **Sentence Transformers** (Apache 2.0, now under Hugging Face) runs the open models and cross-encoder rerankers. A 400-token chunk fits every model above. How to choose is on [Embedding Models & Selection](/ai-system-design/genai-system-design/embedding-models-and-selection).
 
 ### Vector search servers and services
 
@@ -167,14 +167,14 @@ From each product's documentation. All filter on metadata; they differ in how ke
 | Product | Licence, hosting | Index types (examples) | Keyword and hybrid |
 | --- | --- | --- | --- |
 | Pinecone | Managed; Bring Your Own Cloud | Not a user setting in the docs checked | Keyword and semantic search; narrow one ranking with a filter, or fuse several |
-| Qdrant | Apache 2.0; Qdrant Cloud | HNSW; scalar, binary, product quantisation | Sparse vectors and BM25 text queries, fused with RRF or DBSF |
+| <TechIcon id="oss/qdrant" /> Qdrant | Apache 2.0; Qdrant Cloud | HNSW; scalar, binary, product quantisation | Sparse vectors and BM25 text queries, fused with RRF or DBSF |
 | Weaviate | BSD-3-Clause or Weaviate License (`wl` excepted); Weaviate Cloud | HNSW, flat, dynamic, HFresh | BM25F and vector, fused (relative score by default) |
-| Milvus | Apache 2.0; Zilliz Cloud | FLAT, IVF, HNSW, DISKANN, SCANN, GPU_CAGRA | Built-in BM25 function writes sparse vectors |
+| <TechIcon id="oss/milvus" /> Milvus | Apache 2.0; Zilliz Cloud | FLAT, IVF, HNSW, DISKANN, SCANN, GPU_CAGRA | Built-in BM25 function writes sparse vectors |
 | <TechIcon id="oss/postgresql" /> pgvector | PostgreSQL licence; any Postgres | HNSW, IVFFlat; `vector` indexed to 2,000 dims | Postgres full-text search beside it |
 | <TechIcon id="oss/elasticsearch" /> Elasticsearch | AGPL, SSPL or ELv2; Elastic Cloud | HNSW, quantised by default | BM25 and vectors merged by the RRF retriever |
-| OpenSearch | Apache 2.0; AWS managed | HNSW and IVF through faiss (the default engine), Lucene | Hybrid query with a normalisation or rank step |
+| <TechIcon id="oss/opensearch" /> OpenSearch | Apache 2.0; AWS managed | HNSW and IVF through faiss (the default engine), Lucene | Hybrid query with a normalisation or rank step |
 | <TechIcon id="oss/redis" /> Redis | RSALv2, SSPLv1 or AGPLv3; Redis Enterprise Cloud | FLAT, HNSW, SVS-VAMANA | `FT.HYBRID` command |
-| MongoDB Vector Search | Atlas; also self-managed | HNSW (ANN) and exact | Vector plus full-text search |
+| <TechIcon id="oss/mongodb" /> MongoDB Vector Search | Atlas; also self-managed | HNSW (ANN) and exact | Vector plus full-text search |
 
 - **Scale differs by design.** pgvector scales "horizontally with replicas" and points to Citus or PgDog for sharding. Shard counts are on [Scaling Vector Search](/ai-system-design/genai-system-design/vector-search-at-scale); HNSW and IVF on [Vector Databases](/ai-system-design/genai-system-design/vector-databases).
 - **Filters are not all equal.** pgvector filters after the approximate scan: a condition matching 10% of rows returns about 4 rows at the default `ef_search` of 40, unless iterative scans are on. Test every engine at the archive's 2%.
@@ -188,13 +188,13 @@ From each product's documentation. All filter on metadata; they differ in how ke
 
 - **Hosted:** Cohere Rerank (`rerank-v5.0-pro` and `-fast`, 32k-token context) and Voyage AI's `rerank-3` and `rerank-3-lite` (32,000 tokens).
 - **Open cross-encoders:** `cross-encoder/ms-marco-MiniLM-L6-v2` (Apache 2.0; 1,800 documents a second on a V100 in its card) and `BAAI/bge-reranker-v2-m3` (Apache 2.0, multilingual), both run through Sentence Transformers.
-- **Jina rerankers:** Jina AI is now part of Elastic; its open v2 checkpoint is CC BY-NC 4.0.
+- <TechIcon id="ai/jina-ai" /> **Jina rerankers:** Jina AI is now part of Elastic; its open v2 checkpoint is CC BY-NC 4.0.
 
 ### LLMs and serving
 
-- **Hosted models:** Anthropic's current Claude models are Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5; Haiku is described for "high-volume, latency-sensitive tasks such as classification, extraction, and routing". OpenAI's GPT and Google's Gemini models fill the same role. Names change every few months: read the provider's models page.
-- **Open weights:** OpenAI's gpt-oss-120b and gpt-oss-20b (Apache 2.0), and families such as Qwen, Llama and Mistral.
-- **Serving open weights:** vLLM (Apache 2.0; an "OpenAI-compatible API server") and SGLang on your GPUs; Ollama (MIT) on a laptop ([LLM Serving & Inference](/ai-system-design/genai-system-design/llm-serving-inference)). An [LLM Gateway](/ai-system-design/genai-system-design/llm-gateway) keeps the provider a configuration value.
+- **Hosted models:** <TechIcon id="oss/anthropic" /> Anthropic's current Claude models are Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5; Haiku is described for "high-volume, latency-sensitive tasks such as classification, extraction, and routing". <TechIcon id="ai/openai" /> OpenAI's GPT and <TechIcon id="oss/google-gemini" /> Google's Gemini models fill the same role. Names change every few months: read the provider's models page.
+- **Open weights:** OpenAI's gpt-oss-120b and gpt-oss-20b (Apache 2.0), and families such as <TechIcon id="oss/qwen" /> Qwen, <TechIcon id="oss/meta" title="Llama (Meta)" /> Llama and <TechIcon id="oss/mistral-ai" /> Mistral.
+- **Serving open weights:** <TechIcon id="ai/vllm" /> vLLM (Apache 2.0; an "OpenAI-compatible API server") and SGLang on your GPUs; <TechIcon id="oss/ollama" /> Ollama (MIT) on a laptop ([LLM Serving & Inference](/ai-system-design/genai-system-design/llm-serving-inference)). An [LLM Gateway](/ai-system-design/genai-system-design/llm-gateway) keeps the provider a configuration value.
 
 ### Caching
 
@@ -204,9 +204,9 @@ From each product's documentation. All filter on metadata; they differ in how ke
 
 ### Evaluation, observability and guardrails
 
-- **Ragas** (Apache 2.0) and **DeepEval** (Apache 2.0, "similar to Pytest") score retrieval and answers; **TruLens** (MIT) scores the "RAG triad". See [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation).
-- **Langfuse** (MIT core, now part of ClickHouse) and **Arize Phoenix** (ELv2) trace with OpenTelemetry; **LangSmith** (LangChain) traces and evaluates as cloud, hybrid or self-hosted. **OpenTelemetry**'s GenAI conventions name the spans.
-- **NeMo Guardrails** (NVIDIA, Apache 2.0) puts programmable checks around the model; **garak** (NVIDIA) scans for vulnerabilities; **PyRIT** (Microsoft, MIT) and **promptfoo** (MIT) run red-team attacks in CI. See [RAG Security & Red Teaming](/ai-system-design/genai-system-design/rag-security-and-red-teaming).
+- **Ragas** (Apache 2.0) and **DeepEval** (Apache 2.0, "similar to Pytest") score retrieval and answers; <TechIcon id="oss/snowflake" title="TruLens (Snowflake)" /> **TruLens** (MIT) scores the "RAG triad". See [RAG Evaluation](/ai-system-design/genai-system-design/rag-evaluation).
+- <TechIcon id="ai/langfuse" /> **Langfuse** (MIT core, now part of ClickHouse) and **Arize Phoenix** (ELv2) trace with OpenTelemetry; <TechIcon id="ai/langsmith" /> **LangSmith** (LangChain) traces and evaluates as cloud, hybrid or self-hosted. <TechIcon id="oss/opentelemetry" /> <TechIcon id="oss/opentelemetry" /> **OpenTelemetry**'s GenAI conventions name the spans.
+- <TechIcon id="oss/nvidia" title="NeMo Guardrails (NVIDIA)" /> **NeMo Guardrails** (NVIDIA, Apache 2.0) puts programmable checks around the model; <TechIcon id="oss/nvidia" title="garak (NVIDIA)" /> **garak** (NVIDIA) scans for vulnerabilities; <TechIcon id="ai/microsoft" title="PyRIT (Microsoft)" /> **PyRIT** (Microsoft, MIT) and **promptfoo** (MIT) run red-team attacks in CI. See [RAG Security & Red Teaming](/ai-system-design/genai-system-design/rag-security-and-red-teaming).
 
 ## Trade-offs
 
