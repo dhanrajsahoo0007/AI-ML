@@ -3,7 +3,8 @@
 #
 # Rules (enforced by `npm run check:governance`, check G-SEC-01): every entry has a reason, expires no more than
 # 90 days out, and no more than 3 entries share one expiry date, so a lapse never blocks every deploy at once.
-# Last full review: 2026-12-03 (the three basic-ftp entries were fixed by @lhci/cli 0.16.1 and removed).
+# Last full review: 2026-12-03. Fixed and removed: the three basic-ftp entries (@lhci/cli 0.16.1) and the unused
+# deepmerge entry. Fixed by `npm update` without an exception: cross-spawn, ws (top level), glob 14, minimatch 11.
 
 [[IgnoredVulns]]
 id = "GHSA-g4xw-jxrg-5f6m"
@@ -14,11 +15,6 @@ reason = "next-mdx-remote 5: code execution when compiling UNTRUSTED MDX. All MD
 id = "GHSA-238p-pmpm-9mq7"
 ignoreUntil = 2027-01-12
 reason = "katex 0.16 (low): fixed in 0.18, a breaking upgrade. rehype-katex still requires ^0.16 (mermaid has moved to ^0.18). Inputs are first-party content only. Fix arrives with a rehype-katex release."
-
-[[IgnoredVulns]]
-id = "GHSA-gcqx-w48m-w2h4"
-ignoreUntil = 2027-01-12
-reason = "deepmerge 4.3.1 (via the shadcn CLI in dev, and via @react-email/render -> html-to-text when building email text): no fixed version published (4.3.1 is the latest). The only objects merged are our own email-template options, never request input."
 
 [[IgnoredVulns]]
 id = "GHSA-3g3m-2fjr-6pw4"
@@ -39,3 +35,23 @@ reason = "minimatch 10 (dev-only, via typescript-eslint and the shadcn CLI; buil
 id = "GHSA-67mh-4wv8-2f99"
 ignoreUntil = 2027-02-09
 reason = "esbuild 0.18 (dev-only, via drizzle-kit -> @esbuild-kit/esm-loader -> core-utils): the esbuild development server answers any origin. drizzle-kit only uses esbuild to load TypeScript config and never starts that server; we run it on a laptop for db:generate. drizzle-kit 0.31.11 (latest) still depends on @esbuild-kit."
+
+[[IgnoredVulns]]
+id = "GHSA-qxr8-q827-836c"
+ignoreUntil = 2027-01-26
+reason = "glob 10 and 13 (build-only, via @opennextjs/cloudflare 1.20.16 and @node-minify/core): `ignore` patterns miss the brace-expansion limit, so a hostile ignore pattern can burn CPU. The only patterns are OpenNext's own, over our build output. Fixed in glob 14.0.6, which arrives with the OpenNext upgrade."
+
+[[IgnoredVulns]]
+id = "GHSA-c859-jr93-m5j4"
+ignoreUntil = 2027-02-09
+reason = "minimatch 9 and 10 (dev-only via typescript-eslint and ts-morph; build-only via glob in OpenNext): minimatch.escape() does not fully escape some inputs. Nothing here escapes untrusted text into a glob; patterns come from our own config. Fixed only in 11.0.8; arrives with typescript-eslint and OpenNext upgrades."
+
+[[IgnoredVulns]]
+id = "GHSA-6jpm-p5cq-9q44"
+ignoreUntil = 2027-02-23
+reason = "terser 5.36.0 (build-only, pinned exactly by @opennextjs/aws -> @node-minify/terser 9; vite also resolves to it but never minifies here): an input source map's sourcesContent can leak into the output. The output is the server-side Worker bundle, which is never served to browsers; client bundles are minified by Next. Fixed in terser 5.51.3; arrives with the OpenNext upgrade (@node-minify 10.5)."
+
+[[IgnoredVulns]]
+id = "GHSA-37g9-w4hg-h9qr"
+ignoreUntil = 2027-02-23
+reason = "ws 8.21.0 (pinned exactly by miniflare, the local Workers simulator inside wrangler): a hostile WebSocket peer can exhaust memory with ping floods. miniflare runs only on a developer machine and in CI against localhost; the deployed Worker uses the platform's own WebSocket. The newest miniflare still pins 8.21.0."
