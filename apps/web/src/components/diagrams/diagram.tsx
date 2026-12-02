@@ -2,6 +2,7 @@ import { useId } from "react";
 import { SERVICE_BY_ID } from "@/lib/cloud-catalog";
 import { resolveAssetRef } from "@/lib/asset-schema";
 import { findAsset, inlineSvg } from "@/lib/assets";
+import { brandNameOf } from "@/lib/brand-names";
 import { ProPlaceholder } from "@/components/mdx/pro-placeholder";
 import { InvalidProps } from "@/components/teach/props";
 import type { AnimatedDiagramProps } from "./animated-diagram";
@@ -96,14 +97,17 @@ function cloudNamesFor(spec: DiagramSpec) {
 }
 
 // Inline SVG of the product logos a spec's nodes or shapes use, by logo id ("oss/qdrant"), so the client gets only
-// those few logos. The spec lint rejects unknown ids; one that still fails to resolve throws in production and is
-// left out in `next dev`, where the tile shows the product's initials instead.
+// those few logos. A brand whose logo we may not show (listed in governance/logo-verdicts.yaml with no file) is left
+// out, and the renderers draw that node or shape with its label only. The spec lint rejects unknown ids; one that
+// still fails to resolve throws in production and is left out in `next dev` (label only there too).
 function logosFor(spec: DiagramSpec | LayoutSpec, specId: string) {
   const icons = spec.kind === "layout" ? spec.shapes.map((s) => s.icon) : spec.nodes.map((n) => n.icon);
   const logos: Record<string, string> = {};
   for (const id of icons.map(logoId)) {
     if (!id || logos[id]) continue;
-    const asset = findAsset(resolveAssetRef("TechIcon", id));
+    const assetId = resolveAssetRef("TechIcon", id);
+    if (brandNameOf(assetId)) continue;
+    const asset = findAsset(assetId);
     try {
       if (asset?.type !== "tech-icon") throw new Error("no such logo in assets/logos/tech");
       logos[id] = inlineSvg(asset);

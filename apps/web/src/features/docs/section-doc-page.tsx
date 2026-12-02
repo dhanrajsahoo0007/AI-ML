@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { Breadcrumb } from "@/components/breadcrumb";
 import { ArticleLayout } from "@/components/article-layout";
 import { TierBadge } from "@/components/patterns/tier-badge";
-import { SystemLogo } from "@/components/case-studies/system-logo";
+import { SystemLogo, logoName } from "@/components/case-studies/system-logo";
 import { SectionProgressBanner } from "@/components/section-progress-banner.client";
 import { loadMdxFile } from "@/lib/mdx-doc";
 import { getUpdatedDate } from "@/lib/doc-meta";
@@ -116,7 +116,7 @@ export async function SectionDocPage({
             <p className="mt-5 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
               <span>Modelled on</span>
               {modelledOn.map((id) => (
-                <SystemLogo key={id} id={id} size="sm" title={id.split("/").pop()?.replaceAll("-", " ")} />
+                <SystemLogo key={id} id={id} size="sm" title={logoName(id)} fallback="name" />
               ))}
             </p>
           ) : undefined

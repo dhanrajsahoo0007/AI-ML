@@ -22,7 +22,9 @@ Background: `apps/web/assets/AGENTS.md`.
 
 4. **Record the licence.** Original work: `source: original`. Anything third-party: `source:` must be a key in
    `apps/web/assets/LICENSES.yaml`, with attribution and trademark text where the licence needs it. Unsure about a
-   licence → don't add the file; ask the owner.
+   licence → don't add the file; ask the owner. **Brand logos** also need an `ok` entry with evidence in
+   `governance/logo-verdicts.yaml` first and `brand: <key>` in the sidecar (see "Logos: the verdict register" in
+   `apps/web/assets/AGENTS.md`); without one, reference the ID anyway and the page shows the name.
 
 5. **Respect the limits:** kebab-case names; images ≤ 1 MB, SVG ≤ 200 KB; anything over 5 MB goes to `apps/web/assets/remote.yaml`
    (R2, needs the owner's account).
@@ -34,5 +36,5 @@ Background: `apps/web/assets/AGENTS.md`.
    `<TechIcon id="vendor/slug" />`, `<Download id="…" />`.
 
 8. **Verify:** `npm run assets -w web` (regenerates the manifest and generated files) and
-   `npm run content-check -w web`. Commit any change to `apps/web/src/lib/company-logos.ts` or
-   `apps/web/src/components/diagrams/animated-specs.ts`; never edit them by hand.
+   `npm run content-check -w web`. Commit any change to `apps/web/src/lib/company-logos.ts`,
+   `apps/web/src/lib/brand-names.ts` or `apps/web/src/components/diagrams/animated-specs.ts`; never edit them by hand.

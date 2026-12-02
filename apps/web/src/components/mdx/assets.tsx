@@ -4,6 +4,7 @@ import * as React from "react";
 import { Download as DownloadIcon } from "lucide-react";
 import { AssetError, getAsset, findAsset, hasDarkSvg, inlineSvg } from "@/lib/assets";
 import { resolveAssetRef, type AssetEntry, type AssetRefComponent } from "@/lib/asset-schema";
+import { brandNameOf } from "@/lib/brand-names";
 import { diagramHash, readDiagram } from "@/lib/mermaid-cache.mjs";
 import { Diagram as AnimatedDiagramById } from "@/components/diagrams/diagram";
 import { cn } from "@/lib/utils";
@@ -16,7 +17,8 @@ import { ProPlaceholder } from "./pro-placeholder";
 //   <Figure id="diagrams/svg/system-design/cap-triangle" caption="…" />
 //   <Diagram id="excalidraw/system-design/consistent-hashing-ring" />   any diagram; light/dark swap with the theme
 //   <Mermaid ref="system-design/write-ahead-log" />        assets/diagrams/mermaid/*.mmd, rendered at build time
-//   <TechIcon id="aws/lambda" />                           assets/logos/tech/<vendor>/<slug>.svg
+//   <TechIcon id="aws/lambda" />                           assets/logos/tech/<vendor>/<slug>.svg, or the brand's
+//                                                          name when we may not show its logo
 //   <Download id="downloads/system-design-cheatsheet" />   free → static file; premium → "Pro" placeholder
 //
 // Everything comes from the manifest that scripts/build-assets.ts writes before the build. A missing asset fails
@@ -264,8 +266,16 @@ export function Mermaid({ id: source, caption, minWidth }: { id?: string; captio
   return <AssetFigure asset={r.asset} caption={caption} minWidth={minWidth} />;
 }
 
-/** A technology logo (AWS, GCP, Azure, OSS) inline with text, from assets/logos/tech/<vendor>/<slug>.svg. */
+/**
+ * A technology logo (AWS, GCP, Azure, OSS) inline with text, from assets/logos/tech/<vendor>/<slug>.svg.
+ *
+ * A brand whose logo we may not show (no file; listed in governance/logo-verdicts.yaml, see src/lib/brand-names.ts)
+ * renders as its name in plain text. Where the text right after the tag already names the brand, remarkAssetRefs
+ * removes the tag while the MDX compiles, so the name is not printed twice.
+ */
 export function TechIcon({ id, title, className }: { id: string; title?: string; className?: string }) {
+  const brand = id ? brandNameOf(resolveAssetRef("TechIcon", id)) : undefined;
+  if (brand) return <span data-brand-name={id}>{brand}</span>;
   const r = resolve("TechIcon", id);
   if (r.problem) return r.problem;
   if (r.asset.type !== "tech-icon") return wrongType("TechIcon", r.asset).problem!;

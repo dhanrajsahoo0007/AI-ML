@@ -914,7 +914,9 @@ Product logos: `icon: "logo:<vendor>/<slug>"` (the id `<TechIcon>` takes, such a
 both themes; the server wrapper inlines it from the asset manifest. Card nodes only, and layout `box` or `cell` shapes
 (`icon` on a shape takes logos only: the tile sits 8 in from the left, the text centres in the room right of it, so
 the label gets w − 52 and the box must be at least 44 tall). Keep the product's name in the label, and use a logo only
-where the label names that product. An unknown logo id is a lint error.
+where the label names that product. A brand whose logo we may not show (listed in `governance/logo-verdicts.yaml`
+with no file) draws the label only, centred, with no tile; an id that is neither a file nor in that register is a
+lint error.
 
 Edge fields: `from`, `to`, `label?`, `tone?`, `dashed?`, `flow?` (marching dashes), `packet?` (a dot travels along the
 edge), `delay?` (seconds before the packet starts; tells a story across edges), `duration?` (seconds per trip, default
@@ -1516,7 +1518,10 @@ reused for a product, such as OpenAI for ChatGPT) or `tech/oss/<slug>` (monochro
 
 `SystemLogo` (`src/components/case-studies/system-logo.tsx`) is the server component behind both: it inlines the SVG
 from the asset manifest on a white rounded tile with a hairline border, so a black mark still reads in dark mode, and
-falls back to a monogram tile when the id has no asset. It is not an MDX component.
+falls back to a monogram tile when the id has no asset (brands whose logo we may not show, per
+`governance/logo-verdicts.yaml`); the "Modelled on" row passes `fallback="name"` and shows the brand's name instead.
+Content-check accepts a logo id that is a file or a brand in that register and fails anything else. It is not an MDX
+component.
 
 ```mdx
 <ModelGrid>
