@@ -1,0 +1,24 @@
+# Claims: wording the site must not use on the pages that sell it, and the accepted exceptions.
+# Schema: apps/web/scripts/governance/registers.ts (claimsSchema). G-CL-01 (T-015) scans the `scan` globs line by
+# line; a line matching a `banned` pattern fails unless `allowNear` also matches that line or the file and phrase
+# are in `allowed`. A leading (?i) makes a pattern case-insensitive.
+
+scan:
+  - apps/web/src/config/site.ts
+  - apps/web/src/app/pricing/**
+  - apps/web/src/components/home/**
+  - apps/web/src/components/site-footer.tsx
+  - apps/web/content/pages/**
+
+banned:
+  - { pattern: "(?i)job[- ]ready|get hired|land (a|the|your) job", why: "Outcome promise" }
+  - pattern: "(?i)guarantee(d)?"
+    why: "Only the 7-day money-back guarantee may use this word"
+    allowNear: "(?i)money-back"
+  - { pattern: "(?i)trusted by|used by engineers at|our learners work at", why: "Unverifiable social proof" }
+  - { pattern: "(?i)\\b\\d{2,3}% (success|pass|placement)", why: "Unverifiable rate" }
+  - { pattern: "(?i)questions? (top )?[A-Za-z ]*compan(y|ies) ask\\b", why: "Say 'publicly reported'" }
+  - { pattern: "(?i)official|endorsed|partner(ed)? with", why: "Implies affiliation" }
+
+# { file, phrase, reason }: a reviewed exception, e.g. the trademark disclaimer that says "not endorsed by".
+allowed: []

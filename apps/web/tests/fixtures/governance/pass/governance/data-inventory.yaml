@@ -1,0 +1,15 @@
+storage:
+  - key: tts_fixture
+    kind: cookie
+    purpose: "Fixture cookie"
+    lifetime: 15 minutes
+    essential: true
+    httpOnly: true
+    setIn: apps/web/src/fixture.ts
+extraKeys: [theme]
+tables:
+  - name: user
+    purpose: "The account"
+    personalData: [email address]
+    retention: "While the account exists"
+    onAccountDelete: delete

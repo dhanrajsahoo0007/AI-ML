@@ -1,0 +1,31 @@
+# Dated and recurring duties. Schema: apps/web/scripts/governance/registers.ts (calendarSchema).
+# G-CAL-01 (T-018) warns in the weekly run when an item is due within warnDays. Give each item either `due` (a
+# date, or TODO(owner)) or `every` (month | quarter | year, counted from `lastDone`; null = never done).
+
+- id: dpdp-main-duties
+  due: 2027-05-13
+  warnDays: 180
+  what: "India DPDP Rules main duties, including children's data; revisit risk R-07"
+- id: security-txt
+  due: 2027-11-01
+  warnDays: 60
+  what: "Renew the Expires line of public/.well-known/security.txt and business.SECURITY_TXT_EXPIRES_ISO8601"
+- id: restore-drill
+  every: quarter
+  lastDone: null
+  warnDays: 14
+  what: "Restore the latest backup into a scratch database"
+- id: legal-review
+  every: year
+  lastDone: null
+  warnDays: 30
+  what: "Re-read Terms, Privacy and Refunds against the code and governance/data-inventory.yaml"
+- id: secret-rotation
+  every: year
+  lastDone: null
+  warnDays: 30
+  what: "Rotate BETTER_AUTH_SECRET, ENTITLEMENT_SECRET (two-key ring) and the webhook secrets"
+- id: domain-renewal
+  due: TODO(owner)
+  warnDays: 60
+  what: "Domain renewal; confirm auto-renew and registrar lock"

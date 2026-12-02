@@ -1,0 +1,216 @@
+# Data inventory: every cookie and browser-storage key the site sets, and every database table with what the
+# privacy page promises (retention) next to what the code does when an account is deleted (onAccountDelete).
+# Schema: apps/web/scripts/governance/registers.ts (dataInventorySchema). G-PR-01 and G-PR-03 (T-013) compare it
+# with the code and the newest drizzle snapshot; add a key or table here in the same PR as the code.
+#
+# Storage keys verified by grep on 2026-12-03. Tables from apps/web/drizzle/meta/0002_snapshot.json.
+
+storage:
+  # Auth cookies are named by better-auth from `cookiePrefix` in apps/web/src/features/auth/server.ts, so they are
+  # not string literals in our code. The prefix is being renamed from "oa" to "tts" on another branch; this register
+  # already uses the new names. On HTTPS both carry the "__Secure-" prefix.
+  - key: tts.session_token
+    kind: cookie
+    purpose: "Keeps the reader signed in (Google sign-in session)"
+    lifetime: 30 days
+    essential: true
+    httpOnly: true
+    setIn: apps/web/src/features/auth/server.ts
+    managedBy: better-auth
+  - key: tts.session_data
+    kind: cookie
+    purpose: "Short-lived encrypted copy of the session, so pages need not query the database each time"
+    lifetime: 5 minutes
+    essential: true
+    httpOnly: true
+    setIn: apps/web/src/features/auth/server.ts
+    managedBy: better-auth
+  - key: tts_ent
+    kind: cookie
+    purpose: "Signed access pass for premium pages"
+    lifetime: 15 minutes
+    essential: true
+    httpOnly: true
+    setIn: apps/web/src/features/entitlements/cookies.ts
+  - key: tts_ent_hint
+    kind: cookie
+    purpose: "Readable hint that tells the page to refresh the access pass"
+    lifetime: 30 days
+    essential: true
+    httpOnly: false
+    setIn: apps/web/src/features/entitlements/cookies.ts
+  - key: tts_age_ok
+    kind: cookie
+    purpose: "Records that the age box was ticked before Google sign-in"
+    lifetime: 15 minutes
+    essential: true
+    httpOnly: true
+    setIn: apps/web/src/features/auth/age-consent.ts
+  - key: tts_region
+    kind: cookie
+    purpose: "The pricing region the reader chose"
+    lifetime: 1 year
+    essential: false
+    httpOnly: false
+    setIn: apps/web/src/features/pages/region-switcher.client.tsx
+  - key: tts_local_view
+    kind: cookie
+    purpose: "Developer view switch (view the site as a signed-out, free or Pro reader)"
+    lifetime: 1 year
+    essential: false
+    httpOnly: false
+    setIn: apps/web/src/components/local-view-switch.client.tsx
+    devOnly: true
+  - key: theme
+    kind: localStorage
+    purpose: "Light or dark theme"
+    lifetime: until cleared
+    essential: false
+    setIn: apps/web/src/components/theme-script.ts
+  - key: tts_progress_v1
+    kind: localStorage
+    purpose: "Reading progress (pages marked read)"
+    lifetime: until cleared
+    essential: false
+    setIn: apps/web/src/features/progress/local.ts
+  - key: tts_progress_cache_v1
+    kind: localStorage
+    purpose: "Cached copy of the signed-in reader's progress"
+    lifetime: until cleared
+    essential: false
+    setIn: apps/web/src/features/progress/local.ts
+  - key: tts_practice_v1
+    kind: localStorage
+    purpose: "Practice ratings for interview questions"
+    lifetime: until cleared
+    essential: false
+    setIn: apps/web/src/lib/practice.ts
+  - key: tts_stories_v1
+    kind: localStorage
+    purpose: "Behavioural stories written in the story builder"
+    lifetime: until cleared
+    essential: false
+    setIn: apps/web/src/lib/stories.ts
+  - key: tts_checklist_v1
+    kind: localStorage
+    purpose: "Ticked checklist items"
+    lifetime: until cleared
+    essential: false
+    setIn: apps/web/src/lib/checklist.ts
+  - key: tts_paywall_reload
+    kind: sessionStorage
+    purpose: "Loop guard: the page reloads at most once after the access pass is re-issued"
+    lifetime: browser tab
+    essential: true
+    setIn: apps/web/src/features/entitlements/islands.client.tsx
+  - key: tts_practice_signed_out
+    kind: sessionStorage
+    purpose: "Remembers for the tab that the reader is signed out, so practice sync asks only once"
+    lifetime: browser tab
+    essential: false
+    setIn: apps/web/src/lib/practice-sync.ts
+
+# Keys that do not start with tts_ (G-PR-01 looks for these literals in the code as well).
+extraKeys: [theme]
+
+tables:
+  - name: user
+    purpose: "The account"
+    personalData: [name, email address, profile picture URL, role]
+    retention: "While the account exists; deleted within 30 days of account deletion"
+    onAccountDelete: delete
+  - name: account
+    purpose: "Link between the account and its Google sign-in"
+    personalData: [Google account id, OAuth tokens]
+    retention: "While the account exists; deleted within 30 days of account deletion"
+    onAccountDelete: delete
+  - name: session
+    purpose: "Sign-in sessions"
+    personalData: [IP address, user agent]
+    retention: "Up to 30 days (session lifetime); deleted with the account"
+    onAccountDelete: delete
+  - name: verification
+    purpose: "Short-lived sign-in verification values (better-auth)"
+    personalData: [identifier]
+    retention: "Until the value expires"
+    onAccountDelete: keep
+    notes: "No user foreign key; rows expire on their own. No purge job prunes expired rows yet."
+  - name: customer
+    purpose: "Link between the account and the payment provider's customer"
+    personalData: [payment provider customer id]
+    retention: "Subscription and transaction records: 8 years after the transaction"
+    onAccountDelete: delete
+    notes: "POLICY GAP: cascades on account delete, but the privacy page promises 8 years for transaction records."
+  - name: subscription
+    purpose: "Subscription state, plan, price and country"
+    personalData: [user reference, country]
+    retention: "Subscription and transaction records: 8 years after the transaction"
+    onAccountDelete: delete
+    notes: "POLICY GAP: cascades on account delete, but the privacy page promises 8 years (tax and accounting law)."
+  - name: entitlement
+    purpose: "What the account may read (tier and validity)"
+    personalData: [user reference]
+    retention: "While the account exists"
+    onAccountDelete: delete
+  - name: payment
+    purpose: "Payments for revenue reporting, tax and refunds"
+    personalData: [user reference, country, payment method type]
+    retention: "Subscription and transaction records: 8 years after the transaction"
+    onAccountDelete: anonymise
+    notes: "user_id is set to NULL on account delete (ON DELETE SET NULL); the row stays for accounting."
+  - name: fx_rate
+    purpose: "Daily currency rates for revenue in USD"
+    personalData: []
+    retention: "Indefinitely (no personal data)"
+    onAccountDelete: keep
+  - name: webhook_event
+    purpose: "Payment provider webhooks, kept for idempotency and debugging"
+    personalData: [raw payload (may include email address and country)]
+    retention: "Not stated on the privacy page"
+    onAccountDelete: keep
+    notes: "POLICY GAP: no user foreign key and no purge job; payloads can hold personal data with no stated retention."
+  - name: newsletter_subscriber
+    purpose: "Newsletter subscription and double opt-in state"
+    personalData: [email address, user reference, country]
+    retention: "Until unsubscribe; then a suppression record of the email is kept"
+    onAccountDelete: delete
+    notes: "POLICY GAP: cascades on account delete, so no suppression record survives, though the privacy page promises one."
+  - name: newsletter_event
+    purpose: "Newsletter sends, opens and clicks per subscriber"
+    personalData: [subscriber reference]
+    retention: "Until unsubscribe"
+    onAccountDelete: delete
+    notes: "Cascades from newsletter_subscriber."
+  - name: consent_log
+    purpose: "Proof of consent (age, terms, newsletter) with the text version"
+    personalData: [user reference, subscriber reference, country]
+    retention: "As long as needed to prove consent, then 3 years after the account is deleted"
+    onAccountDelete: delete
+    notes: "POLICY GAP: cascades on account delete, but the privacy page promises 3 years after deletion."
+  - name: audit_log
+    purpose: "Admin and billing actions; the account deletion itself is logged without personal data"
+    personalData: [actor user id]
+    retention: "Security and server logs: up to 30 days"
+    onAccountDelete: keep
+    notes: "POLICY GAP: no foreign key and no purge job; entries are kept with no end date, longer than the 30 days stated for logs."
+  - name: bookmark
+    purpose: "Saved pages"
+    personalData: [user reference]
+    retention: "While the account exists; deleted within 30 days of account deletion"
+    onAccountDelete: delete
+  - name: progress
+    purpose: "Reading progress"
+    personalData: [user reference]
+    retention: "While the account exists; deleted within 30 days of account deletion"
+    onAccountDelete: delete
+  - name: practice_rating
+    purpose: "Practice ratings for interview questions"
+    personalData: [user reference]
+    retention: "While the account exists; deleted within 30 days of account deletion"
+    onAccountDelete: delete
+  - name: practice_story
+    purpose: "Behavioural stories (free text) synced from the story builder"
+    personalData: [user reference, free text written by the reader]
+    retention: "While the account exists; deleted within 30 days of account deletion"
+    onAccountDelete: delete
+    notes: "Only written when the practiceStories feature is on (production: off)."

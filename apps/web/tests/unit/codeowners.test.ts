@@ -56,6 +56,11 @@ const CRITICAL = [
   "apps/web/src/features/seo/security-headers.ts",
   "apps/web/content/sections.yaml",
   "apps/web/content/features.yaml",
+  "governance/README.md",
+  "governance/release-blocks.yaml",
+  "governance/risk-register.md",
+  "apps/web/scripts/governance/index.ts",
+  "apps/web/scripts/governance/checks/index.ts",
 ];
 
 describe("CODEOWNERS", () => {

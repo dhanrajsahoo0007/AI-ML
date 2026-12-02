@@ -1,0 +1,46 @@
+# Release blocks: what must stay unreleased, where, and what has to be true before the block may go.
+# Enforced by G-REL-01. Schema: apps/web/scripts/governance/registers.ts (releaseBlocksSchema).
+#
+# target: a section key from apps/web/content/sections.yaml, "<section>/<hub>" for one hub of a docs section,
+#         or "feature:<name>" for a switch in apps/web/content/features.yaml.
+# forbid: per environment (local | preview | staging | production), the states the target must not be in.
+# Remove an entry only in a PR that shows every exit condition met.
+
+- target: dsa
+  forbid: { staging: [on, hidden], production: [on, hidden] }
+  reason: "Problem statements resemble LeetCode text; 49 map to paid problems (audit finding B5)"
+  exit:
+    - "Every statement, example and constraint rewritten in our own words; a similarity check against LeetCode wording passes"
+    - "Owner decision on the 49 paid-problem items"
+    - "jsDelivr (Pyodide) disclosed in vendors.yaml and the privacy page, or Pyodide self-hosted"
+  owner: dhanraj
+  since: 2026-12-02
+
+- target: ai-assisted-coding/scenarios
+  forbid: { production: [on, hidden] }
+  reason: "Scenario pages may carry company-specific task details taken from candidate-report sites"
+  exit:
+    - "Company-specific task details from candidate-report sites removed"
+    - "Every scenario rests on public, non-NDA sources only"
+  owner: dhanraj
+  since: 2026-12-02
+
+- target: newsletter
+  forbid: { production: [on] }
+  reason: "Newsletter sending is not production-ready: subscriber sync, sender identity and mail authentication are open"
+  exit:
+    - "T-041 done (newsletter sync)"
+    - "O-5 done (business identity filled in business.ts)"
+    - "O-12 done (SPF, DKIM and DMARC on the domain and the news. subdomain; domain verified in Resend)"
+  owner: dhanraj
+  since: 2026-12-02
+
+- target: feature:paywall
+  forbid: { production: [on] }
+  reason: "Taking money needs a seller identity, an approved merchant of record and the billing duties in code"
+  exit:
+    - "O-5 done (seller legal name, address, prices and effective date in business.ts)"
+    - "O-7 done (Dodo Payments approval, including the 7-day refund policy)"
+    - "T-042, T-043 and T-044 done"
+  owner: dhanraj
+  since: 2026-12-02
