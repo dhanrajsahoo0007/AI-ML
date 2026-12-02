@@ -15,6 +15,10 @@ import { SCALE_CORPUS, SCALE_COST, SCALE_INDEX } from "@/components/diagrams/pre
 // bge-reranker-v2-m3 are open models; vLLM serves open-weights models behind an OpenAI-compatible API; Langfuse and
 // Phoenix trace with OpenTelemetry.
 //
+// Logos: a cell that names a product with a logo in assets/logos/tech shows the first such product's logo (LlamaParse
+// has none of its own, so the managed parse cell shows Unstructured's). None for Pinecone, whose brand terms forbid its
+// logo below 24 px (figures scale below that), nor for Phoenix, whose terms ask for clear space a tile cannot give.
+//
 // Geometry: a 130-wide layer column at x 10, three 228-wide columns from x 148 (gap 8). Header at y 14 (h 50), rows
 // from y 72, 44 tall with 6 between. Colour follows RAG_TONE by layer (four tones plus neutral): parsing blue, the
 // embedding model pink, the stores violet, the LLM green; framework, reranker, observability and the "fits" row
@@ -33,7 +37,10 @@ const STACKS = [
   { id: "self", label: "Self-hosted at scale", sub: `archive: ${SCALE_CORPUS.chunks / 1e6}M chunks` },
 ] as const;
 
-const LAYERS: { id: string; title: string; tone: LayoutTone; cells: [string, string, string] }[] = [
+/** Per layer, the logo id (assets/logos/tech) shown in each stack's cell, or undefined for none. */
+type Logos = [string | undefined, string | undefined, string | undefined];
+
+const LAYERS: { id: string; title: string; tone: LayoutTone; cells: [string, string, string]; logos?: Logos }[] = [
   {
     id: "parse",
     title: "Parse",
@@ -43,12 +50,14 @@ const LAYERS: { id: string; title: string; tone: LayoutTone; cells: [string, str
       "LlamaParse or the\nUnstructured platform",
       "Docling and Tika,\nOCR only for scans",
     ],
+    logos: [undefined, "ai/unstructured", undefined],
   },
   {
     id: "framework",
     title: "Framework",
     tone: RAG_TONE.infra,
     cells: ["LlamaIndex or\nLangChain", "LangChain or\nLlamaIndex", "Haystack or\nLlamaIndex"],
+    logos: ["ai/llamaindex", "oss/langchain", "oss/haystack"],
   },
   {
     id: "embed",
@@ -59,6 +68,7 @@ const LAYERS: { id: string; title: string; tone: LayoutTone; cells: [string, str
       "Hosted API: OpenAI,\nCohere or Voyage",
       "BGE-M3 on your GPUs",
     ],
+    logos: [undefined, "ai/openai", "ai/baai"],
   },
   {
     id: "vector",
@@ -69,36 +79,42 @@ const LAYERS: { id: string; title: string; tone: LayoutTone; cells: [string, str
       "Pinecone, or a cloud's\nmanaged search",
       `Qdrant or Milvus,\n${SCALE_INDEX.shards} shards × ${SCALE_INDEX.replicas} replicas`,
     ],
+    logos: [undefined, undefined, "oss/qdrant"],
   },
   {
     id: "keyword",
     title: "Keyword",
     tone: RAG_TONE.store,
     cells: ["None: vector only", "Full-text in the\nsame index", "OpenSearch or\nElasticsearch"],
+    logos: [undefined, undefined, "oss/opensearch"],
   },
   {
     id: "record",
     title: "System of record",
     tone: RAG_TONE.store,
     cells: ["Files in a folder", "Your existing\ndatabase", "PostgreSQL"],
+    logos: [undefined, undefined, "oss/postgresql"],
   },
   {
     id: "rerank",
     title: "Reranker",
     tone: RAG_TONE.infra,
     cells: ["None", "Cohere Rerank or\nVoyage rerank", `ms-marco-MiniLM\non ${SCALE_COST.rerankGpus} GPUs`],
+    logos: [undefined, "ai/cohere", undefined],
   },
   {
     id: "llm",
     title: "LLM",
     tone: RAG_TONE.answer,
     cells: ["A hosted model API", "A hosted model API,\nbehind a gateway", "Open-weights model\nserved by vLLM"],
+    logos: [undefined, undefined, "ai/vllm"],
   },
   {
     id: "observe",
     title: "Observe",
     tone: RAG_TONE.infra,
     cells: ["A notebook of\ntest questions", "LangSmith or\nLangfuse Cloud", "Langfuse or Phoenix\nwith OpenTelemetry"],
+    logos: [undefined, "ai/langsmith", "ai/langfuse"],
   },
 ];
 
@@ -137,6 +153,7 @@ const cells: LayoutShape[] = LAYERS.flatMap((l, r) =>
     w: COL_W,
     h: ROW_H,
     label: c,
+    ...(l.logos?.[i] ? { icon: `logo:${l.logos[i]}` } : {}),
     tone: l.tone,
     quiet: true,
     step: i + 1,

@@ -909,6 +909,13 @@ diagram is about), `fill?: "paper" | "soft" | "pastel"` (card background: `"pape
 from `src/lib/cloud-catalog.ts` or `{ label, id? }`; adds the Generic/AWS/Google Cloud/Azure toggle, which the tag's
 `cloud` prop can start on a provider, and feeds `<CloudMapping>`), `x`, `y`, `w?`, `h?`.
 
+Product logos: `icon: "logo:<vendor>/<slug>"` (the id `<TechIcon>` takes, such as `logo:oss/qdrant` for
+`assets/logos/tech/oss/qdrant.svg`) draws that logo on a white 36×36 tile in the icon's place, so a dark mark reads in
+both themes; the server wrapper inlines it from the asset manifest. Card nodes only, and layout `box` or `cell` shapes
+(`icon` on a shape takes logos only: the tile sits 8 in from the left, the text centres in the room right of it, so
+the label gets w − 52 and the box must be at least 44 tall). Keep the product's name in the label, and use a logo only
+where the label names that product. An unknown logo id is a lint error.
+
 Edge fields: `from`, `to`, `label?`, `tone?`, `dashed?`, `flow?` (marching dashes), `packet?` (a dot travels along the
 edge), `delay?` (seconds before the packet starts; tells a story across edges), `duration?` (seconds per trip, default
 2.4), `bidirectional?`, `via?: [x, y][]` (route points), `labelAt?` (0..1, default 0.5), `step?` (default: the later

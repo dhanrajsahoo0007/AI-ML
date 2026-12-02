@@ -1,7 +1,7 @@
 import { useId } from "react";
 import { SERVICE_BY_ID } from "@/lib/cloud-catalog";
 import { resolveAssetRef } from "@/lib/asset-schema";
-import { findAsset } from "@/lib/assets";
+import { findAsset, inlineSvg } from "@/lib/assets";
 import { ProPlaceholder } from "@/components/mdx/pro-placeholder";
 import { InvalidProps } from "@/components/teach/props";
 import type { AnimatedDiagramProps } from "./animated-diagram";
@@ -9,9 +9,10 @@ import type { AnimatedDiagramProps } from "./animated-diagram";
 import { AnimatedDiagram, LayoutDiagram, SequenceDiagram } from "./lazy.client";
 import { unknownEmphasisIds } from "./build-view";
 import { ANIMATED_SPECS } from "./animated-specs";
-import { CLOUD_PROVIDERS, isCloudProvider, type DiagramSpec } from "./types";
+import { logoId } from "./diagram-icons";
+import { CLOUD_PROVIDERS, isCloudProvider, type DiagramSpec, type LayoutSpec } from "./types";
 
-type DiagramProps = Omit<AnimatedDiagramProps, "spec" | "alt" | "cloudNames" | "idBase"> & {
+type DiagramProps = Omit<AnimatedDiagramProps, "spec" | "alt" | "cloudNames" | "logos" | "idBase"> & {
   /** Asset ID, with or without the diagrams/animated prefix: "animated/messenger/aws". */
   spec?: string;
   /** Older form of `spec`: "messenger/aws". */
@@ -23,7 +24,8 @@ type DiagramProps = Omit<AnimatedDiagramProps, "spec" | "alt" | "cloudNames" | "
  * or the older `name="messenger/aws"`) from assets/diagrams/animated and dispatches on its `kind`: architecture
  * specs go to AnimatedDiagram (with the short names of the cloud services its nodes refer to, instead of the
  * whole cloud catalog), sequence and layout specs to their lazily loaded renderers. All kinds get the sidecar's
- * alt text; premium assets render a Pro placeholder.
+ * alt text; premium assets render a Pro placeholder. Product logos (`icon: "logo:oss/qdrant"`) are read from the
+ * asset manifest here and handed to the renderer as inline SVG, as <TechIcon> inlines them.
  *
  * `cloud` ("aws", "gcp" or "azure") is the provider the Services toggle starts on. It goes to the client renderer
  * as a prop and becomes the toggle's initial state, so this server render already draws that provider's names.
@@ -58,7 +60,8 @@ export function Diagram({ name, spec: specRef, highlight, path, cloud, ...props 
   }
   const alt = asset?.alt;
   if (spec.kind === "sequence") return <SequenceDiagram {...props} spec={spec} alt={alt} idBase={idBase} />;
-  if (spec.kind === "layout") return <LayoutDiagram {...props} spec={spec} alt={alt} idBase={idBase} />;
+  if (spec.kind === "layout")
+    return <LayoutDiagram {...props} spec={spec} alt={alt} logos={logosFor(spec, id)} idBase={idBase} />;
   const unknown = unknownEmphasisIds(spec, highlight, path);
   if (unknown.length > 0) {
     const message = `<AnimatedDiagram>: highlight/path name unknown node ids in ${id}: ${unknown.join(", ")}`;
@@ -74,6 +77,7 @@ export function Diagram({ name, spec: specRef, highlight, path, cloud, ...props 
       path={path}
       cloud={cloud}
       cloudNames={cloudNamesFor(spec)}
+      logos={logosFor(spec, id)}
       idBase={idBase}
     />
   );
@@ -89,4 +93,24 @@ function cloudNamesFor(spec: DiagramSpec) {
     }
   }
   return cloudNames;
+}
+
+// Inline SVG of the product logos a spec's nodes or shapes use, by logo id ("oss/qdrant"), so the client gets only
+// those few logos. The spec lint rejects unknown ids; one that still fails to resolve throws in production and is
+// left out in `next dev`, where the tile shows the product's initials instead.
+function logosFor(spec: DiagramSpec | LayoutSpec, specId: string) {
+  const icons = spec.kind === "layout" ? spec.shapes.map((s) => s.icon) : spec.nodes.map((n) => n.icon);
+  const logos: Record<string, string> = {};
+  for (const id of icons.map(logoId)) {
+    if (!id || logos[id]) continue;
+    const asset = findAsset(resolveAssetRef("TechIcon", id));
+    try {
+      if (asset?.type !== "tech-icon") throw new Error("no such logo in assets/logos/tech");
+      logos[id] = inlineSvg(asset);
+    } catch (err) {
+      if (process.env.NODE_ENV === "production")
+        throw new Error(`<AnimatedDiagram>: logo "${id}" in ${specId}: ${(err as Error).message}`);
+    }
+  }
+  return logos;
 }
