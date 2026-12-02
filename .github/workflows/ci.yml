@@ -659,6 +659,28 @@ jobs:
             --config=./osv-scanner.toml
             --lockfile=./package-lock.json
 
+  # ── Governance gate ───────────────────────────────────────────────────────────────────────────────────────────
+  # Licences, logos, claims, privacy registers, release blocks and business identity (governance/README.md lists
+  # every check). `release` mode, the strict one, runs for pull requests into main and for pushes to main (through
+  # deploy.yml's verify job); everything else runs `pr` mode. Full history: some checks compare with origin/main.
+  governance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm install --global --ignore-scripts npm@11.6.2 && npm ci
+      - name: Governance checks
+        env:
+          GOVERNANCE_MODE: ${{ (github.ref_name == 'main' || github.base_ref == 'main') && 'release' || 'pr' }}
+        run: npm run check:governance -- --mode "$GOVERNANCE_MODE"
+
   # ── The one required check ────────────────────────────────────────────────────────────────────────────────────
   # Branch rulesets (.github/rulesets/) name only this job, so adding or renaming a job above never needs a change
   # in GitHub settings. It fails unless every job it needs succeeded; a skipped or cancelled job counts as a
@@ -685,6 +707,7 @@ jobs:
       - gitleaks
       - semgrep
       - osv
+      - governance
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
