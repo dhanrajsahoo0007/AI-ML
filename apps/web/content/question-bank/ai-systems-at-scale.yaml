@@ -1160,3 +1160,500 @@
         This also shrinks the fallback's quota and its parity surface to the traffic that needs it.
 
         **Watch out for.** A queue without a deadline per item. An invoice due for payment today needs a different path from one in a monthly import.
+
+# --- agent-failures ---
+- id: aiscale-agent-reissues-purchase-order-after-timeout
+  q: "A procurement agent calls create_purchase_order, the call times out, and the agent plans again and calls the tool a second and third time. Three orders of 40,000 USD reach the supplier, although the tool supports idempotency keys. At 300,000 tool calls a day, how did the keys fail and what is the rule for retries?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: agent-failures
+  topics:
+    - /ai-system-design/genai-system-design/agent-reliability-and-error-recovery
+    - /system-design/patterns/idempotency
+    - /ai-system-design/genai-system-design/tool-use-and-mcp
+  refs:
+    - title: "Stripe API docs: idempotent requests"
+      url: "https://docs.stripe.com/api/idempotent_requests"
+  a: |-
+    **Short answer.** The harness (the code that runs the agent loop), not the model, creates one idempotency key (an id the receiver uses to spot a repeat) per intended action and stores it with the full request before the call. On a timeout it holds the step, gives the model no error, and refuses any new irreversible call for that requisition until a lookup settles the key.
+
+    **What breaks first.** Assume 50,000 runs a day of 6 tool calls; half the calls are writes and one write in five is irreversible; a 10 second timeout; 0.5 percent of calls time out, and the downstream system has already committed 40 percent of those. Today the key hashes the tool arguments, a timeout returns an error to the model, and tools allow 3 attempts. On the incident day the purchasing system commits orders about 12 seconds after receiving them.
+
+    - Irreversible calls: 50,000 × 6 × 0.5 × 0.2 = 30,000 a day.
+    - Unknown outcomes: 30,000 × 0.005 = 150 a day, 150 × 0.4 = 60 of them real orders. Timed-out reads and reversible writes just retry.
+
+    Each call timed out at 10 seconds and committed at 12; each new plan reworded the description, so the hash changed. Three orders, 120,000 USD.
+
+    **Root cause.** The key came from text the model wrote, and a model's retry is a fresh generation. A timeout only means the caller stopped waiting, yet the model saw a failure and tried again. One retry rule covered reads and irreversible writes alike.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Harness-owned keys, retry rule per class | When the model's call is first recorded, the harness fixes its step id and stores key K (run id plus step id) with the request as pending. Same step, run and requisition means same action; arguments are never compared. Read: retry. Reversible write (a draft): retry with K. Irreversible write: hold and look up K, as a same-key resend is safe only if the tool handles a repeat in flight; no lookup, a person decides. Meanwhile any irreversible call on that requisition gets "in progress under K". | Each tool must be classified and wrapped. The run waits while K is pending: 150 a day, some for a person. |
+    | Business-key check downstream, and reconcile | The purchasing system refuses an order beyond the open quantity on its requisition line. A nightly job cancels duplicates that got through. | Needs a natural key (an email has none) and a change you may not own. Reconciling acts after the supplier has the duplicate. |
+
+    **What I would pick.** Harness-owned keys: they work for every tool without trusting the model. Keep the business-key check where offered: it is the main defence for a tool with no key or lookup, and the only one against a second run ordering the same requisition later. It gives up speed on unknown outcomes.
+
+    **How you would see it in production.** Metric: orders per requisition line, joined to harness keys; unknowns waiting over 5 minutes; age of cases with a person. Normal: 1 order per line; 150 ÷ 1,440 ≈ 0.1 new unknowns a minute. Threshold: any line with two orders pages; over 5 waiting (ten times a normal 5 minutes) opens a ticket; a case with a person past 12 hours (half an assumed 24 hour key life) pages. Alert: "procurement agent: RQ-5512 has 2 orders under 2 keys; 8 outcomes waiting over 5 min".
+
+    **What sets a senior answer apart.**
+
+    - Knows at least one agent framework documents that a step can run more than once.
+    - Resends the stored request, never the model's rewrite: at least one payment API documents an error when a key arrives with different parameters.
+
+    **Watch out for.** "Tell the model not to retry", or letting the model supply the key. Both make correctness depend on generated text.
+  followUps:
+    # probe: bottleneck
+    - q: "Volume grows ten times to 3 million tool calls a day. What stops scaling?"
+      level: Senior
+      a: |-
+        **Short answer.** Resolving unknown outcomes on irreversible writes. People cannot keep up, so every irreversible tool needs an automatic status lookup with its own budget, because lookups arrive in bursts against a sick system.
+
+        **Why.** At the parent's rates (one call in ten irreversible, 0.5 percent timing out, 40 percent committed): 3,000,000 × 0.1 × 0.005 = 1,500 unknowns a day, 600 real. Assume 3 minutes a case: 4,500 minutes, 75 hours a day, about 9 people on 8 hour shifts.
+
+        Timeouts cluster. Assume a month-end peak where the purchasing system takes 20 order calls a second and half time out for 10 minutes: 20 × 0.5 × 600 = 6,000 unknowns, four days' worth, all needing lookups from the struggling system. Assume 10 lookups a second: 6,000 ÷ 10 = 600 seconds, or 6,000 × 1.6 ÷ 10 = 960 seconds, 16 minutes, if each "not found" (60 percent) is asked twice. Budget lookups like retries, and pause new irreversible calls to that tool while its unknowns climb.
+
+        The key store is not the issue: 3 million rows a day for 30 days is 90 million small rows.
+
+        **Watch out for.** Falling back to a resend when the lookup queue is long. That turns a slow incident into thousands of duplicate orders.
+    # probe: failure
+    - q: "The worker dies after sending the order but before recording the result. What happens on resume?"
+      level: Senior
+      a: |-
+        **Short answer.** The new worker finds K pending with its stored request, looks K up instead of asking the model, and holds the step until it knows.
+
+        **Why.** Assume a 30 second worker lease (a claim on the run that lapses without a heartbeat), and orders that usually commit within 60 seconds.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | t = 0 | K and request stored as pending; order sent at 1 s; worker dies at 2 s | Order "in progress" |
+        | t = 30 s | Lease expires; new worker claims the run | Same |
+        | t = 31 s | K not found; step stays held | Same |
+        | t = 90 s | Asks again, 60 s after lease expiry: found | Order confirmed |
+
+        "Not found" never proves the order will not commit; waiting only makes a race less likely. If K stays unknown, a resend under K is safe only because this tool keeps K and returns the first order. A tool with a lookup but no key never resends automatically: a person decides.
+
+        **Watch out for.** Creating the key after the call returns: the new worker has nothing to look up and sends a fresh order.
+    # probe: correctness
+    - q: "The order needed a manager's approval that took three days. The call then times out and is resent. Is the key still enough?"
+      level: Senior
+      a: |-
+        **Short answer.** For a resend minutes later, yes. The downstream system counts a key's life from the first send, not from the approval. The key stops being enough when the resend comes after the tool's key lifetime.
+
+        **Why.** At least one payment API documents that keys may be pruned after 24 hours, and that a key reused after pruning creates a new request. Suppose the order is sent on Friday at 17:00, times out, the status lookup is down, and the case sits in a person's queue until Monday 09:00, 64 hours later, which the parent's 12 hour queue alert exists to prevent. A resend with K then looks new to the downstream system, and if Friday's order committed, the supplier gets two.
+
+        So each tool declares its key lifetime, and the harness stores the time of the first send next to K. Past the lifetime, it allows resolution by lookup only and refuses any resend, even with the same key.
+
+        The three-day approval is a separate risk: before the first send, re-read what the manager approved against, such as price and requisition status, and ask again if either changed.
+
+        **Watch out for.** Assuming every tool keeps keys forever. Lifetimes differ by tool and are often undocumented: record the shortest you can confirm.
+    # probe: tradeoff
+    - q: "Why not require human approval for every write instead?"
+      level: Mid
+      a: |-
+        **Short answer.** Because approval and idempotency answer different questions. Approval asks "should this happen". A key makes a repeat harmless: at most one order per key while the tool remembers the key. An approved order can still be sent three times.
+
+        **Why.** Volume first. Half of the 300,000 daily calls are writes; assume a reviewer spends 30 seconds on each: 150,000 × 30 = 4.5 million seconds, 1,250 hours a day, about 156 people on 8 hour shifts. At that rate reviewers approve without reading, and the control is theatre.
+
+        Second, approval sits before the call. The duplicate in this incident came after the call, from a timeout and a fresh plan. A reviewer never sees a second call when the harness holds the step; without that, the reviewer sees two similar orders and may approve both.
+
+        Use each where it fits. Keep approval for irreversible actions above a value. Assume 1,500 of the 30,000 daily irreversible calls are orders over 10,000 USD: at 1 minute each that is 25 hours, about 3 people. Keys cover every write.
+
+        **Watch out for.** Approving the plan once and letting the agent run its writes freely afterwards. Bind each approval to one specific action.
+
+- id: aiscale-onboarding-agent-fails-at-step-four-of-seven
+  q: "An IT onboarding agent runs a seven-step plan per new hire. Step four, ordering a laptop, fails after the agent has created an account, assigned paid licences and added a payroll record. The agent tries to clean up from memory and disables the wrong person's account. With 400 runs a day, how should undo work?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: agent-failures
+  topics:
+    - /ai-system-design/genai-system-design/harness-engineering
+    - /system-design/patterns/saga
+    - /ai-system-design/genai-system-design/agent-reliability-and-error-recovery
+  a: |-
+    **Short answer.** The harness (the code that runs the agent loop) logs each write's intent before the call and the ids created after it. On an unrecoverable failure it, not the model, runs the inverses in reverse order. A plan check puts the laptop, cancellable only until dispatch, after every step with a clean inverse, and the welcome email, which has none, last.
+
+    **What breaks first.** Assume the plan is account, licences, payroll, laptop, mailbox, groups, welcome email; 400 runs on each of 22 working days a month; 3 percent of runs failing part-way with about 3 systems already changed; licences of 30 USD a month per hire; a failed run started again from step one for the same hire, leaving its first account and seat behind; and a failure handler that tells the model "roll back what you did".
+
+    - Failed runs: 400 × 0.03 = 12 a day, about 36 changed objects.
+    - The model's undo searched by name, found another employee with the same name and disabled that account. Payroll was never touched.
+    - Leftovers: up to 12 × 22 = 264 new orphaned seats a month, each month's batch billing 264 × 30 = 7,920 USD a month.
+
+    **Root cause.** The model decided the undo at failure time from its context, with no record of the objects created, and a name search stood in for an id. Nothing fixed the order of the undo, and the plan put the laptop, whose undo ends at dispatch, ahead of steps that can still fail.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Compensation log kept by the harness (a saga: steps that each have an undo) | Each write tool is registered with its inverse. The intent carries the step's key, which also tags the new object. A crash between call and ids leaves an intent with no ids; the next worker looks the object up by key before going on. On an unrecoverable failure it runs the log backwards, here payroll, licences, account. Inverses are idempotent (safe to run twice); one that keeps failing goes to a person. | Every write tool needs an inverse and a lookup by key, and some inverses are approximate: payroll may allow "mark inactive", not delete. Other systems see the half-done state. |
+    | Forward recovery | Keep steps 1 to 3 and fix step 4: retry, pick another laptop, or have a person fix the address. | The hire sits half-provisioned for hours or days with licences billing. A cancelled hire needs undo anyway. |
+
+    **What I would pick.** Both, in order: forward recovery for fixable errors, up to 24 hours or the start date if sooner, then compensation from the log. Waiting a day costs about 30 ÷ 30 = 1 USD of licence per run; undo and redo cost 6 calls here and a new account id. The log comes first, because a cancelled hire cannot be recovered forward. It gives up some freedom in ordering steps.
+
+    **How you would see it in production.** Metric: partly applied runs by age, failing inverses, runs paused per dependency, and a nightly reconciliation of run-tagged objects against completed, running and compensating runs. Threshold: any partly applied run older than 26 hours (the 24 hour deadline plus 2 hours to compensate); any inverse failed 3 times; any tagged object with no such run; over 20 runs paused on one dependency, more than a normal day's 12 failures. Alert: "onboarding agent: 7 runs partly applied over 26 h; 2 licence releases failing; 19 orphan licences".
+
+    **What sets a senior answer apart.**
+
+    - Lets the model propose retry or undo; the harness runs the undo from the log.
+    - Prefers a gentle inverse (disable the account, delete it 30 days later) and reads current state before undoing.
+
+    **Watch out for.** Asking the model to clean up at failure time, or undoing by search. Undo by stored id only.
+  followUps:
+    # probe: bottleneck
+    - q: "The laptop vendor's API is down for two hours and 300 runs fail at the laptop step. What goes wrong with compensate-on-failure?"
+      level: Senior
+      a: |-
+        **Short answer.** It undoes 300 hires that only needed to wait, then redoes them. Classify the error first: a dependency outage pauses runs at the laptop step, and only a permanent error or the 24 hour deadline triggers compensation.
+
+        **Why.** Assume a Monday start-date batch, so 300 runs reach the laptop step during the outage, each with 5 earlier steps done. Compensate-on-failure sends 300 × 5 = 1,500 undo calls in those 2 hours, then 1,500 redo calls when the vendor returns. The redo creates new account ids and payroll records, so some hires get a second username and payroll sees a leaver and a joiner on one day.
+
+        Waiting costs little: 300 seats × 30 USD ÷ 730 hours in a month × 2 hours ≈ 25 USD of licences.
+
+        So the harness maps errors to classes. Vendor timeouts and server errors are transient: pause and retry with backoff. "Address invalid" needs a person. "Hire cancelled" is permanent: compensate now. Compensation is rate-limited too, so runs that reach the deadline together undo at a set pace.
+
+        **Watch out for.** A per-run retry limit that counts the outage as 3 failures, then compensates. Count it once, at the dependency, with a circuit breaker (a switch that stops calls to a failing dependency) that pauses every run waiting on that vendor.
+    # probe: failure
+    - q: "The worker dies half-way through compensation. What state is the hire in, and how does it finish?"
+      level: Senior
+      a: |-
+        **Short answer.** Half undone: payroll removed, licence release unconfirmed, account live. Each log entry has a status, so the next worker resumes at the first entry not marked done.
+
+        **Why.** Assume a 60 second worker lease (a claim on the run that lapses without a heartbeat); each claim gets a higher number, and log writes carrying an older one are refused.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | t = 0 | Payroll record removed; entry marked done | IT portal: run "undoing" |
+        | t = 1 s | Release sent for licence assignment A-77; worker dies at 2 s before marking it done | Same |
+        | t = 60 s | Lease expires; another worker takes the run | Same |
+        | t = 61 s | Repeats release of A-77: already gone, no change | Same |
+        | t = 62 s | Account disabled; run marked compensated | Run "cancelled, cleaned up" |
+
+        The repeat is safe because the inverse names assignment A-77; "free one seat of this product" could free another hire's seat.
+
+        **Watch out for.** Marking an entry done before its call. A crash then skips the release, and the seat bills every month with nothing pointing at it.
+    # probe: correctness
+    - q: "The welcome email went out before a later step failed. What now, and how do you stop it happening?"
+      level: Senior
+      a: |-
+        **Short answer.** An email cannot be unsent. The only compensation is another message, which is a business decision for HR, not something the harness does on its own. Prevent it with a plan check that runs on every plan the model produces, re-plans included.
+
+        **Why.** The email is step 7, so it went early only because the model reordered the plan during a re-plan. The check therefore runs on each new plan and enforces one order: steps with a clean inverse; then the laptop, whose inverse ends at dispatch; then steps with no inverse that are retried until they succeed, such as the email. The email goes out under a key like any irreversible write, so a timed-out send is looked up, not repeated.
+
+        Queue the follow-up message for HR with the facts: what was sent, to whom, and which step failed. Wording, sender and timing are their call.
+
+        Undo also needs a state check. Before running an inverse, read the object's current state. If HR has since edited the account, for example because the hire started anyway through a manual path, stop and ask instead of disabling it.
+
+        **Watch out for.** Letting the agent send a "please ignore" email by itself. A second automated message to a new hire is harder to explain than the first.
+    # probe: tradeoff
+    - q: "Licensing can hold a seat and payroll can save a draft. Why not reserve everything first and confirm only when all seven steps succeed?"
+      level: Mid
+      a: |-
+        **Short answer.** Use a reservation where a tool offers one, as a cheap first step: a hold or a draft is undone by releasing it, and nothing downstream acts on it. It does not replace the compensation log, because only some tools can reserve, holds expire, and confirming is itself a series of writes that can stop half-way.
+
+        **Why.** Assume no system offers a full prepare phase, so a distributed transaction is out; only licensing and payroll offer a hold, and a seat hold lasts 60 minutes. Account, laptop, mailbox and groups create real objects, so four of seven steps still need an inverse.
+
+        Holds also fight the pause rule. A run that waits 2 hours on the laptop vendor loses its seat hold after 60 minutes. On resume the harness takes it again, and if the pool ran out meanwhile, the run fails at the end. Renewing holds while paused keeps the seat from the pool like an assignment.
+
+        The model can also re-plan, so the set of holds is not known when the run starts. Each hold is logged like any other write, with its release as the inverse.
+
+        **Watch out for.** Confirming in a loop with no log. A worker that dies after confirming payroll but before licensing leaves a half-confirmed run, and nothing records which half.
+
+- id: aiscale-deploy-kills-agent-run-at-minute-31
+  q: "A finance-close agent runs for about 40 minutes and 60 steps. You deploy four times a day, and each deploy restarts the workers with 300 runs in flight. A run killed at minute 31 starts again from step one and repeats journal postings it had already made. Design it so a kill costs one step, not the run."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: agent-failures
+  topics:
+    - /ai-system-design/genai-system-design/state-persistence-retrieval
+    - /system-design/patterns/workflows-and-job-scheduling
+    - /ai-system-design/genai-system-design/human-in-the-loop-and-approvals
+  refs:
+    - title: "Anthropic engineering: how we built our multi-agent research system"
+      url: "https://www.anthropic.com/engineering/multi-agent-research-system"
+  a: |-
+    **Short answer.** Durable execution: record each step's result, including the model's output, before the next step starts. A new worker replays the recorded steps without calling the model or the tools again, and reruns only the tool call that was in flight, from the request and idempotency key stored before it began.
+
+    **What breaks first.** Assume 300 runs in flight at all hours; about 2 million input tokens per run, spread evenly over its 60 steps; one step every 40 seconds; state held only in worker memory; a 30 second grace period before each deploy kills a worker; and a further 1 percent of runs lost to crashes and reclaimed machines.
+
+    - Runs a day: 300 × (1,440 ÷ 40) = 10,800.
+    - Killed by deploys: 4 × 300 = 1,200 a day, 11 percent of runs; by crashes: 10,800 × 0.01 = 108.
+    - A kill lands on average half way, so each loses 20 minutes and about 1 million tokens: 1,200 × 1 million = 1.2 billion tokens a day spent twice.
+
+    The run killed at minute 31 was at step 47 (47 × 40 s ≈ 31 minutes). From step one it repeats every journal posting among steps 1 to 46.
+
+    **Root cause.** Progress existed only in the worker's memory, so the unit of loss is the whole run. Nothing recorded which steps had finished or what they returned, so a restart asks the model again, which may now plan differently.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Durable execution, checkpoint after every step | The model's decision is one recorded event, the tool call the next. Before a side effect, store its key and the exact request as pending. On resume, finished steps return recorded results; the pending call is looked up by key and, if unknown, resent from the stored request. Workers hold a lease renewed by heartbeat; each claim gets a higher number, and every checkpoint write must carry it, so a worker that lost the lease cannot record a step. | One write per step: assume 100 KB, so 6 MB a run, and 10 to 20 ms a step, about 1 second per 40 minute run. Code between recorded steps must be deterministic. Pin code versions per run. |
+    | Drain instead of kill (keep the old version running until its runs finish) | Old workers stop taking runs and finish theirs, up to 40 minutes, while new runs start on the new version. | Covers deploys only; crashed runs still restart from zero. Two versions overlap 40 minutes per deploy, needing extra capacity. A run paused for days cannot drain. |
+
+    **What I would pick.** Durable execution. Draining removes 1,200 of 1,308 kills a day, but the other 108 still repost entries, and one reposted journal entry is too many. A run waiting for an approval must also survive days. Keep version pinning, so a resumed run meets code it understands. It costs a little step latency and demands determinism.
+
+    **How you would see it in production.** Metric: runs restarted from step one, resume success ratio, executions per side-effect key, and time since the last checkpoint or heartbeat for running, unpaused runs (normal 40 s). Threshold: any restart from step one; resume success under 99 percent per deploy; checkpoint age above 5 minutes; any key executed twice. Alert: "finance-close: 212 runs restarted from step 1 after deploy 14:02; 9 journal keys executed twice".
+
+    **What sets a senior answer apart.**
+
+    - Replays recorded model outputs and never asks the model again, because a new answer may contradict postings already made.
+    - Knows the in-flight call runs at least once, so its key and request must be durable first.
+
+    **Watch out for.** Saving only the message history, or a checkpoint every ten minutes. Neither records whether the tool call in flight happened, and the second still loses 5 minutes on average.
+  followUps:
+    # probe: bottleneck
+    - q: "Concurrency grows ten times to 3,000 runs. What does the checkpoint store have to handle?"
+      level: Senior
+      a: |-
+        **Short answer.** Volume, if every step rewrites the full state, and a read burst after each deploy. Store one small event per step, put large context in object storage, and set retention.
+
+        **Why.** One step per 40 seconds per run: 3,000 ÷ 40 = 75 writes a second. At 100 KB of full state each, that is 7.5 MB a second, 7.5 × 86,400 ≈ 650 GB a day, about 20 TB if kept 30 days.
+
+        Assume instead a step's own output and tool result average 5 KB, with large documents stored once in object storage and referenced by id: 75 × 5 KB = 375 KB a second, about 32 GB a day.
+
+        The second load is the deploy. All 3,000 runs resume within about a minute, and each reads its history: at most 60 events × 5 KB = 300 KB, so up to 3,000 × 300 KB = 900 MB in 60 seconds, 15 MB a second, about half that on average. Each resume also fetches its referenced documents from object storage, the bigger read. Size reads for the burst, and stagger worker restarts so it spreads.
+
+        **Watch out for.** Keeping the context in the event. A step that writes the whole 100 KB context brings back the full-state cost under another name.
+    # probe: failure
+    - q: "Walk through the kill at minute 31 under the new design. How much is lost?"
+      level: Senior
+      a: |-
+        **Short answer.** At most one step, about 33,000 tokens (2 million ÷ 60), not 1 million. With 40 second steps and a 30 second grace, 30 ÷ 40 = 75 percent of steps in flight finish, so about 225 of 300 runs lose nothing.
+
+        **Why.** Assume a 30 second lease and a ledger that keeps keys. Step 47's entry, K and the request are already stored.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | t = 0 | Stop signal; post for K in flight | Run "in progress" |
+        | t = 30 s | Worker records "stopped at 47, K pending", releases the lease; killed | Same |
+        | t = 31 s | New worker claims the run, replays steps 1 to 46, no model calls | Same |
+        | t = 33 s | Lookup finds K posted; step 48 starts | Run continues |
+
+        If the ledger does not know K, the worker posts the stored request under K, without asking the model again. A worker killed without warning keeps its lease until 30 s after its last heartbeat.
+
+        **Watch out for.** Replays that call the model "to rebuild context". That spends the 1 million tokens again and may contradict postings already made.
+    # probe: correctness
+    - q: "The run paused at step 47 for a controller's approval and resumes three days later. What must happen before the entry is posted?"
+      level: Senior
+      a: |-
+        **Short answer.** Treat the approval as valid only for the exact entry and data the controller saw, confirm both are unchanged, and re-check the facts at the moment of posting.
+
+        **Why.** In three days someone can post the entry by hand, close the period or update a rate.
+
+        - **Bind.** The approval stores a hash of the exact action (account, amount, period) and the version of the data shown. On resume the harness recomputes both; if either differs, the approval is void and the controller sees the new figures.
+        - **Expire.** Assume approvals last 24 hours once granted; if posting slips past that, ask again.
+        - **Re-check at write.** Post only if the period is still open and no entry for this source document exists. A conditional post, where the ledger offers one, refuses otherwise; a check then a post leaves a gap, so also post under a key built from the source document.
+        - **Repeat before the pause.** At least one framework documents that a paused step restarts from its beginning on resume, so code in step 47 before the pause runs twice. Put side effects after the approval or in their own step.
+
+        **Watch out for.** Storing "approved: yes" on the run. It approves whatever the run does next, including an entry the model rebuilt from different data.
+    # probe: tradeoff
+    - q: "Why not split the 40-minute run into ten 4-minute jobs instead?"
+      level: Mid
+      a: |-
+        **Short answer.** It shrinks the loss per kill to 2 minutes on average and 4 at worst with little new machinery, and it makes draining possible. It does not remove the need for checkpoints and keys, so use it as a complement.
+
+        **Why.** The hand-off between jobs is a checkpoint under another name: job 6 must know exactly what job 5 posted, including the posting that was in flight when job 5 died. Side effects still need keys stored before the call.
+
+        Each job also rebuilds its working context. Assume a 40,000-token hand-off summary: 10 jobs have 9 hand-offs, so 9 × 40,000 = 360,000 extra input tokens a run, 18 percent on top of 2 million, less whatever history each fresh job no longer carries; measure it.
+
+        The gain is at deploy time, but not with today's 30 second grace: only a job with under 30 seconds left finishes, 30 ÷ 240 = 12.5 percent. Raise the grace to about 4 minutes and every job in flight finishes, while each deploy takes up to 4 minutes longer. A 40-minute run cannot drain that way. Crashes and long approval pauses still need per-step records.
+
+        **Watch out for.** Splitting at arbitrary step counts. Cut where the state is small and no side effect is half done.
+
+- id: aiscale-200-agents-overwrite-shared-account-memory
+  q: "200 sales agents share one memory document per customer account. Each agent reads the summary, spends about 20 seconds having a model merge in new facts, and writes the whole document back. On busy accounts facts keep disappearing, such as a customer's request to pause a renewal. Why, and how should shared memory be written?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: agent-failures
+  topics:
+    - /ai-system-design/genai-system-design/agent-memory
+    - /system-design/patterns/concurrency-and-locking
+    - /ai-system-design/genai-system-design/multi-agent-systems
+  a: |-
+    **Short answer.** Stop rewriting the shared document. Agents append small typed facts to a per-account log, and one consolidator per account folds them into the summary, so no write can erase another.
+
+    **What breaks first.** Assume no version check on write, a merge of about 20 seconds and 6,000 tokens, and 50 hot accounts at quarter end that get 4 updates a minute each, arriving at random (a Poisson process).
+
+    An update is lost when another agent starts an update during its 20 second read-to-write window: that agent writes later, from a copy without the new fact. The chance of at least one such start is 1 − e^(−4 × 20 ÷ 60) = 1 − e^(−1.33) = 74 percent. About three of four updates on a hot account vanish, with no error anywhere: 50 × 4 × 0.74 ≈ 150 lost facts a minute. A cold account with one update an hour loses 1 − e^(−20 ÷ 3,600) ≈ 0.6 percent, which is why testing looked fine.
+
+    **Root cause.** A read-modify-write with no version check, where the modify step is a 20 second model call. The document is both the record of facts and their summary, so losing a write loses the fact itself.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Versioned writes with retry | Each document carries a version. A write succeeds only if the version is unchanged since the read; otherwise the agent reads again and repeats the merge. | Nothing is lost silently, but successful writes are a full merge apart, since each winner reads after the last write, so an account commits at most 60 ÷ 20 = 3 updates a minute. 4 arrive: the backlog grows by at least 1 a minute, and every waiting agent spends 6,000 tokens on each failed try. |
+    | Append-only facts, one consolidator per account | Agents append facts (id, source, time, field, value) to a per-account log; appends never conflict, and the id (run id plus step id) makes a retried append a no-op. One consolidator owns each account and folds every pending fact into the summary in one pass, with merge rules per field. The summary records the log offset it includes; readers take the summary plus the unmerged tail. | The summary lags by 20 to 40 seconds (the merge in progress, then one more). Needs a fact schema, merge rules and log compaction. One owner fits 60 ÷ 20 = 3 merges a minute against 4 facts, so each merge takes everything pending. |
+
+    **What I would pick.** Append-only facts with a consolidator for shared, hot memory. Facts are never lost from the log, and the summary can be rebuilt from the last snapshot plus the log; a merge can still leave a fact out of the summary, which the audit catches. Tokens fall too: at most 3 × 6,000 = 18,000 a minute per hot account, where versioned retries spend many times more and keep growing. Versioned writes stay right for an agent's private memory and for cold accounts, where conflicts are under 1 percent. Readers must add the tail, since the summary alone is up to 40 seconds old.
+
+    **How you would see it in production.** Metric: consolidator lag per account, and a sampled audit that each appended fact appears in the summary, or is flagged as a conflict, 5 minutes later. Normal lag is 20 to 40 seconds. Threshold: lag above 2 minutes on any account for 5 minutes; any audited fact missing. Alert: "account memory: acct-2291 consolidator lag 6 min; 14 audited facts missing from summaries today".
+
+    **What sets a senior answer apart.**
+
+    - Computes the collision chance from rate × window instead of guessing.
+    - Separates facts from summaries and keeps each fact's source and time.
+
+    **Watch out for.** "Last write wins is fine, memory is fuzzy anyway": the lost fact here is a request to pause a renewal.
+  followUps:
+    # probe: bottleneck
+    - q: "The fleet grows to 2,000 agents and hot accounts get 40 facts a minute. What fails next?"
+      level: Senior
+      a: |-
+        **Short answer.** Appends are fine. Next come the consolidator, as each merge folds far more facts, and the readers, as 2,000 agents re-read a growing summary every step. Split the summary into owned sections and give agents only the ones they need.
+
+        **Why.** At 40 facts a minute and 3 merges a minute, each merge folds 40 ÷ 3 ≈ 13 facts. Bigger merges take longer, and past 20 seconds lag grows. Three sections (contacts, deals, risks) with their own consolidators each merge about 13 ÷ 3 ≈ 4 to 5 facts.
+
+        Assume a 30 KB summary, about 7,500 tokens, read once per step, a step every 20 seconds: 2,000 ÷ 20 = 100 reads a second, 100 × 7,500 = 750,000 input tokens a second. Merges on 50 hot accounts cost 50 × 3 × 6,000 = 900,000 tokens a minute, 15,000 a second: reads cost 50 times more. Reading only the section an agent needs, a third of the summary, cuts reads to about 250,000.
+
+        **Watch out for.** Expecting a cache to fix the token bill. A cache keyed by version saves storage reads only. If the provider discounts a repeated prompt prefix, that helps only while the summary is unchanged; a hot summary changes about every 20 seconds, so most reads miss. Send fewer tokens instead.
+    # probe: failure
+    - q: "The consolidator for an account dies in the middle of a merge. Is anything lost?"
+      level: Mid
+      a: |-
+        **Short answer.** No. The facts are in the log; only the summary is late, by about a minute, and agents read the summary plus the unmerged tail meanwhile.
+
+        **Why.** Assume a 30 second ownership lease, last renewed at second 8.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | t = 0 | Merge starts; the summary says offset 120 | Agents see summary plus tail |
+        | t = 8 s | Consolidator dies | Same; the tail grows |
+        | t = 38 s | Lease expires; another consolidator takes over and reads offset 120 | Same |
+        | t = 38 to 58 s | It merges facts 121 onward, including new ones | Same |
+        | t = 58 s | Summary written with the new offset | Tail shrinks |
+
+        The stored offset makes the repeat safe: facts up to 120 are not merged twice.
+
+        **Watch out for.** A consolidator that lost its lease, for example to a network cut, while its model call ran, and writes its stale merge when the call returns. Write the summary and its offset in one write, conditional on the offset it read: a write based on offset 120 is refused once the summary records a later one.
+    # probe: correctness
+    - q: "Two agents append contradictory facts: renewal on 1 March and renewal on 15 March. What does the merge do?"
+      level: Senior
+      a: |-
+        **Short answer.** It must not pick one silently. A later statement replaces an earlier one only if it comes from the same or a higher-ranked source; a later statement from a lower-ranked source raises a dispute for a person.
+
+        **Why.**
+
+        - **Event time, not write time.** Each fact records when it was said and when it was written. An agent working through an old email can append "1 March" after another wrote "15 March" from a newer call. Order by when it was said.
+        - **Source rank.** The CRM tool outranks call notes, which outrank a model's inference. Rank alone would let an old CRM value beat the customer's newer word for ever, so rank decides only who may overwrite.
+        - **Dispute kept in the record.** The CRM said 1 March on 2 Feb; call notes, a lower rank, say 15 March on 4 Feb. So the summary shows "renewal date disputed: 1 March (CRM, 2 Feb) or 15 March (call notes, 4 Feb)", and the account owner gets a task.
+
+        Merge rules live in code per field where they can. The model is asked to write prose from facts already decided.
+
+        **Watch out for.** A merge prompt that says "resolve any conflicts". The model picks one answer fluently, and the dispute disappears from the record.
+    # probe: tradeoff
+    - q: "Why not take a lock on the account while an agent updates it?"
+      level: Mid
+      a: |-
+        **Short answer.** The lock serialises whole 20 second updates, so a hot account takes only 3 a minute while 4 arrive. The queue never empties, and a lock that expires during a slow model call lets two writers in.
+
+        **Why.** Each holder reads, waits 20 seconds for the model and writes: 60 ÷ 20 = 3 updates a minute. With 4 arriving, the queue grows by 1 a minute through quarter end. After an hour 60 agents are waiting, the newest for 20 minutes. A resource asked for more than its capacity never drains.
+
+        The lock also needs a timeout in case a holder dies; assume 30 seconds. A model call that takes 35 seconds outlives it, a second agent takes the lock, and both write. Stopping that needs fencing tokens: a number that grows with each grant and that the store checks on every write.
+
+        A consolidator gives the same serial order with no client holding anything, and it batches: one merge takes everything pending, so 3 merges a minute cover 4 facts.
+
+        **Watch out for.** Raising the lock timeout to cover slow calls. A dead holder then blocks the account for that long.
+
+- id: aiscale-orchestrator-waits-for-slowest-of-20-subagents
+  q: "A research agent fans out to 20 sub-agents and waits for all of them before writing its answer. Each sub-agent has a median of 40 seconds and a p95 of 120 seconds. Users were promised three minutes, yet nearly one run in five takes over five. Explain the numbers and fix the fan-out."
+  level: Mid
+  category: ai-systems-at-scale
+  subcategory: agent-failures
+  topics:
+    - /ai-system-design/genai-system-design/multi-agent-systems
+    - /system-design/patterns/tail-latency-and-degradation
+    - /ai-system-design/genai-system-design/cost-tracking-attribution
+  refs:
+    - title: "Anthropic engineering: how we built our multi-agent research system"
+      url: "https://www.anthropic.com/engineering/multi-agent-research-system"
+  a: |-
+    **Short answer.** Give the fan-out a deadline and write with what has arrived. The lead waits for all 20 sub-agents or 120 seconds, whichever comes first, names the missing branches, and attaches late results as an addendum. Target: every run answers within three minutes, with 19 of 20 branches on average.
+
+    **What breaks first.** Assume 5,000 runs a day; latencies are independent; the lead writes for 30 seconds after the last report. Assume the tail past p95 has two parts: about 1 branch in 100 is stuck (a hung tool, say) and runs past 300 seconds, and the share of other branches still running halves every 30 seconds after 120 (4 percent at 120, 2 at 150).
+
+    - All 20 inside 120 seconds: 0.95^20 = 36 percent. So 64 percent of runs wait longer.
+    - A branch passes 150 seconds with chance 2 + 1 = 3 percent, so 1 − 0.97^20 = 46 percent of runs take over 150 + 30 = 180 seconds and break the promise.
+    - A stuck branch: 1 − 0.99^20 = 18 percent of runs take over 300 + 30 = 330 seconds. With slow normal branches added, about one in five pass five minutes.
+
+    **Root cause.** Waiting for all of N turns each sub-agent's rare tail into the run's normal case. Nothing bounds a sub-agent except its own completion, and the lead cannot write until the last one reports.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Deadline and partial results | The fan-out gets 120 seconds; the lead writes when all 20 report or at the deadline, so a run takes at most 120 + 30 = 150 seconds. Stragglers are cancelled between tool calls, never during a write, or finish in the background and send an addendum. Interim notes let a cut branch still contribute. | On average 20 × 5 percent = 1 branch is unfinished at the deadline, and 64 percent of runs miss at least one. The slow branch is often the hard question, so the gap is biased. The 5 percent of branches cut are the longest-running, so they hold more than 5 percent of tokens; interim notes recover part. |
+    | Re-dispatch stragglers | At 90 seconds, start a second copy of any sub-agent still running and take whichever finishes first. | Assume slowness follows the question, so the copy is slow too; measure it. A copy started at 90 seconds also has 30 left, less than the 40 second median. Assume 90 seconds is about the p90: 2 copies a run, about 10 percent more tokens, and repeated tool side effects. |
+
+    **What I would pick.** The deadline. It bounds every run at 150 seconds, with 30 to spare. A later deadline buys little: at 150 seconds complete runs rise only from 36 to 0.97^20 = 54 percent with no margin left, and the 18 percent of runs with a stuck branch cannot be waited for. Add re-dispatch only for a sub-agent whose heartbeat has stopped. A compliance check that must be complete should wait, with an honest estimate. The pick gives up about one branch per run.
+
+    **How you would see it in production.** Metric: share of runs that reach the deadline (normal 64 percent), and branches missing per run by branch type. Normal: 1 missing per run, about 5 percent per branch type. Threshold: average above 2 per run for 15 minutes, or one branch type missing in over 30 percent of runs. Alert: "research agent: 2.6 branches missing per run over 15 min; regulatory-filings missing in 41 percent of runs".
+
+    **What sets a senior answer apart.**
+
+    - Does the arithmetic of the slowest of N instead of quoting the sub-agent median.
+    - Asks why stragglers are slow before choosing a remedy.
+
+    **Watch out for.** Waiting for everything "for completeness", or raising the sub-agent timeout. Both keep the run tied to its slowest member.
+  followUps:
+    # probe: bottleneck
+    - q: "A vague question makes the lead plan 200 sub-agents instead of 20, and some branches loop on a search tool. What stops one run from eating the budget, and what does the user see at the limit?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/rate-limiting-throttling]
+      a: |-
+        **Short answer.** A per-run budget the harness enforces: at most 20 branches, 15 steps and 150,000 tokens a branch, and a money cap. At a limit a branch hands back its notes, and the lead writes with what it has.
+
+        **Why.** Assume a normal branch takes 8 steps and 100,000 tokens, at 3 USD per million. A normal run is 20 × 100,000 = 2 million tokens, 6 USD; the 200-branch plan is 20 million, 60 USD, before any loop. With the caps no run passes 20 × 150,000 = 3 million tokens, 9 USD; set the money cap there.
+
+        Steps catch a loop of short search calls that stays under the token cap for a long time; 15 is about twice normal.
+
+        A run cap and a tenant cap protect different things. The tenant cap counts the sum: a runaway run shows only after spending the tenant's day, stalling its other users. The run cap bounds one click, which can become 200 model sessions. At least one agent SDK documents that its money budget is a client-side estimate that can pass the limit; meter at the gateway too.
+
+        **Watch out for.** Failing the run at the cap: it throws away work already paid for. Return the partial answer, name what was cut, and offer the user a new budget.
+    # probe: failure
+    - q: "One sub-agent's worker dies at second 60. How does the lead tell dead from slow, and what does it do?"
+      level: Mid
+      a: |-
+        **Short answer.** Heartbeats every 10 seconds; three missed in a row means dead. A slow branch keeps beating and keeps its place until the deadline; a dead one is marked within 30 seconds.
+
+        **Why.**
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | t = 60 s | Worker dies just after a heartbeat | 20 branches running |
+        | t = 70, 80 s | Heartbeats missed | Same |
+        | t = 90 s | Third miss: marked dead. 30 s left, under the 40 s median: no fresh restart for this answer (a background one only for an addendum); a short resume if interim notes exist | "1 branch failed" |
+        | t = 120 s | Deadline: lead writes with 19 branches, naming the missing one | "Writing" |
+        | t = 150 s | Answer delivered | Answer with the gap listed |
+
+        If the other 19 had finished by 70 seconds, marking the dead branch lets the lead write at 90 seconds, not at the deadline.
+
+        **Watch out for.** A heartbeat sent by a background thread that keeps beating while the agent loop is stuck. Tie it to progress, such as a new step, so a hung branch also counts as dead.
+    # probe: correctness
+    - q: "The lead writes its answer with two branches missing. How can that answer be wrong, not only incomplete?"
+      level: Senior
+      a: |-
+        **Short answer.** The lead reads absence as evidence. If the competitor-risk branch never reported, "no risks found for competitor X" is false. Every claim must carry the branch it came from, and missing branches must be named in the answer.
+
+        **Why.** A model asked to summarise 18 reports writes about what is there. It does not know that two topics were assigned and never covered, so it fills the gap with confident negatives or skips the topic without a word. The reader cannot tell "checked, nothing found" from "never checked".
+
+        - **Claims carry branch ids.** The lead's prompt lists the branch plan with each branch's status, and the answer cites branch ids, so a claim about a missing branch is easy to catch.
+        - **Missing branches are named** at the top: "Not covered: competitor X risks, regulatory filings."
+        - **Late results arrive as a versioned addendum**, never a silent edit, so a reader who acted on version 1 can see what changed.
+        - **Copies are de-duplicated by branch id**, so a re-dispatched branch cannot be counted as two sources that agree.
+
+        **Watch out for.** Hiding the gap to make the answer read well. A tidy answer with a silent hole is worse than a marked one.
+    # probe: tradeoff
+    - q: "Why not use 5 larger sub-agents instead of 20?"
+      level: Mid
+      a: |-
+        **Short answer.** The formula improves but the branches get slower. Fewer branches give the tail fewer chances, yet each branch does four times the work, so its own latency grows. Width is a trade between tail latency, context and token cost.
+
+        **Why.** If each branch kept the old latency, 0.95^5 = 77 percent of runs would have every branch inside its p95, against 36 percent with 20. That condition does not hold. A branch covering four topics does more steps one after another; if they run in sequence its median is near 4 × 40 = 160 seconds, already past the 120 second deadline.
+
+        Context suffers too. Each branch holds four topics' material, about 400,000 tokens of reading instead of 100,000, so it compacts (summarises its own context to fit) or forgets more. Total tokens stay about the same, but parallel speed-up shrinks from 20 to 5.
+
+        Choose width by measuring the latency curve at each branch size, then apply the 0.95^N arithmetic to the measured p95, not the old one.
+
+        **Watch out for.** Going the other way to 50 tiny branches. 0.95^50 = 8 percent, so almost every run hits the deadline, and the lead must read 50 reports.
