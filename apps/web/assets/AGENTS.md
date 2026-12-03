@@ -120,8 +120,12 @@ regenerated files. No evidence, no file: ask the owner.
 - **Premium assets** (`access: premium`) never reach `public/`; for now they render a Pro placeholder linking to
   `/pricing`. A gated `/api/assets/*` route comes with the paywall.
 - Every image and diagram needs `alt`. Third-party files need a `source:` key that exists in `LICENSES.yaml`
-  (with attribution and trademark text when required); the attributions page is generated from it. Remove a
-  `LICENSES.yaml` entry once no asset uses it.
+  (with attribution and trademark text when required). `/legal/attributions` is generated from `LICENSES.yaml` at
+  build time (`apps/web/src/features/pages/attributions.ts`), so a new font or browser-side library goes in the
+  register too, with its full licence text under `apps/web/licenses/` as `licenseFile` when the licence asks for
+  it (OFL fonts, Apache-2.0). Remove a `LICENSES.yaml` entry once nothing uses it.
+- Excalidraw: no diagram uses it yet, so it has no register entry. The first exported Excalidraw diagram embeds
+  Excalifont: add `excalidraw` (MIT) and `excalifont` (OFL-1.1, with its licence text) in the same PR.
 - Size limits: images ≤ 1 MB, SVG ≤ 200 KB; bigger files belong in `remote.yaml` (R2, not set up yet).
 - SVG ids are made unique per diagram on build so inlined SVGs don't collide (gradient ids in logos did).
 - **Mermaid number rounding:** rendered SVG geometry is rounded to 2 decimals by `roundNumbers()` in

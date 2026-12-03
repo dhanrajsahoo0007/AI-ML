@@ -13,6 +13,9 @@ security, pricing FAQ), fills in business placeholders, and renders them in a co
 - `site-page.tsx`: `<SitePage>`, the layout for legal, contact and security; marks the page `data-copy-ok="page"`.
   `/pricing` has its own layout (also `data-copy-ok="page"`) and loads `pricing-faq` with `loadPageDoc`.
 - `placeholders.ts`: `resolvePlaceholders(source, values)`, `placeholderKeys(source)`.
+- `attributions.ts`: `attributionsMarkdown(licenses, readLicenseFile)`, the list `loadPageDoc` appends to the intro
+  of the attributions page (`apps/web/content/pages/legal/attributions.mdx`): every entry of `apps/web/assets/LICENSES.yaml` with link, licence, copyright,
+  attribution, trademarks, changes and the full `licenseFile` text. Check G-IP-02 fails if the loader stops calling it.
 - `billing-period.client.tsx`: `<BillingPeriod>`, the monthly/yearly switch on the pricing page (sets
   `data-period`; prices are server-rendered and shown with CSS variants).
 - `region-switcher.client.tsx`: `<RegionSwitcher countries>`, "Show prices for" on the pricing page: a select and

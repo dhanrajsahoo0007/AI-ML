@@ -1,10 +1,13 @@
 # Third-party sources used by the site, one entry per pack or source (plan §5.6).
 # Validated by src/lib/asset-schema.ts (licensesSchema). An asset whose sidecar says `source: <key>` must
-# use a key from this file; `original` means we made it. The /legal/attributions page can be generated
-# from this file: `attribution` is the text to show, `trademarks` an extra notice where one applies.
+# use a key from this file; `original` means we made it. The /legal/attributions page is generated from this
+# file at build time (src/features/pages/attributions.ts): every entry is listed with its name, link, licence,
+# copyright line, `attribution` text and `trademarks` notice, and the full text of its `licenseFile`. Fonts and
+# libraries that ship to browsers are recorded here too, not only asset sources. Check G-IP-02 keeps the two in step.
 #
 # Fields: name, url, license (SPDX id), licenseUrl, copyright, package + version (when it comes from npm),
-# usedFor, attributionRequired, attribution, trademarks, changes, licenseFile (full text kept in the repo).
+# usedFor, attributionRequired, attribution, trademarks, changes, licenseFile (full text kept in the repo, path
+# relative to apps/web).
 
 lobehub-icons:
   name: LobeHub Icons
@@ -27,9 +30,8 @@ lobehub-icons:
     THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
   trademarks: &logo-trademarks >-
     Company and product names and logos are trademarks of their respective owners. They are used only to
-    identify the companies where questions were publicly reported to be asked, the products a case study
-    discusses and the technologies a design names, and do not imply any affiliation with or endorsement
-    of the site.
+    identify the companies an interview question is tagged with, the products a case study discusses and the
+    technologies a design names, and do not imply any affiliation with or endorsement of the site.
 
 simple-icons:
   name: Simple Icons
@@ -47,6 +49,7 @@ lucide:
   name: Lucide
   url: https://lucide.dev
   package: lucide-react
+  version: 0.487.0
   license: ISC
   licenseUrl: https://github.com/lucide-icons/lucide/blob/main/LICENSE
   copyright: Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
@@ -65,17 +68,6 @@ mermaid:
   attributionRequired: false
   attribution: Diagrams rendered with Mermaid (MIT).
 
-excalidraw:
-  name: Excalidraw
-  url: https://excalidraw.com
-  package: "@excalidraw/utils"
-  license: MIT
-  licenseUrl: https://github.com/excalidraw/excalidraw/blob/master/LICENSE
-  copyright: Copyright (c) 2020 Excalidraw
-  usedFor: [exporting assets/diagrams/excalidraw to SVG and PNG at build time, Excalifont in exported diagrams]
-  attributionRequired: false
-  attribution: Some diagrams drawn with Excalidraw (MIT).
-
 excalidraw-libraries:
   name: Excalidraw libraries
   url: https://github.com/excalidraw/excalidraw-libraries
@@ -83,12 +75,14 @@ excalidraw-libraries:
   licenseUrl: https://github.com/excalidraw/excalidraw-libraries/blob/main/LICENSE
   copyright: Copyright (c) 2020 Excalidraw
   usedFor:
-    - "design/excalidraw-libraries: Software Architecture (Youri Tjang), Software Logos (drwnio.polyrand.net),
-      Architecture diagram components (Anna Pastushko), Database (Stefan Oehrli), Technology Logos (Matthias Haeussler)"
+    - "apps/web/design/excalidraw-libraries (in the repository, not on the site): Software Architecture (Youri Tjang),
+      Software Logos (drwnio.polyrand.net), Architecture diagram components (Anna Pastushko), Database (Stefan Oehrli),
+      Technology Logos (Matthias Haeussler), kept as sketch references for our own diagrams"
   attributionRequired: true
   attribution: >-
-    Diagram shapes from the Excalidraw libraries by Youri Tjang, drwnio.polyrand.net, Anna Pastushko,
-    Stefan Oehrli and Matthias Haeussler, MIT License, Copyright (c) 2020 Excalidraw.
+    Our repository keeps the Excalidraw libraries by Youri Tjang, drwnio.polyrand.net, Anna Pastushko,
+    Stefan Oehrli and Matthias Haeussler (MIT License, Copyright (c) 2020 Excalidraw) as sketch references.
+    The diagrams on the site are drawn in our own diagram engine and do not reuse their shapes.
   trademarks: >-
     Product logos drawn in these libraries are trademarks of their owners and are used only to name the
     technology in a diagram.
@@ -150,3 +144,205 @@ brand-pinecone:
   changes: >-
     Unaltered artwork. Style-sheet classes written as equivalent fill attributes (renders identically). Shown at
     24 px or larger, the guidelines' minimum.
+
+# Fonts served to every browser (next/font self-hosts them from the site's own origin).
+
+inter:
+  name: Inter
+  url: https://rsms.me/inter/
+  license: OFL-1.1
+  licenseUrl: https://github.com/rsms/inter/blob/master/LICENSE.txt
+  licenseFile: licenses/inter-OFL-1.1.txt
+  copyright: Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+  usedFor:
+    - body text and headings (src/app/layout.tsx, next/font)
+    - labels in diagrams rendered at build time, Open Graph images and newsletter covers (@fontsource packages)
+  attributionRequired: true
+  attribution: Inter, by The Inter Project Authors, SIL Open Font License 1.1.
+
+jetbrains-mono:
+  name: JetBrains Mono
+  url: https://www.jetbrains.com/lp/mono/
+  license: OFL-1.1
+  licenseUrl: https://github.com/JetBrains/JetBrainsMono/blob/master/OFL.txt
+  licenseFile: licenses/jetbrains-mono-OFL-1.1.txt
+  copyright: Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+  usedFor: [code blocks and numbers (src/app/layout.tsx, next/font)]
+  attributionRequired: true
+  attribution: JetBrains Mono, by The JetBrains Mono Project Authors, SIL Open Font License 1.1.
+
+katex:
+  name: KaTeX and the KaTeX fonts
+  url: https://katex.org
+  package: katex
+  version: 0.16.47
+  license: MIT
+  licenseUrl: https://github.com/KaTeX/KaTeX/blob/main/LICENSE
+  copyright: >-
+    Copyright (c) 2013-2020 Khan Academy and other contributors (KaTeX); Copyright (c) 2018 Khan Academy (KaTeX fonts,
+    https://github.com/KaTeX/katex-fonts)
+  usedFor: [maths typesetting at build time (rehype-katex), its stylesheet and the KaTeX fonts on pages with maths]
+  attributionRequired: true
+  attribution: Maths typesetting by KaTeX, with the KaTeX fonts, MIT License, Copyright (c) Khan Academy and other contributors.
+
+# Libraries whose code ships to browsers in the site's JavaScript and CSS bundles.
+
+nextjs:
+  name: Next.js
+  url: https://nextjs.org
+  package: next
+  version: 15.5.29
+  license: MIT
+  licenseUrl: https://github.com/vercel/next.js/blob/canary/license.md
+  copyright: Copyright (c) 2025 Vercel, Inc.
+  usedFor: [the web framework and its client runtime]
+  attributionRequired: true
+  attribution: Built with Next.js, MIT License, Copyright (c) 2025 Vercel, Inc.
+
+react:
+  name: React and React DOM
+  url: https://react.dev
+  package: react, react-dom
+  version: 19.2.5
+  license: MIT
+  licenseUrl: https://github.com/facebook/react/blob/main/LICENSE
+  copyright: Copyright (c) Meta Platforms, Inc. and affiliates.
+  usedFor: [rendering every page and interactive component]
+  attributionRequired: true
+  attribution: React and React DOM, MIT License, Copyright (c) Meta Platforms, Inc. and affiliates.
+
+framer-motion:
+  name: Motion (framer-motion)
+  url: https://motion.dev
+  package: framer-motion
+  version: 12.38.0
+  license: MIT
+  licenseUrl: https://github.com/motiondivision/motion/blob/main/LICENSE.md
+  copyright: Copyright (c) 2018 Framer B.V.
+  usedFor: [page and diagram animations]
+  attributionRequired: true
+  attribution: Animations with Motion (framer-motion), MIT License, Copyright (c) 2018 Framer B.V.
+
+base-ui:
+  name: Base UI
+  url: https://base-ui.com
+  package: "@base-ui/react"
+  version: 1.3.0
+  license: MIT
+  licenseUrl: https://github.com/mui/base-ui/blob/master/LICENSE
+  copyright: Copyright (c) 2019 Material-UI SAS
+  usedFor: [dialog and sheet components]
+  attributionRequired: true
+  attribution: Base UI, MIT License, Copyright (c) 2019 Material-UI SAS.
+
+tailwindcss:
+  name: Tailwind CSS
+  url: https://tailwindcss.com
+  package: tailwindcss
+  version: 4.2.2
+  license: MIT
+  licenseUrl: https://github.com/tailwindlabs/tailwindcss/blob/main/LICENSE
+  copyright: Copyright (c) Tailwind Labs, Inc.
+  usedFor: [the site's stylesheet, including its base styles]
+  attributionRequired: true
+  attribution: Styles generated with Tailwind CSS, MIT License, Copyright (c) Tailwind Labs, Inc.
+
+tw-animate-css:
+  name: tw-animate-css
+  url: https://github.com/Wombosvideo/tw-animate-css
+  package: tw-animate-css
+  version: 1.4.0
+  license: MIT
+  licenseUrl: https://github.com/Wombosvideo/tw-animate-css/blob/main/LICENSE
+  copyright: Copyright (c) 2025 Wombosvideo
+  usedFor: [animation utility classes in the stylesheet]
+  attributionRequired: true
+  attribution: tw-animate-css, MIT License, Copyright (c) 2025 Wombosvideo.
+
+shadcn:
+  name: shadcn/ui
+  url: https://ui.shadcn.com
+  package: shadcn
+  version: 4.23.0
+  license: MIT
+  licenseUrl: https://github.com/shadcn-ui/ui/blob/main/LICENSE.md
+  copyright: Copyright (c) 2023 shadcn
+  usedFor: [base stylesheet (shadcn/tailwind.css) and the patterns of a few UI components]
+  attributionRequired: true
+  attribution: Parts of the UI follow shadcn/ui, MIT License, Copyright (c) 2023 shadcn.
+
+clsx:
+  name: clsx
+  url: https://github.com/lukeed/clsx
+  package: clsx
+  version: 2.1.1
+  license: MIT
+  licenseUrl: https://github.com/lukeed/clsx/blob/master/license
+  copyright: Copyright (c) Luke Edwards (lukeed.com)
+  usedFor: [class names in components]
+  attributionRequired: true
+  attribution: clsx, MIT License, Copyright (c) Luke Edwards.
+
+tailwind-merge:
+  name: tailwind-merge
+  url: https://github.com/dcastil/tailwind-merge
+  package: tailwind-merge
+  version: 3.5.0
+  license: MIT
+  licenseUrl: https://github.com/dcastil/tailwind-merge/blob/main/LICENSE.md
+  copyright: Copyright (c) 2021 Dany Castillo
+  usedFor: [class names in components]
+  attributionRequired: true
+  attribution: tailwind-merge, MIT License, Copyright (c) 2021 Dany Castillo.
+
+web-vitals:
+  name: web-vitals
+  url: https://github.com/GoogleChrome/web-vitals
+  package: web-vitals
+  version: 6.2.3
+  license: Apache-2.0
+  licenseUrl: https://github.com/GoogleChrome/web-vitals/blob/main/LICENSE
+  licenseFile: licenses/web-vitals-Apache-2.0.txt
+  copyright: Copyright 2020 Google LLC
+  usedFor: [measuring page speed in the browser (src/features/observability)]
+  attributionRequired: true
+  attribution: web-vitals, Apache License 2.0, Copyright 2020 Google LLC.
+
+posthog-js:
+  name: PostHog JS
+  url: https://github.com/PostHog/posthog-js
+  package: posthog-js
+  version: 1.447.3
+  license: Apache-2.0 AND MIT
+  licenseUrl: https://github.com/PostHog/posthog-js/blob/main/LICENSE
+  licenseFile: licenses/posthog-js-Apache-2.0-MIT.txt
+  copyright: Copyright 2020 Posthog / Hiberly, Inc.; Copyright 2015 Mixpanel, Inc.
+  usedFor: [product analytics, loaded only when analytics is switched on and allowed (src/features/analytics)]
+  attributionRequired: true
+  attribution: PostHog JS, Apache License 2.0 (its core package MIT), Copyright 2020 Posthog / Hiberly, Inc. and 2015 Mixpanel, Inc.
+
+codemirror:
+  name: CodeMirror and Lezer
+  url: https://codemirror.net
+  package: "@codemirror/*, @lezer/highlight"
+  version: "6"
+  license: MIT
+  licenseUrl: https://github.com/codemirror/view/blob/main/LICENSE
+  copyright: Copyright (C) 2018-2021 by Marijn Haverbeke and others
+  usedFor: [the code editor of the DSA problem runner]
+  attributionRequired: true
+  attribution: Code editor by CodeMirror and Lezer, MIT License, Copyright (C) 2018-2021 Marijn Haverbeke and others.
+
+pyodide:
+  name: Pyodide
+  url: https://pyodide.org
+  version: 0.29.5
+  license: MPL-2.0
+  licenseUrl: https://github.com/pyodide/pyodide/blob/main/LICENSE
+  copyright: Pyodide contributors (the licence file names no holder)
+  usedFor: [Python in the browser for the DSA problem runner, loaded unmodified from cdn.jsdelivr.net]
+  attributionRequired: true
+  attribution: >-
+    Python in the browser by Pyodide, Mozilla Public License 2.0; loaded unmodified from its published CDN build,
+    whose source code is at https://github.com/pyodide/pyodide.
+
