@@ -1107,7 +1107,7 @@
 
         **Watch out for.** Switching the whole cluster to one-replica reads to fix one channel. Every other channel loses the overlap with quorum writes that keeps its reads current.
 
-# --- cache-failures --- (baseline: scenario answers only; follow-ups come in the depth pass)
+# --- cache-failures ---
 - id: scale-standings-key-expires-at-peak
   q: "A sports app caches the live standings for a tournament final under one key, read 2,000 times a second, with a 60 second TTL. Rebuilding it is a 0.5 second aggregation query. At the peak the key expires and the database stops answering anything for minutes. Walk me through the seconds, then fix it without a lock."
   level: Senior
@@ -1120,32 +1120,86 @@
     - title: "Optimal Probabilistic Cache Stampede Prevention (VLDB 2015)"
       url: https://www.vldb.org/pvldb/vol8/p886-vattani.pdf
   a: |-
-    **Short answer.** Let each reader refresh the key early with a probability that rises as expiry nears (probabilistic early expiry). One to three readers then rebuild it a few seconds before it expires, and nobody misses. Match the database statement timeout to the 2 s app timeout.
+    **Short answer.** Let each reader refresh the key early with a probability that rises as expiry nears (probabilistic early expiry): about three readers rebuild it seconds before expiry, and nobody misses. That prevents the loop; single flight in each app server ends one already running.
 
-    **What breaks first.** Assume a 32-core database that is 40 % busy at the peak, so 19.2 cores are spare, and 50 app servers with 30 connections each, 1,500 in all. Assume the app's 2 s timeout abandons a query without cancelling it, the database's own statement timeout is 30 s, and a rebuild uses one core for 0.5 s.
+    **What breaks first.** Assume a 32-core database that is 40 % busy at the peak, and 50 app servers with 30 connections each, 1,500 in all. Assume the app's 2 s timeout abandons a query without cancelling it, the database's statement timeout is 30 s, and a rebuild uses one core for 0.5 s. Assume rebuilds get the cores the normal load leaves: 32 × 0.6 = 19.2 while it runs, all 32 once it cannot get a connection.
 
-    - **t = 0.** The key expires. Every read misses and starts the query.
-    - **t = 0.5 s.** 2,000 × 0.5 = 1,000 copies run: 500 core-seconds of work, 500 ÷ 19.2 = 26 s on the spare cores. None has finished, so misses continue.
-    - **t = 0.75 s.** 1,500 ÷ 2,000 = 0.75 s: every connection holds a standings query. Login, bets and profile pages wait for a connection.
-    - **t = 2.75 s.** Those pages time out. The 1,500 queries need 1,500 × 0.5 = 750 core-seconds, about 23 s on 32 cores.
-    - **t ≈ 24 s.** The wave finishes, but every app gave up at 2 s, so nothing is stored. The next 1,500 misses take the connections, and the cycle repeats.
+    - **t = 0.** The key expires; every read misses and starts the query.
+    - **t = 0.75 s.** 1,500 ÷ 2,000 = 0.75 s, sooner counting the normal load's connections: every connection holds a standings query. Other pages wait.
+    - **t = 2.75 s.** Those pages time out. No other query reaches the database, so the 1,500 rebuilds share all 32 cores: 1,500 × 0.5 = 750 core-seconds, 750 ÷ 32 = 23.4 s.
+    - **t ≈ 24 s.** The wave finishes, but every app gave up at 2 s: nothing is stored. The next 1,500 misses take the connections, and it repeats.
 
-    **Root cause.** Every reader during the rebuild repeats it. The copies slow each other past the app timeout, and a result nobody waits for is never cached. A low hit rate makes the database slow, and a slow database keeps the hit rate at zero: a loop that lasts until traffic stops.
+    **Root cause.** Every reader during the rebuild repeats it, the copies slow each other past the app timeout, and a result nobody waits for is never cached. A zero hit rate keeps the database slow, which keeps the hit rate at zero until traffic stops.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Probabilistic early expiry | Store the rebuild time d (0.5 s) with the value. A read rebuilds if now minus d × beta × ln(random) is past expiry. With t seconds left the chance is e to the power (−t ÷ (d × beta)). At beta 1 the first rebuild comes about 0.5 × (ln(2,000 × 0.5) + 0.58) = 3.7 s early, and about e − 1 = 1.7 more start while it runs: about 2.7 queries per expiry. | The value lives about 56 s instead of 60, so 7 % more rebuilds. It does nothing when the key is evicted or the node restarts. |
-    | Background refresher | A job rebuilds the standings every 30 s and writes them with a 120 s TTL. | Needs a list of keys, rebuilds keys nobody reads, and if the job dies the key expires 120 s later and the stampede returns. |
+    | Probabilistic early expiry | Store the rebuild time d (0.5 s) with the value. A read rebuilds if now minus d × beta × ln(random) is past expiry. Assume reads arrive at random. At beta 1 the first rebuild comes about 0.5 × (ln(2,000 × 0.5) + 0.58) = 3.7 s early (0.58 is Euler's constant, the average extra lead of the earliest of many random chances), and on average e − 1 = 1.7 more start while it runs: 2.7 per expiry. | The value lives 60 − 3.7 + 0.5 = 57 s: 2.7 × 60 ÷ 57 = 2.8 rebuilds a minute instead of 1, 0.024 cores. No help when the key is evicted. |
+    | Background refresher | A job rebuilds the standings every 30 s with a 120 s TTL. | Needs a key list, rebuilds keys nobody reads, and if the job dies the stampede returns 120 s later. |
 
-    **What I would pick.** Early expiry. It needs no key list, no job and no coordination between app servers. The query count does not grow with traffic: a simulation gives 2.6 to 2.8 per expiry at 200, 2,000 and 20,000 reads a second. Beta 2 cuts it to about 1.5 but refreshes about 8 s early. Keep single flight in each app server for evictions. A refresher wins for a few fixed keys with slow rebuilds.
+    **What I would pick.** Early expiry: no key list, job or coordination. Beta 2 gives 1.65 per expiry, but 8 s early. Keep single flight in each app server for evictions and for a loop already running: once the abandoned queries are gone, 50 rebuilds, one per server, finish in 50 × 0.5 ÷ 19.2 = 1.3 s, under the 2 s timeout, and the value is stored. A 2 s statement timeout only clears abandoned queries sooner; alone it ends nothing, since no rebuild in the loop finishes in 2 s. A refresher wins for a few fixed keys with slow rebuilds.
 
-    **How you would see it in production.** Rebuild queries per minute for the standings key prefix, normally about 3. Alert above 50 a minute for 1 minute: "standings rebuilds 1,200 a minute (normal 3): stampede on one key". Also alert when database connections in use pass 80 % for 30 s.
+    **How you would see it in production.** Standings rebuild queries a minute, normally about 3. In the loop 1,500 start every 23.4 s: 3,850 a minute. Alert above 50 a minute for 1 minute: "standings rebuilds 3,850 a minute (normal 3): stampede on one key".
 
-    **What sets a senior answer apart.** Explains why the count stays flat: more readers make the first rebuild start earlier, and the extra ones depend only on beta. Notes that a slower database raises the stored rebuild time, so refreshes start earlier.
+    **What sets a senior answer apart.** Explains why the count stays flat: more readers make the first rebuild start earlier, and the extras, e to the power (1 ÷ beta), minus 1, depend only on beta while reads arrive at random. Clients polling on a shared timer break that.
 
-    **Watch out for.** Adding random jitter to the TTL. Jitter spreads expiry across many keys. This is one key, and jitter only moves its expiry.
+    **Watch out for.** Adding random jitter to the TTL. It spreads expiry across many keys; this is one key.
+  followUps:
+    # probe: bottleneck
+    - q: "The app now has 500 tournaments live at once, each with its own standings key. What limits you next?"
+      level: Senior
+      topics: [/system-design/fundamentals/capacity-planning]
+      a: |-
+        **Short answer.** Database CPU spent on rebuilds. Each key costs about the same whatever its traffic: 500 keys take about 12 of the 19.2 spare cores. Rebuild only when a tournament's results have changed.
+
+        **Why.** Assume the other 499 keys are read 200 times a second each. Early expiry still runs 2.7 rebuilds per expiry; the first starts 0.5 × (ln(200 × 0.5) + 0.58) = 2.6 s early, so a value lives 60 − 2.6 + 0.5 = 58 s. A key costs 2.7 × 0.5 ÷ 58 = 0.023 cores, and 500 cost about 12; about 800 keys would use every spare core.
+
+        Assume results change about once every 5 minutes, each bumping a per-tournament version in the same transaction, and reading that version takes 1 ms. Store it with the standings; a refresh reads it first and, if unchanged, rewrites the old value with a new TTL, by the same compare-and-set as a rebuild. At most 58 ÷ 300 = 19 % of expiries then rebuild: at most 0.19 × 12 = 2.3 cores, plus 500 × 2.7 ÷ 58 × 1 ms = 0.023 cores of checks.
+
+        **Watch out for.** The parent's alert summed over every standings key. 500 keys make about 500 × 2.8 = 1,400 rebuilds a minute, past 50. Count per key.
+    # probe: failure
+    - q: "The cache node holding the standings key restarts at the peak. What does early expiry do for you, second by second?"
+      level: Senior
+      a: |-
+        **Short answer.** Nothing: early expiry refreshes a stored value, and the node returns empty. The database's spare cores decide the rest: with single flight, 50 rebuilds at once, one per app server, finish inside the 2 s timeout. Above 19.2 × 2 ÷ 0.5 = 77 app servers they would not.
+
+        **Why.** Assume the node returns after 3 s, cache calls fail fast meanwhile, and the 50 copies share the 19.2 spare cores the normal load leaves: 50 × 0.5 ÷ 19.2 = 1.3 s each.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 to 3 s | Node down. Each app server runs one rebuild for its waiters; spare cores at 100 % | Standings in up to 1.3 s; other pages slower |
+        | 3 to 4.3 s | Node back, empty; rebuilds in flight store the value | Standings fast again |
+        | After 4.3 s | Stored rebuild time is 1.3 s, so the next refresh starts 1.3 × (ln(2,000 × 1.3) + 0.58) = 11 s early, once | Normal |
+
+        **Watch out for.** A client that skips single flight on a cache error. Each of the 2,000 reads a second then starts a query, and the parent's loop begins.
+    # probe: correctness
+    - q: "Two refreshes run at once and finish in the wrong order. Can the older standings overwrite the newer, and for how long?"
+      level: Senior
+      topics: [/system-design/patterns/concurrency-and-locking]
+      a: |-
+        **Short answer.** Yes. A result that landed between the two queries shows, then vanishes for about 57 s. Store a commit-ordered version and never replace a value with an older one.
+
+        **Why.** About 1.7 extra rebuilds run alongside the first. A starts at 0 s; a goal commits at 0.1 s; B starts at 0.2 s and sees it. A takes 0.9 s, B 0.5 s: B stores the goal at 0.7 s, and A erases it at 0.9 s with a fresh TTL.
+
+        Assume a result about every 5 minutes, at random. The goal must fall between two starts under 0.5 s apart: at most 0.5 ÷ 300 = 0.17 % of 3,600 ÷ 57 = 63 expiries an hour, once per 9.5 hours of play.
+
+        The fix: each result bumps a per-tournament version in its own transaction, and the aggregation reads it in the same snapshot. The cache write is a compare-and-set: write only if the new version is at least the stored one. An auto-increment result id will not do: ids are assigned at insert, not commit, so a refresh can see 102 before 101 commits.
+
+        **Watch out for.** Reading the version in a separate query: it can be newer than the data. An evicted key has no version to compare; rare for so hot a key.
+    # probe: tradeoff
+    - q: "Why not just raise the TTL to ten minutes during the final?"
+      level: Mid
+      a: |-
+        **Short answer.** It makes standings up to ten minutes old and saves almost nothing. Early expiry already makes refreshes cheap, so set the TTL from how fresh the standings must be.
+
+        **Why.** At a 60 s TTL the key costs 2.7 rebuilds per 57 s, 2.84 a minute: 2.84 × 0.5 = 1.42 core-seconds a minute, 0.024 cores, 0.12 % of the 19.2 spare. A 600 s TTL costs 2.7 × 0.5 ÷ 597 = 0.0023 cores, a saving of 0.022. In exchange a goal can be missing for up to 10 minutes instead of 60 s, during the match everyone watches.
+
+        Without early expiry, a longer TTL only spaces the stampedes to one every 10 minutes, and one is enough: the loop does not end by itself.
+
+        A long TTL wins when the data changes rarely and the write path deletes the key on change, such as group-stage standings, or when one rebuild is a large share of the database, such as a 30 s query.
+
+        **Watch out for.** Going the other way without the numbers. At a 10 s TTL the refresh still starts about 3.7 s early, so a value lives 10 − 3.7 + 0.5 = 6.8 s: 2.7 × 60 ÷ 6.8 = 24 rebuilds a minute, 0.2 cores for one key.
 
 - id: scale-stale-price-after-correct-write
   q: "A marketplace caches 40 million listings with a 6 hour TTL. The price-edit path updates the database, then deletes the cache key, and code review says it is correct. Yet about 30 listings a day out of 2 million edits keep showing the old price for hours. Show the exact interleaving, then fix it."
@@ -1172,7 +1226,7 @@
     5. t = 51 ms: the writer deletes the key. The key is absent, so the delete does nothing.
     6. t = 302 ms: the reader wakes and sets 40 with a 6 hour TTL.
 
-    Reads get 40 for 6 hours. The race needs a fill in flight across a commit: 30 ÷ 2,000,000 is 1 in 67,000 edits.
+    Reads get 40 for 6 hours. The 30 a day is the observed rate: 30 ÷ 2,000,000 means 1 edit in 67,000 meets a fill in flight across its commit.
 
     **Root cause.** Cache-aside puts the delete after the commit, but nothing puts the reader's set after the delete. A value read before the commit and stored after the delete wins, and only the TTL bounds it.
 
@@ -1180,16 +1234,86 @@
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Lease tokens | On a miss the cache returns a token bound to the key. A delete cancels the token. The set must present it, and a cancelled one is refused. At least one large deployment documents issuing one token per key per 10 s and telling other missers to wait and retry. | The cache must issue and check tokens. Waiters add up to 100 ms. No help if the writer dies between commit and delete. |
+    | Lease tokens | On a miss the cache returns a token bound to the key. A delete cancels the token. The set must present it, and a cancelled one is refused. Assume the cache issues one token per key per 10 s and tells other missers to wait and retry. | The cache must issue and check tokens. Waiters add up to 100 ms. No help if the writer dies between commit and delete. |
     | Delayed double delete | The writer deletes, waits 500 ms, and deletes again. | A time bound is not proof: a 1 to 2 s pause still wins. If the writer dies during the wait, the second delete is lost unless it is queued durably. Each edit adds a miss, 23 a second. |
 
-    **What I would pick.** Leases, because they order the set against the delete instead of guessing how long a pause lasts. Walk the crash points. A reader dies holding a token: nobody sets, so waiters retry for 100 ms, then read the database without setting, and a new token is issued after 10 s. A writer commits and dies before the delete: the old value stays until its TTL, which no lease fixes; deleting from the database change log closes that case. A writer deletes before the reader sets: the set is refused. The cost is a short wait on contended misses.
+    **What I would pick.** Leases, because they order the set against the delete instead of guessing how long a pause lasts. Walk the crash points. A reader dies holding a token: waiters retry for 100 ms, then read the database without setting, until a new token after 10 s: up to 10 s of uncached reads for that key. A writer commits and dies before the delete: the old value stays until its TTL, which no lease fixes; deleting from the database change log closes that case. A writer deletes before the reader sets: the set is refused.
 
-    **How you would see it in production.** Write-then-check: 10 s after each edit, compare the version in the cached listing with the database, 23 checks a second. Before the fix this finds about 30 stale listings a day; after it, none. Alert on more than 5 in 24 hours: "listing cache stale 10 s after write: 6 in 24 hours".
+    **How you would see it in production.** Write-then-check: 10 s after each edit, compare the version in the cached listing with the database, 23 checks a second. Before the fix this finds about 30 stale listings a day; after it, close to none, and any it finds is a writer that died before its delete. Alert on more than 5 in 24 hours: "listing cache stale 10 s after write: 6 in 24 hours".
 
     **What sets a senior answer apart.** Explains why a version stored with the value is not enough: here the key was absent when the stale set arrived, so there was no newer version to compare against. At least one large operator reports the same gap, a version evicted before the old fill arrives. Notes that leases assume fills read the primary: a reader that misses after the delete and reads a lagging replica holds a valid token and an old value.
 
     **Watch out for.** Lowering the TTL to 5 minutes as the fix. It shortens each stale period but keeps the race, and it multiplies misses across 40 million keys.
+  followUps:
+    # probe: bottleneck
+    - q: "A flash sale edits 5,000 prices a second on popular listings. What do leases cost now?"
+      level: Senior
+      a: |-
+        **Short answer.** If the 10 s token clock ignores deletes, most sale-listing reads find no value and no token, wait 100 ms and read the primary: four times its capacity. Let each delete reset the clock, and an edit costs one fill.
+
+        **Why.** Assume the sale edits 10,000 listings, each every 2 s, each read 10 times a second: 100,000 of the 300,000 reads. Assume the primary serves 20,000 reads a second, a fill takes 5 ms, and the other 200,000 reads keep a 98 % hit rate, 4,000 misses.
+
+        Clock ignoring deletes: an edit at 0 s, a token, a fill. The edit at 2 s deletes the value, and no token comes until 10 s. For 8 s in 10, readers wait 100 ms and read the primary without setting: 0.8 × 100,000 = 80,000 reads a second, plus 4,000, 4.2 times capacity.
+
+        Clock reset by each delete: 5,000 fills plus 4,000 misses, 9,000 reads a second, 45 %. Waiters during a 5 ms fill: 10 × 0.005 = 0.05 per edit. Sale listings still hit 95 %, 1 miss in 20 reads. Herd protection stays: only a delete opens a token early.
+
+        **Watch out for.** Testing on a normal day: at 23 edits a second, a listing is rarely edited twice in 10 s.
+    # probe: failure
+    - q: "The cache node that issued a lease restarts before the set arrives. What happens to the key and its readers?"
+      level: Senior
+      a: |-
+        **Short answer.** The restart empties the key and its tokens; refuse the late set as unknown. Put the node's restart count, kept on disk or set by the cluster manager, in each token. Retry the failed delete.
+
+        **Why.** Assume the node returns empty after 1 s and the reader pauses 1.5 s.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 | Reader R misses, gets token 7-1001 (restart 7), reads 40 | 40 |
+        | 10 ms | Node restarts; values and tokens lost | Reads go to the database |
+        | 50 ms | Writer commits 35; its delete fails, queued | 35 |
+        | 1 s | Back as restart 8; S gets token 8-1, reads 35, sets | 35 |
+        | 1.5 s | R sets 40 with 7-1001: wrong restart count, refused | 35 |
+        | After 1.5 s | Queued delete lands: one extra miss | 35 |
+
+        Accepting an unknown token as a plain set stores 40 for 6 hours. A count kept in memory could let a new token match an old one.
+
+        **Watch out for.** Dropping the failed delete because the restart emptied the key. If the node fails over to a replica holding 40, only that delete removes it.
+    # probe: correctness
+    - q: "A refactor moves the cache delete into the save hook, which runs just before the transaction commits. Do leases still protect you?"
+      level: Senior
+      topics: [/system-design/patterns/consistency-models]
+      a: |-
+        **Short answer.** No. A reader that misses between the delete and the commit gets a fresh token, reads the old price and sets it, and no later delete cancels its token. Delete after the commit.
+
+        **Why.** Assume the hook runs 5 ms before the commit and an edited listing is read 2 times a second, at random. The chance a read lands in those 5 ms is 1 − e to the power (−2 × 0.005), about 1 %. So 23 × 0.01 = 0.23 edits a second keep the old price for 6 hours: about 20,000 a day, against 30 before.
+
+        Walk the cases:
+
+        - A reader before the delete: its token is cancelled.
+        - Between the delete and the commit: valid token, old row, stale for 6 hours.
+        - After the commit: correct.
+        - A transaction that rolls back after the hook: one extra miss.
+
+        A delete both before and after the commit is safe: the later one cancels the in-between token. The parent's write-then-check alert, more than 5 in 24 hours, fires within a minute of the deploy: 6 ÷ 0.23 = 26 s of edits, plus the 10 s delay.
+
+        **Watch out for.** A test that only checks "the key is deleted on save". Test that the delete runs after the commit.
+    # probe: tradeoff
+    - q: "Why not take a per-key lock in the cache around each fill and each edit, so a fill and a price change never overlap?"
+      level: Mid
+      topics: [/system-design/patterns/concurrency-and-locking]
+      a: |-
+        **Short answer.** The lock needs an expiry so a dead holder cannot block the key forever, and a paused reader outlives it. Make the cache check the lock at the set, and you have rebuilt a lease, with writers waiting on readers.
+
+        **Why.** Assume a 1 s lock expiry. A reader takes the lock, reads 40 and pauses 1.5 s, one of the 1 to 2 s pauses that happen a few times an hour. The lock expires at 1 s; the writer takes it, commits 35, deletes and releases; the reader wakes and sets 40. That is the parent's race, bounded by a timer instead of closed.
+
+        Costs a lease does not have:
+
+        - Every miss takes and releases the lock: 6,000 misses a second (2 % of 300,000) add 12,000 cache calls a second.
+        - A writer waits for a reader. A common 300 ms pause holds an edit 300 ms; a dead reader holds it the full 1 s.
+
+        A lease never makes a writer wait, and refuses the late set whatever the pause. A lock wins only on a cache that cannot check tokens.
+
+        **Watch out for.** Raising the expiry to 10 s. A dead reader then blocks edits to that listing for 10 s, and a longer pause still wins.
 
 - id: scale-forgotten-invalidation-two-regions
   q: "A ticketing site runs in two regions, each with its own cache, a primary database in the US and a replica in Europe. Event details are cached for 24 hours. A bulk script moves 1,800 events' start times and nothing is invalidated. Separately, popular events edited normally stay stale in Europe. Explain both and redesign invalidation."
@@ -1206,7 +1330,7 @@
   a: |-
     **Short answer.** In each region, a consumer reads that region's database change log and deletes the affected cache keys after that region's database has applied the row. Scripts are covered, and Europe never deletes before its replica has the new value.
 
-    **What breaks first.** Assume 500 event-row changes a second at peak and 3 cache keys per event (event page, venue list, city list). Assume the European replica lags 200 ms normally and up to 5 s at peak, a delete from the US app reaches the European cache in 80 ms, and a popular event is read 50 times a second in Europe.
+    **What breaks first.** Assume 500 event-row changes a second at peak and 3 cache keys per event (event page, venue list, city list). Assume the European replica lags 200 ms normally and up to 5 s at peak, a delete from the US app reaches the European cache in 80 ms, and a popular event is read 50 times a second in Europe. Assume each database, the European replica included, writes its own change log, kept 3 days.
 
     The script wrote 1,800 rows straight to the database. No application code ran, so no key was deleted: old start times for up to 24 hours.
 
@@ -1224,16 +1348,76 @@
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Change-log consumer per region | Each region reads its own database's log of applied changes, maps each row to its 3 keys and deletes them: 500 × 3 = 1,500 deletes a second per region. A delete lands about 0.3 s after the commit, replication lag plus consumer lag. | A pipeline per region to run. A row-to-key map that must list every derived key. |
+    | Change-log consumer per region | Each region's consumer reads its own database's log, maps each row to its 3 keys and deletes them: 500 × 3 = 1,500 deletes a second per region. A delete lands about 0.3 s after the commit, replication lag plus consumer lag. | A pipeline per region to run. A row-to-key map that must list every derived key. |
     | Shared write library | Every service writes through one library that deletes after commit, and sends the European delete once the replica reports the commit's log position. | Scripts and other teams' services bypass it, as the script did. Waiting on replica position needs a durable queue. |
 
-    **What I would pick.** The change-log consumer: the database is the one place every write passes. At least one large deployment runs invalidation daemons on every database, replicas included. Walk its crash points. It dies after deleting but before saving its log position: deletes repeat, costing misses. It dies before deleting: it restarts from the saved position, so keys are stale for the outage only. It stays down longer than the log is kept: the 24 hour TTL still bounds staleness, and you delete keys for rows whose update time falls in the gap. Keep leases for a fill that reads the replica just before the change and sets just after the delete.
+    **What I would pick.** The change-log consumer: the database is the one place every write passes. At least one large deployment documents running invalidation daemons on every database. Walk its crash points. It dies after deleting but before saving its log position: deletes repeat, costing misses. It dies before deleting: it restarts from the saved position, so keys are stale for the outage only. It stays down for days: the log outlasts the 24 hour TTL, so it replays from its saved position or from 24 hours ago, whichever is later; stale copies from older changes have expired. Keep leases for a fill that reads the replica just before the change and sets just after the delete.
 
     **How you would see it in production.** Invalidation lag per region at p99, normally about 0.3 s. Alert above 10 s for 2 minutes: "eu cache invalidation 45 s behind the log". Add a canary row updated every 10 s in each region and read through the cache; alert when the cached copy is more than 30 s older than the database, twice in a row.
 
-    **What sets a senior answer apart.** Sees that the race grows with popularity, so the edits that matter most fail most. Asks what each key holds: a page joining three tables needs deletes from each table's changes.
+    **What sets a senior answer apart.** Sees that the race grows with popularity, so the edits that matter most fail most. Checks the log outlasts the TTL.
 
     **Watch out for.** Sending the delete twice, now and after 1 s, to cover replica lag. Lag reaches 5 s at peak, so a fixed delay is a guess.
+  followUps:
+    # probe: bottleneck
+    - q: "A migration rewrites 5 million event rows in 20 minutes. What do the invalidation pipeline and the cache see?"
+      level: Senior
+      topics: [/system-design/patterns/online-migrations]
+      a: |-
+        **Short answer.** The consumer falls behind, and normal edits queue behind the migration's deletes: a moved start time can stay stale for 42 minutes. Give migration writes their own lane, and pace the migration to what that lane can delete.
+
+        **Why.** Assume each region's consumer deletes up to 4,500 keys a second, three times the peak, and the migration runs at peak. It writes 5,000,000 ÷ 1,200 = 4,167 rows a second, 12,500 deletes, plus the peak's 1,500: 14,000 a second. The backlog grows by 9,500 a second, to 11.4 million after 20 minutes. A delete then waits 11,400,000 ÷ 4,500 = 2,533 s, 42 minutes, and the backlog drains in 11,400,000 ÷ (4,500 − 1,500) = 3,800 s, 63 more minutes. Europe's replica also lags applying 4,167 extra rows a second, which adds to Europe's delay.
+
+        The migration inserts a row into a batch-marker table in each of its transactions; assume the log keeps each transaction's rows together, so a splitter sends any transaction holding a marker to a second consumer. Normal edits keep about 0.3 s. Pace the migration so its consumer stays at 80 %, 3,600 deletes a second: 1,200 rows a second, 69 minutes.
+
+        **Watch out for.** Adding a version to every event key to skip the deletes. That makes every event key cold at once.
+    # probe: failure
+    - q: "The European consumer is down for 6 hours. What is stale, and how do you recover?"
+      level: Senior
+      topics: [/system-design/patterns/outbox-and-cdc]
+      a: |-
+        **Short answer.** European keys cached before a gap change keep the old row up to their 24 hour TTL. Restart at the live position; replay the gap's keys, deduplicated and in any order, at a pace the replica can refill.
+
+        **Why.** Assume 150 changes a second: 150 × 21,600 = 3.24 million in the gap, on about 1 million distinct events, 3 million keys. Assume Europe serves 100,000 reads a second at 98 % hit, 2,000 misses, from a replica that takes 10,000; keep it under 60 %. At worst each replayed key misses once: replay 6,000 − 2,000 = 4,000 a second: 3,000,000 ÷ 4,000 = 750 s.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 to 6 h | Consumer stops; canary pages within 1 min; no deletes in Europe | Edited events stale |
+        | 6 h | Restart; replay at 4,000 keys a second | New edits correct within 0.3 s |
+        | 6 h 13 min | Gap cleared; replica stayed under 60 % | All correct |
+
+        **Watch out for.** Replaying all 3.24 million × 3 = 9.72 million raw deletes at, say, 45,000 a second: up to 3 million misses in 216 s is 14,000 a second, past the replica's 10,000.
+    # probe: correctness
+    - q: "The change log holds rows, but the cache holds rendered pages that join three tables. How do you know which keys to delete?"
+      level: Senior
+      topics: [/system-design/patterns/materialized-views]
+      a: |-
+        **Short answer.** Record it while building the page: before reading each row, the renderer registers that row as a tag pointing at the page key. The consumer turns a row change into deletes through the tags. A hand-written row-to-key map drifts each time a template adds a join.
+
+        **Why.** An event page reads the event, its venue and its city. A map that says "event row: delete the event page" does nothing on a venue rename, though every page at that venue shows the old name: the script's forgotten write again, now in a map.
+
+        Walk the order. Tag, then read: a change committed after the read finds the tag and deletes the key, cancelling the page's lease, so its set is refused. Read, then tag: a change between the two finds no tag, and the page is stale for 24 hours. A crash after tagging leaves a harmless orphan tag.
+
+        Assume 2 million cached pages per region, each reading about 5 rows: 10 million tags of about 50 bytes, 500 MB. Assume a consumer that deletes 4,500 keys a second: a venue with 2,000 event pages costs 2,000 deletes for one row change, 0.44 s.
+
+        **Watch out for.** Pruning tags too eagerly. An extra tag costs one wasted delete; a missing one costs a day of staleness.
+    # probe: tradeoff
+    - q: "Why not have European misses read the US primary, so Europe never fills from a lagging replica?"
+      level: Senior
+      topics: [/system-design/patterns/multi-region-and-failover]
+      a: |-
+        **Short answer.** It closes the replica race with one US consumer for both regions, but it puts an ocean into every European miss, and Europe's misses fail when the US does. Per-region consumers keep each region on its own clock.
+
+        **Why.** Assume Europe serves 100,000 reads a second at a 98 % hit rate, and a read of the US primary takes 160 ms, two 80 ms trips.
+
+        - **Fills from the US.** 2,000 misses a second each pay 160 ms, and the primary takes 2,000 more reads a second. A US outage or a cut link fails every European miss: 2 % of cache reads, more of page views. The script still needs a consumer, since it sent no delete; the US one sends Europe's deletes in 80 ms, and fills after that read the new row.
+        - **Per-region consumer.** A second pipeline and row-to-key map, and Europe's deletes land about 0.3 s after the commit. Misses read the local replica, and Europe keeps serving, stale, while the US is down.
+
+        In both, leases still cover a fill that read before the commit and sets after the delete.
+
+        Fills from the US win when Europe is a small share of reads.
+
+        **Watch out for.** Counting only latency. A US outage now breaks European pages that were served from cache.
 
 - id: scale-write-back-node-loss-game-state
   q: "A mobile game keeps player state in a write-back cache that flushes to the database every 4 seconds: 120,000 players online, each changing state twice a second. One of 12 cache nodes dies. Some players lose progress and one sword now exists twice. Compare the write strategies and redesign."
@@ -1244,34 +1428,102 @@
     - /system-design/patterns/caching
     - /system-design/fundamentals/capacity-planning
   a: |-
-    **Short answer.** Keep write-back for progress, where losing up to 4 seconds on one node is acceptable. Send purchases and trades to the database as write-through transactions. Fence every flush so a late one cannot overwrite newer state.
+    **Short answer.** Keep write-back for progress, where losing up to 4 seconds on one node is acceptable. Send everything that can be traded or bought through database transactions. Fence every flush so a late one cannot overwrite newer state.
 
-    **What breaks first.** Assume the database sustains 60,000 row writes a second and we keep it below 50 %. Players change state 120,000 × 2 = 240,000 times a second, and each of the 12 nodes holds 10,000 players. Purchases and trades come about once per player per 5 minutes and write 3 rows each.
+    **What breaks first.** Assume the database sustains 60,000 row writes a second and we keep it under 60 %, 36,000. Players change state 120,000 × 2 = 240,000 times a second, and each of the 12 nodes holds 10,000 players. Purchases and trades come about once per player per 5 minutes, 3 row writes each; loot, gold rewards and crafting as often, 2 each.
 
-    The three strategies against the database:
+    Against the database:
 
-    - **Cache-aside** (write the database, delete the key): 240,000 writes a second, 4 times capacity. Nothing acknowledged is lost.
-    - **Write-through** (write the cache and the database before acknowledging): the same 240,000. Nothing is lost.
+    - **Cache-aside** (write the database, delete the key) and **write-through** (write both before acknowledging): 240,000 writes a second, 4 times capacity. Nothing acknowledged is lost.
     - **Write-back** (write the cache, flush later): each player's row is flushed once per 4 s, 120,000 ÷ 4 = 30,000 a second, 50 % of capacity. Loss window: up to 4 s.
 
-    Only write-back fits. When a node dies, its 10,000 players lose up to 4 s, 2 s on average: up to 8 changes each, 80,000 in all.
+    Only write-back fits. When a node dies, its 10,000 players lose up to 4 s, 2 s on average: up to 8 changes each, at most 80,000 in all.
 
-    **Root cause.** Write-back acknowledges a write that exists only in one node's memory. For progress that costs a few seconds. For a trade it is worse: player A is on node 3 and player B on node 7. Node 7 flushes B holding the sword, node 3 dies before flushing A without it, and the database holds the sword twice. Reversed, the sword vanishes. A purchase paid but not flushed loses its gems.
+    **Root cause.** Write-back acknowledges a write that exists only in one node's memory. For a trade that is worse than lost seconds: player A is on node 3 and player B on node 7. Node 7 flushes B holding the sword, node 3 dies before flushing A without it, and the database holds the sword twice. Reversed, the sword vanishes. A purchase paid but not flushed loses its gems.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Split by value | Purchases and trades run as one database transaction across both players' rows, then update the cache: 120,000 ÷ 300 = 400 a second × 3 = 1,200 row writes, 2 % of capacity. Progress stays write-back. | Two write paths. One node's players still lose up to 4 s of progress. A purchase waits on a commit. |
+    | Split by value | Two rules. Items and both currencies live only in rows the flusher never writes. Every action that moves, creates or destroys them (trade, purchase, loot, crafting) is one database transaction, then a cache update: 120,000 ÷ 300 = 400 trades and purchases a second × 3 + 400 loot and crafting × 2 = 2,000 row writes. | Two write paths. One node's players still lose up to 4 s of progress. A purchase or a loot drop waits on a commit. |
     | Durable log first | Every change goes to a replicated log before it is acknowledged. The flusher writes the database from the log, and a dead node's players are rebuilt from the database plus the log. | 240,000 appends a second, a few milliseconds more per change, and replay code that keeps each player's changes in order. |
 
-    **What I would pick.** Split by value. It removes the money and duplication cases for 2 % of database capacity. Walk a flush that stops halfway: rows already written hold the newer state, the rest hold the previous flush, and each player's row is still whole. Fence late flushes: each player row stores an owner number that rises when the player moves to a new node, and the database refuses a flush with an older number. Otherwise a node presumed dead can flush its old copy over progress made on the new node. Dirty entries must never be evicted before their flush. The log wins if lost progress is also unacceptable, as in ranked play.
+    **What I would pick.** Split by value: 30,000 + 2,000 = 32,000 row writes, 53 %, under the 60 % line. A progress row then holds nothing a trade can move, so a stale flush cannot revive a sword or gold. Walk a flush that stops halfway: each player's row is whole, either newer or from the previous flush. Fence late flushes: each player row stores an owner number that rises when the player moves to a new node, and the database refuses a flush with an older number. Dirty entries are never evicted before their flush. The log wins if lost progress is also unacceptable, as in ranked play.
 
-    **How you would see it in production.** Oldest unflushed change per node, normally under 4 s. Alert above 12 s, three missed flushes, for 30 s: "game cache node 7 holds 15 s of unflushed writes". A nightly check that both sides of every trade agree, normally 0 mismatches.
+    **How you would see it in production.** Oldest unflushed change per node, normally under 4 s. Alert above 12 s, three missed flushes, for 30 s: "game cache node 7 holds 15 s of unflushed writes". Page on any flush the fence refuses: a node presumed dead was still writing. One row per item, keyed by item id, makes a duplicate sword impossible.
 
-    **What sets a senior answer apart.** States the loss window as a number with a blast radius: up to 4 s, for one twelfth of players, per node death. Separates data you can lose from data you cannot, instead of one strategy for everything.
+    **What sets a senior answer apart.** States the loss window as a number with a blast radius: up to 4 s, for one twelfth of players, per node death. Separates data you can lose from data you cannot.
 
     **Watch out for.** Flushing every second to shrink the window. That is 120,000 row writes a second, twice capacity, and the window is still not zero.
+  followUps:
+    # probe: bottleneck
+    - q: "Players grow to 1.2 million online. What gives out first in the write-back path?"
+      level: Senior
+      topics: [/system-design/patterns/sharding]
+      a: |-
+        **Short answer.** The database's row writes, at five times capacity. Shard progress ten ways by player id, and keep items and currencies in one database so a trade stays a single transaction.
+
+        **Why.** Flushing 1.2 million players every 4 s is 1,200,000 ÷ 4 = 300,000 row writes a second against 60,000. A longer interval does not rescue it: at 30,000 a second each row flushes every 40 s, and a node death loses up to 40 s.
+
+        Shard progress by player id: 300,000 ÷ 30,000 = 10 shards at 50 % each. The transaction path grows to 1,200,000 ÷ 300 = 4,000 trades and purchases a second × 3, plus 4,000 loot and crafting × 2: 20,000 row writes, 33 % of one database. Sharded with progress, a trade's two players would sit on different shards 9 times in 10, and each trade would need a cross-shard protocol. Kept in one database, it stays one commit, with room to grow 1.8 times before 60 %.
+
+        Cache nodes grow to 1,200,000 ÷ 10,000 = 120 at today's size, so a node death still costs 10,000 players up to 4 s.
+
+        **Watch out for.** Batching rows into fewer statements and calling it solved. The limit is in rows, so 300,000 rows a second is still 300,000.
+    # probe: failure
+    - q: "Node 7 dies. Walk the next few seconds: what do its 10,000 players see, and when may another node accept their writes?"
+      level: Senior
+      topics: [/system-design/patterns/gossip-and-failure-detection]
+      a: |-
+        **Short answer.** Their game freezes for about 3.4 s, then jumps back to the last flush. Another node may accept a player's writes only after that player's owner number has risen in the database.
+
+        **Why.** Assume a heartbeat every second, death after 3 missed (normal pauses reach 1 s), and 60,000 − 32,000 = 28,000 spare row writes a second.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 to 3 s | Node 7 dies; heartbeats missed | Actions unconfirmed, game frozen |
+        | 3 s | Declared dead; owner numbers of its 10,000 players rise in a batch, 10,000 ÷ 28,000 = 0.36 s | Still frozen |
+        | 3.4 s | Players spread over 11 nodes, about 909 each, loading their rows on first request | Progress jumps back up to 4 s before 0 s, 2 s on average |
+        | After 3.4 s | Play resumes; total flushes unchanged at 30,000 a second | Normal |
+
+        Actions sent in the freeze were never confirmed; the client marks them failed.
+
+        **Watch out for.** Declaring death after one missed heartbeat. A node paused for 1 s then has its next flush refused by the fence: a pause costs 10,000 players up to 4 s of progress.
+    # probe: correctness
+    - q: "A trade commits in the database, then the cache update for player A fails. What does A see, and can the sword be spent twice?"
+      level: Senior
+      topics: [/system-design/patterns/concurrency-and-locking]
+      a: |-
+        **Short answer.** A's node shows the sword until it reloads A's inventory, but the sword cannot leave twice if every trade checks the database, not the cache. Store each item as one row with an owner, so a move is one conditional update, and give each trade and purchase an id so a retry returns the first result.
+
+        **Why.** Walk the crash points:
+
+        - Before the commit: nothing changed; retry.
+        - After the commit, before the cache update: A's cache still shows the sword, so the trade service marks it for reload. An offer before then, "set owner to C where owner is A", changes 0 rows.
+        - Both done: correct.
+        - A retry after a timeout: the owner check stops a second move but reports 0 rows: A is told a successful trade failed. A retried purchase moves no item row and would credit gems twice.
+
+        The client creates one trade id when the player confirms, and a purchase uses the app store's purchase id. The transaction inserts that id with its result under a unique constraint, one of its 3 row writes; a retry finds the row and returns the stored result.
+
+        **Watch out for.** Item counts per player. A move then writes two rows that must agree, and a bug on either side creates or destroys items.
+    # probe: tradeoff
+    - q: "Why not replicate each dirty entry to a second cache node instead of writing through for trades?"
+      level: Senior
+      topics: [/system-design/databases/sync-vs-async-replication]
+      a: |-
+        **Short answer.** It is a good fix for progress and the wrong one for trades. It survives one node's death, but the database still receives a trade's two sides at different times, and a paid purchase still lives only in memory.
+
+        **Why.** Assume each change is copied to a partner node before it is acknowledged, adding about 0.5 ms. That is 240,000 copies a second, 20,000 per node. One node's death then loses nothing; a loss needs both copies to die within one 4 s flush window.
+
+        For trades it falls short:
+
+        - A and B still flush up to 4 s apart, so in between the database holds the sword twice or not at all.
+        - The two copies do not fail independently: a rack loss, a deploy that restarts nodes in pairs or a cluster restart takes both.
+        - A purchase is real money. Its record must be as durable as the payment, not two copies in memory.
+
+        So replicate dirty progress, which shrinks the parent's 4 s loss to near zero for one death, and keep the transaction path for trades, purchases and loot at 2,000 row writes a second.
+
+        **Watch out for.** Putting a node's partner in the same rack or the same deploy batch. The second copy then fails with the first.
 
 - id: scale-cold-cache-cluster-cutover
   q: "A photo app's post-metadata service moves all reads to a new, empty cache cluster at 10:00. It serves 200,000 reads a second at a 95 percent hit rate, and the database replicas can take 16,000 reads a second. Within seconds the app fails, and it does not recover by itself. Why, and how should the cutover work?"
@@ -1288,28 +1540,95 @@
     - title: "Scaling Memcache at Facebook (NSDI 2013)"
       url: https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf
   a: |-
-    **Short answer.** Fill the new cluster's misses from the old, warm cluster before cutting over, so the database load never changes. Keep a concurrency limit in front of the database at all times, so that when a cache is cold, the queries it admits finish in time and fill the cache.
+    **Short answer.** Fill the new cluster's misses from the old, warm cluster before cutting over, so the database load never changes. Keep a concurrency limit in front of the database at all times, so a cold cache's admitted queries finish in time and fill it.
 
-    **What breaks first.** Assume 8 replicas of 2,000 reads a second each, about 8 ms per query, and an app timeout of 100 ms. Assume the top 2 million keys serve 80 % of reads and 20 million keys give the 95 % hit rate. Normally 5 % of 200,000 reads, 10,000 a second, reach the database: 62.5 % of 16,000.
+    **What breaks first.** Assume 8 replicas of 2,000 reads a second each, about 8 ms per query, and an app timeout of 100 ms. Assume this simple model: the top 2 million keys get 80 % of reads, the next 18 million 15 % (30,000 a second), the last 5 % miss even in a warm cache, and reads spread evenly over the keys inside each group. Normally 5 % of 200,000 reads, 10,000 a second, reach the database: 62.5 % of 16,000.
 
-    Cold, all 200,000 miss: 1 ÷ 0.05 = 20 times the normal database load, and 200,000 ÷ 16,000 = 12.5 times its capacity. The queue grows by 184,000 a second, so within a second every query waits more than 100 ms. The app gives up first, so nothing is stored. The hit rate stays near zero.
+    Cold, all 200,000 miss: 1 ÷ 0.05 = 20 times the normal database load, and 200,000 ÷ 16,000 = 12.5 times its capacity. The queue grows by 184,000 a second, so within a second every query waits past the 100 ms timeout: nothing is stored, and the hit rate stays near zero.
 
-    **Root cause.** Cache-aside fills only when a database answer arrives in time. A low hit rate makes every answer late, which keeps the hit rate low: a metastable failure that outlasts its trigger. The hit rate also hides how much load the cache absorbs: 95 % is 20 times, 99 % is 100 times.
+    **Root cause.** Cache-aside fills only when a database answer arrives in time. A low hit rate makes every answer late, which keeps the hit rate low: a metastable failure that outlasts its trigger.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Database-side admission plus a ramp | A proxy allows about 16 queries in flight per replica (2,000 a second × 8 ms) and a short queue, and refuses the rest at once. Set to 90 %, it admits 14,400 a second, each answered in time, so each fills a key. Move traffic in steps: with share x on the cold cluster, x × 200,000 + (1 − x) × 10,000 must stay under 14,400, so the first step is at most 2.3 %. | Refused reads while the cache fills. The top 2 million keys take at least 2,000,000 ÷ 14,400 = 139 s; at 80 % hit, misses are 40,000 a second and 12.8 % of reads are refused. Misses fall under 14,400 only at a 92.8 % hit rate, up to 18,000,000 ÷ 14,400 = 1,250 s (21 minutes) later. |
-    | Fill from the old cluster | Before cutover, a miss on the new cluster reads the old one and copies the value. The database still sees only the old cluster's 10,000 misses. Cut over when the new hit rate passes 94 %. | Both clusters run during the overlap. Deletes go to both, and a copy can bring back a value deleted a moment before, unless adds are refused for a short hold-off after a delete. |
+    | Admission limit, then a ramp or a cutover | A proxy allows about 16 queries in flight per replica (2,000 a second × 8 ms) and a short queue, and refuses the rest at once. Set to 90 %, it admits 14,400 a second, each answered in time. Ramp: with share x on the new cluster, x × 200,000 + (1 − x) × 10,000 stays under 14,400, so x starts at 2.3 %. | Ramp: nothing refused, but about an hour under this model. Full cutover behind the limit: (200,000 − 14,400) ÷ 200,000 = 93 % of reads refused at first, 12.8 % at 80 % hit after about 277 s, none after about 2,005 s (33 minutes). |
+    | Fill from the old cluster | Before cutover, a miss on the new cluster reads the old one and copies the value. Cut over when the new hit rate passes 94 %. | Both clusters run during the overlap. Deletes go to both, and a copy can bring back a value deleted a moment before, unless adds are refused for a hold-off after a delete, assume 2 s. |
 
-    **What I would pick.** Fill from the old cluster for this planned move: the database never sees a change. At least one large deployment documents this, with a two-second hold-off on deletes, cutting warm-up from days to hours. Keep the admission limit on permanently, because a lost node or a bad deploy can make a cache cold without warning. It gives up some memory and a few hours of double running.
+    Why so slow: refusals stop at 1 − 14,400 ÷ 200,000 = 92.8 % hit, which needs the top keys plus 85 % of the tail, 17.4 million fills: at least 17,400,000 ÷ 14,400 = 1,208 s. It takes longer: the 10,000 always-miss reads use admission too, and a tail key, read once per 18,000,000 ÷ 30,000 = 600 s, fills only when read.
 
-    **How you would see it in production.** Before cutover, the new cluster's hit rate in copy mode, required above 94 % for 10 minutes. In production, alert when the hit rate is below 90 % for 2 minutes and the database refuses more than 1 % of queries: "post cache cold: hit 62 %, database refusing 18 %".
+    **What I would pick.** Fill from the old cluster for this planned move: nothing is refused. At least one large deployment documents such a warm-up bringing cold clusters back in hours instead of days. Keep the admission limit on permanently, because a lost node or a bad deploy can make a cache cold without warning. It costs a few hours of double running.
 
-    **What sets a senior answer apart.** Sizes the database for a cache failure as well as for the hit rate. Stores a late answer anyway: a query the user gave up on can still fill the cache, which also breaks the loop.
+    **How you would see it in production.** Before cutover, the new cluster's copy-mode hit rate must stay above 94 % for 10 minutes. Afterwards, alert when the hit rate is below 90 % for 2 minutes and the database refuses more than 1 % of queries: "post cache cold: hit 62 %, database refusing 81 % of queries".
+
+    **What sets a senior answer apart.** Knows 95 % hit means 20 times less load and 99 % means 100 times. Stores a late answer anyway: a query the user gave up on can still fill the cache, which also breaks the loop.
 
     **Watch out for.** Adding retries: one retry turns 12.5 times capacity into 25.
+  followUps:
+    # probe: bottleneck
+    - q: "Reads triple to 600,000 a second and the hit rate stays at 95 percent. What happens to the database's margin?"
+      level: Mid
+      topics: [/system-design/fundamentals/capacity-planning]
+      a: |-
+        **Short answer.** It is gone even with a warm cache: misses reach 30,000 a second against 16,000. The admission limit turns that into steady refusals instead of a collapse. Triple the replicas, or raise the hit rate.
+
+        **Why.** 5 % of 600,000 is 30,000 reads a second, 1.9 times the 8 replicas. Admission at 14,400 a second refuses 30,000 − 14,400 = 15,600 reads a second, 2.6 %, all day. They are refused fast, so admitted queries still fill keys; refused keys stay absent, so the hit rate settles a little lower instead of collapsing.
+
+        Back to 62.5 % busy: 30,000 ÷ 0.625 = 48,000 a second, 24 replicas, with admission at 90 %, 43,200. The ratios then match today: a cold cache is still 12.5 times capacity, and the first ramp step is still (43,200 − 30,000) ÷ (600,000 − 30,000) = 2.3 %. What changes is the size of one hit-rate point: 6,000 reads a second instead of 2,000.
+
+        Raising the hit rate instead means misses of 10,000, a 98.3 % hit rate; measure the memory that takes on a sample of the read trace before buying either.
+
+        **Watch out for.** Sizing from the 95 % average. With 24 replicas, a dip to 93 % adds 12,000 misses a second, and below 92.8 % refusals start.
+    # probe: failure
+    - q: "The old cluster dies halfway through the warm-up. What happens minute by minute?"
+      level: Mid
+      topics: [/system-design/patterns/back-pressure]
+      a: |-
+        **Short answer.** The new cluster's misses fall on the database at once. The admission limit refuses the excess, admitted queries fill keys, and refusals end about 21 minutes later in the parent's model. Without it, this is the parent's collapse.
+
+        **Why.** Assume users read through the new cluster at an 85 % hit rate at 10:30, and the copy client marks the old cluster down after 5 failures.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 10:30 | Copies fail; the new cluster's 15 % of 200,000 = 30,000 misses go to the database | A few slow loads |
+        | 10:30:01 | Admission passes 14,400 a second, refuses 15,600 | 7.8 % of post loads fail fast |
+        | 10:32 | Parent's alert fires: hit below 90 %, refusing over 1 % | Same |
+        | About 10:51 | Past 92.8 % hit, refusals stop | Failures fade out |
+
+        At 85 % the top keys and a third of the tail are filled; each remaining tail key is read once per 600 s and fills only when admitted: about 1,280 s in that model.
+
+        **Watch out for.** A copy client that waits its full timeout on each call to the dead cluster: every miss pays it.
+    # probe: correctness
+    - q: "During warm-up a post is removed for abuse. How could the new cluster still show it, and for how long?"
+      level: Senior
+      topics: [/system-design/patterns/consistency-models]
+      a: |-
+        **Short answer.** Through a copy that adds it back after the 2 s hold-off, a removal path that deletes only in the old cluster, or a copy that gets a fresh TTL. Mark removals instead of deleting, and copy with add and the remaining TTL.
+
+        **Why.** Assume post metadata is cached for 1 hour.
+
+        - **Late copy.** At 0 ms a new-cluster miss reads the post from the old cluster. At 1 ms the removal deletes in both, starting the 2 s hold-off. A copy within 2 s is refused; one paused longer adds the post back for up to 1 hour.
+        - **One-sided delete.** Old code deletes only in the old cluster; the new one keeps the post up to 1 hour.
+        - **Fresh TTL.** An entry filled 59 minutes ago and copied with a new hour lives about 2 hours.
+
+        The fix: a removal sets a "removed" value in both clusters for the full hour instead of deleting. Copies use add, which succeeds only when the key is absent, so any copy is refused while the marker exists; the new cluster is not yet full, so nothing evicts it. Readers treat it as gone.
+
+        **Watch out for.** A longer hold-off: 10 s still loses to a longer pause and blocks refills of every edited post for 10 s.
+    # probe: tradeoff
+    - q: "Why not pre-load the new cluster by replaying yesterday's access log?"
+      level: Mid
+      a: |-
+        **Short answer.** It puts the warm-up load on the database instead of the old cluster, takes over an hour for the full set, and still starts cold on new posts. Use it only when there is no warm cluster to copy from.
+
+        **Why.** Assume posts created after the log was cut take 20 % of reads at 10:00. With normal traffic running, the preload must fit under the admission limit: 14,400 − 10,000 = 4,400 reads a second spare. The top 2 million keys take 2,000,000 ÷ 4,400 = 455 s; all 20 million take 4,545 s, 76 minutes.
+
+        At cutover every new post misses, so the hit rate is at most 80 %: at least 40,000 misses a second, and at least the parent's 12.8 % of reads refused until they fill. Values loaded at 08:45 can change before 10:00, so the preload needs the same dual deletes as the copy plan.
+
+        The copy plan keeps the database at 10,000 and copies new posts as they are read.
+
+        Preloading wins for a new region or after the old cluster is lost: load the top keys within spare capacity, cut over behind the admission limit, and ramp.
+
+        **Watch out for.** Preloading every key in the log. Much of the tail was read once and will not be read again.
 
 # --- dual-writes-exactly-once ---
 - id: scale-exactly-once-job-sends-duplicate-sms
