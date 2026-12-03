@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { waitForHydration } from "./support/hydration";
 import { builtAppEnv, buildSections } from "./support/registry";
 
 // @core claims the site makes about itself and about others (governance T-003, T-004):
@@ -65,7 +66,16 @@ test.describe(`claims, APP_ENV=${env} @core`, () => {
     test.skip(!directory, "no directory section is on in this build");
     await page.goto(directory!.href);
     const main = page.locator("main");
-    await expect(main.locator('[data-company-list="representative"]')).toContainText("Selected for company interviews");
+    // The lists are rendered in the browser (CompanyExplorer reads ?company= with useSearchParams, so its Suspense
+    // boundary is client-rendered), after the page has hydrated and React has rendered the whole question payload
+    // (~2.3 MB of RSC on /companies). In the Linux Playwright image that took 3.7 s after load, 10 s at 4x CPU
+    // throttling, so the 5 s default failed on CI runners. Like waitForHydration, this is a precondition, not a
+    // speed check; until the lists exist the wording assertions below would pass on an empty page.
+    await waitForHydration(page);
+    const representative = main.locator('[data-company-list="representative"]');
+    await expect(representative).toBeVisible({ timeout: 15_000 });
+    await expect(main.locator('[data-company-list="reported"]')).toContainText("Reported at a named company");
+    await expect(representative).toContainText("Selected for company interviews");
     await expect(main).not.toContainText(/Asked at|Asked in interviews|publicly reported to ask/);
     // A representative tag is never labelled as reported.
     const practice = main.locator('span[data-company-basis="representative"]');
