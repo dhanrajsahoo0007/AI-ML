@@ -22,6 +22,7 @@ function guard(command: string | null, { gate = "pass", branch = "feature/x", pr
     input: stdin ?? "",
     encoding: "utf8",
     env: {
+      NODE_ENV: "test",
       PATH: process.env.PATH,
       GUARD_GOVERNANCE_CMD: gate === "pass" ? "true" : "false",
       GUARD_CURRENT_BRANCH: branch,
