@@ -149,7 +149,8 @@ describe("backup-nightly: encrypted dump, main only, skips until configured (T-0
     // The database URL never appears on a docker command line.
     expect(text).toContain("docker run --rm -e BACKUP_DATABASE_URL ");
     expect(text).toMatch(/KEEP_DAILY: "30"/);
-    expect(text).toMatch(/KEEP_MONTHLY: "12"/);
+    // No monthly copies by default: the privacy page promises deleted data leaves backups within 30 days.
+    expect(text).toMatch(/KEEP_MONTHLY: "0"/);
   });
 
   it("skips with a notice when nothing is set and fails when only part is", () => {

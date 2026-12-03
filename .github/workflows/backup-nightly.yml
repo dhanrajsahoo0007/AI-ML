@@ -39,8 +39,10 @@ concurrency:
 env:
   # pg_dump must be at least the server's major version (Neon Postgres 17). Same image as the CI services.
   PG_IMAGE: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+  # The privacy page promises that deleted data leaves backups within 30 days, so no monthly copies are kept by
+  # default. Raising KEEP_MONTHLY means changing that promise on the privacy page first (governance T-051).
   KEEP_DAILY: "30"
-  KEEP_MONTHLY: "12"
+  KEEP_MONTHLY: "0"
 
 jobs:
   refuse:
@@ -158,8 +160,8 @@ jobs:
           [ "$stored" = "$size" ] || { echo "::error::Uploaded ${daily} is ${stored} bytes, expected ${size}."; exit 1; }
           echo "Uploaded ${daily} (${size} bytes)"
 
-          # The first successful backup of a month is also the monthly one.
-          if ! s3 s3api head-object --bucket "$BACKUP_R2_BUCKET" --key "$monthly" > /dev/null 2>&1; then
+          # The first successful backup of a month is also the monthly one (only when monthly copies are kept).
+          if [ "$KEEP_MONTHLY" -gt 0 ] && ! s3 s3api head-object --bucket "$BACKUP_R2_BUCKET" --key "$monthly" > /dev/null 2>&1; then
             s3 s3 cp --only-show-errors "s3://${BACKUP_R2_BUCKET}/${daily}" "s3://${BACKUP_R2_BUCKET}/${monthly}"
             echo "Copied to ${monthly}"
           fi

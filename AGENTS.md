@@ -281,7 +281,8 @@ runs it.
   `scripts/restore-drill.sh --key <age key file> --target <new database URL> --confirm-host <its host>`, then point
   Hyperdrive at it. Never restore over production in place.
 - **Backups (owner setup, once):** `.github/workflows/backup-nightly.yml` dumps production nightly (pg_dump 17,
-  custom format), encrypts it with age and uploads it to R2: 30 daily and 12 monthly copies. Until it is set up it
+  custom format), encrypts it with age and uploads it to R2: 30 daily copies (no monthly copies by default,
+  so deleted data leaves the backups within 30 days, as the privacy page says). Until it is set up it
   skips with a notice. (1) `age-keygen -o tts-backup.key` on your own machine; keep the file offline (password
   manager plus one paper or USB copy); its `age1…` public line goes into the variable `BACKUP_AGE_PUBLIC_KEY`.
   (2) Create a private R2 bucket only for backups and an R2 API token with Object Read & Write on that bucket:
