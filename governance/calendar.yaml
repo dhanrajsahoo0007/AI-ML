@@ -38,3 +38,11 @@
   due: TODO(owner)
   warnDays: 14
   what: "After the first CI run prints the Worker size, lower WORKER_GZIP_BUDGET_BYTES in apps/web/scripts/worker-size.ts to about 1.2 x that size (T-055)"
+- id: csp-enforce-staging
+  due: 2026-12-17
+  warnDays: 7
+  what: "Two weeks of report-only document CSP on staging: no unexplained csp_violation or csp_untrusted_inline_script logs, then set CSP_MODE to enforce for staging in apps/web/wrangler.jsonc (AGENTS.md, Runbooks: Enforce the CSP; T-060). Move this date if staging was deployed later"
+- id: csp-enforce-production
+  due: 2027-01-07
+  warnDays: 7
+  what: "After staging has enforced the CSP cleanly and production has run report-only without unexplained violations, set CSP_MODE to enforce for production (AGENTS.md, Runbooks: Enforce the CSP; T-060)"

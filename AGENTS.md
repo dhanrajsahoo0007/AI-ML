@@ -127,8 +127,10 @@ Browser ─► Cloudflare edge ─► static assets (/_next/static, fonts, /_a/*
                                  └─ /api/* (auth, account, progress, newsletter, test, vitals, health) ─► Postgres
 ```
 
-Security headers and the report-only CSP come from `apps/web/next.config.ts` via
-`apps/web/src/features/seo/security-headers.ts`, not from middleware.
+Security headers and the baseline CSP come from `apps/web/next.config.ts` via
+`apps/web/src/features/seo/security-headers.ts`, not from middleware. On Cloudflare, `apps/web/worker.mjs` then gives
+every HTML document a per-response nonce and a script-src without `'unsafe-inline'`, report-only or enforced by
+`CSP_MODE` (`apps/web/src/features/seo/csp.worker.ts`; runbook **Enforce the CSP**).
 
 **Build pipeline** (`npm run build`; `prebuild` runs first): `apps/web/scripts/content-dates.mjs` (last-updated
 dates from git) → `apps/web/scripts/render-mermaid.mjs` (every Mermaid fence to light + dark SVG in headless
@@ -305,6 +307,19 @@ URL>`; it refuses a non-empty database or an unconfirmed remote host. Log the re
   2 min skew), then delete `ENTITLEMENT_SECRET_PREVIOUS`. Nobody is signed out. Rotating `BETTER_AUTH_SECRET` signs
   everyone out. `NEWSLETTER_TOKEN_SECRET` has no previous-key slot: rotating it breaks every unsubscribe link already
   sent, so don't, until a keyring is added.
+- **Enforce the CSP (T-060):** the HTML documents' Content-Security-Policy has one switch per environment, `CSP_MODE`
+  (`report-only` or `enforce`) in the environment's `vars` in `apps/web/wrangler.jsonc`; the Worker applies it
+  (`apps/web/src/features/seo/csp.worker.ts`). (1) Deploy to staging with `report-only` (the default everywhere) and
+  switch on there every optional tool production will use (Sentry, PostHog, the Cloudflare beacon, Turnstile).
+  (2) For two weeks, look at the staging logs in Workers Observability for `csp_violation` (from `/api/csp-report`)
+  and `csp_untrusted_inline_script` (from the Worker), and click through sign-in, account, checkout, an article, a
+  premium preview and the DSA runner if it is on. (3) No unexplained violation: a PR sets `env.staging.vars.CSP_MODE`
+  to `enforce`; after the deploy, check the same pages. (4) Production: once staging has enforced cleanly and
+  production has run report-only for at least 7 days without unexplained violations, a PR sets
+  `env.production.vars.CSP_MODE` to `enforce` (release to `main`). Dates: `csp-enforce-staging` and
+  `csp-enforce-production` in `governance/calendar.yaml`. Rollback: `npx wrangler rollback` to the version before the
+  switch (**Rollback**), then a PR back to `report-only`. A blocked script is fixed in
+  `apps/web/src/features/seo/document-csp.ts` and its tests, never by adding `'unsafe-inline'` or `'unsafe-eval'`.
 - **Incident / post-mortem:** triage → contain (kill switch, rotate secrets, revoke sessions) → assess data exposure
   → notify users and authorities within GDPR (72 h) and DPDP timelines → blameless post-mortem with dated action
   items, each a linked PR; turn lessons into rules in this file.

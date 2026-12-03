@@ -29,6 +29,8 @@ const CSP_HOSTS = {
   googleAvatars: "https://lh3.googleusercontent.com",
   /** Google OAuth form posts (plan §8.3). */
   googleAccounts: "https://accounts.google.com",
+  /** Cloudflare Turnstile widget (newsletter sign-up), only when NEXT_PUBLIC_TURNSTILE_SITE_KEY is set at build. */
+  turnstile: "https://challenges.cloudflare.com",
   /** TODO(Phase 5): Dodo checkout origin (form-action; frame-src only if the checkout is embedded). */
   dodoCheckout: [] as string[],
   dodoCheckoutEmbedded: [] as string[],
@@ -46,25 +48,36 @@ interface CspOptions {
    * policy is applied only to the runner chunks, never to pages.
    */
   dsaRunner?: boolean;
+  /**
+   * The Turnstile widget on the newsletter sign-up (script-src and frame-src challenges.cloudflare.com). Default: on
+   * when NEXT_PUBLIC_TURNSTILE_SITE_KEY is set in the build environment, like the observability hosts.
+   */
+  turnstile?: boolean;
 }
 
 const PYODIDE_CDN = "https://cdn.jsdelivr.net";
 
 /**
- * The Content-Security-Policy from §11.4. `'unsafe-inline'` scripts are a known trade-off: nonces would force
- * dynamic rendering and break edge caching (see the compensating controls in §11.4).
+ * The Content-Security-Policy from §11.4, as next.config.ts sends it. On Cloudflare every HTML document then goes
+ * through the Worker (document-csp.ts, csp.worker.ts), which removes `'unsafe-inline'` from script-src, adds a
+ * per-response nonce to the inline scripts it trusts, and sends the policy report-only or enforced per
+ * environment (`CSP_MODE` in wrangler.jsonc, governance T-060). `'unsafe-inline'` stays here only for responses
+ * that never reach the Worker's document step: `next start` / `next dev` (local and E2E), and non-HTML files.
+ * Styles keep `'unsafe-inline'`: React style attributes, next/font and the inline SVG diagrams need it.
  *
- * Not included while the policy is Report-Only, to be added when it is enforced (Phase 7):
- * - `upgrade-insecure-requests`: browsers ignore it in a report-only policy and log a console error for it.
+ * `upgrade-insecure-requests` is added by the Worker only when the policy is enforced (browsers ignore it in a
+ * report-only policy and log a console error for it).
  */
 export function contentSecurityPolicy({
   dev = false,
   reportEndpoint = CSP_REPORT_ENDPOINT,
   observability = observabilityCspHosts(process.env as PublicObservabilityEnv),
   dsaRunner = false,
+  turnstile = Boolean(process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY),
 }: CspOptions = {}): string {
   const h = CSP_HOSTS;
   const o = observability;
+  const frames = [...(turnstile ? [h.turnstile] : []), ...h.dodoCheckoutEmbedded];
   const directives: [string, ...string[]][] = [
     ["default-src", "'self'"],
     [
@@ -74,13 +87,14 @@ export function contentSecurityPolicy({
       ...(dev || dsaRunner ? ["'unsafe-eval'"] : []),
       ...(dsaRunner ? ["'wasm-unsafe-eval'", PYODIDE_CDN] : []),
       ...o.scriptSrc,
+      ...(turnstile ? [h.turnstile] : []),
     ],
     ["connect-src", "'self'", ...o.connectSrc, ...(dsaRunner ? [PYODIDE_CDN] : [])],
     ["worker-src", "'self'", "blob:"],
     ["img-src", "'self'", "data:", h.googleAvatars],
     ["style-src", "'self'", "'unsafe-inline'"],
     ["font-src", "'self'"],
-    ...(h.dodoCheckoutEmbedded.length > 0 ? [["frame-src", ...h.dodoCheckoutEmbedded] as [string, ...string[]]] : []),
+    ...(frames.length > 0 ? [["frame-src", ...frames] as [string, ...string[]]] : []),
     ["form-action", "'self'", h.googleAccounts, ...h.dodoCheckout],
     ["base-uri", "'self'"],
     ["object-src", "'none'"],
@@ -98,7 +112,10 @@ interface SecurityHeaderOptions extends CspOptions {
    * staging copy never competes with the real site.
    */
   indexable?: boolean;
-  /** Switch to `true` in Phase 7, after 7 days of reports with no unexplained violations (§11.4). */
+  /**
+   * Sends this baseline as an enforced policy. Off everywhere: HTML documents on Cloudflare are switched per
+   * environment by the Worker (`CSP_MODE`); static files and `next start` keep the report-only baseline.
+   */
   enforceCsp?: boolean;
 }
 
@@ -114,6 +131,7 @@ export function securityHeaders(options: SecurityHeaderOptions = {}): { key: str
         reportEndpoint,
         observability: options.observability,
         dsaRunner: options.dsaRunner,
+        turnstile: options.turnstile,
       }),
     },
     ...(reportEndpoint ? [{ key: "Reporting-Endpoints", value: `csp="${reportEndpoint}"` }] : []),

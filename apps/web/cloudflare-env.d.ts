@@ -8,6 +8,8 @@
 interface CloudflareEnv {
   /** `vars.APP_ENV` per environment (also inlined at build by next.config.ts). */
   APP_ENV?: "local" | "preview" | "staging" | "production";
+  /** `vars.CSP_MODE` per environment: `report-only` or `enforce` for the HTML documents' CSP (T-060). */
+  CSP_MODE?: string;
   /** Secret: comma-separated section keys served as a 503 maintenance page (plan §5.1.1). */
   SECTIONS_KILL?: string;
   /** Secrets: `<kid>:<base64url key>` for the `tts_ent` cookie (plan §11.3). */
