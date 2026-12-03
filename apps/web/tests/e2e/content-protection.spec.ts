@@ -34,7 +34,9 @@ test.describe("content protection", () => {
     await page.mouse.move(box.x + box.width - 2, box.y + box.height - 2, { steps: 5 });
     await page.mouse.up();
     expect(await page.evaluate(() => getSelection()?.toString() ?? "")).toBe("");
-    await expect(paragraph).toHaveCSS("user-select", "none");
+    // The rule sits on <main>. `user-select` is not inherited, so Firefox and WebKit report `auto` as the
+    // paragraph's computed value (only Chromium reports `none`); the empty selection above is what users get.
+    await expect(page.locator("main")).toHaveCSS("user-select", "none");
   });
 
   test("copying puts the notice on the clipboard instead of the content", async ({ page }) => {
@@ -46,7 +48,8 @@ test.describe("content protection", () => {
         const data = new DataTransfer();
         const ev = new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: data });
         el.dispatchEvent(ev);
-        return { cancelled: ev.defaultPrevented, text: data.getData("text/plain") };
+        // Read what the page wrote from the event: Firefox gives listeners a copy of `data`, not `data` itself.
+        return { cancelled: ev.defaultPrevented, text: ev.clipboardData?.getData("text/plain") ?? "" };
       });
     expect(result.cancelled).toBe(true);
     expect(result.text).toMatch(NOTICE);
