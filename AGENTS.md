@@ -7,7 +7,8 @@ Instructions for coding agents working in this repo. Humans start with `README.m
 Deeper guides live next to the code: `apps/web/content/AGENTS.md`, `apps/web/assets/AGENTS.md`,
 `apps/web/src/server/db/AGENTS.md`, `apps/web/src/server/edge/AGENTS.md` and `apps/web/src/features/<x>/AGENTS.md`.
 Step-by-step skills are in `.claude/skills/` (`add-article`, `add-section`, `release-section`, `add-asset`,
-`add-api-route`, `add-migration`, `add-dsa-problem`, `write-newsletter-issue`, `review-before-merge`).
+`add-api-route`, `add-migration`, `add-dsa-problem`, `write-newsletter-issue`, `review-before-merge`,
+`governance-check`).
 
 ## Product
 
@@ -197,6 +198,7 @@ Run from the repo root (Node 22, see `.nvmrc`; npm only, `npm ci` with the commi
 | `npm run asset:new -w web` · `npm run asset:find -w web`           | Scaffold an asset with its sidecar · search the library                  |
 | `npm run preview -w web`                                           | Cloudflare Workers build + local preview (no account needed)             |
 | `npm run knip` · `npm run check:agents-md` · `npm run check:brand` | Unused code/deps · checks every agent doc · blocks the former brand name |
+| `npm run check:governance` (`-- --mode release` before `main`)     | Governance gate: licences, logos, claims, privacy registers, CI pinning  |
 
 Before you finish, follow `.claude/skills/review-before-merge/SKILL.md`.
 
@@ -284,6 +286,24 @@ and the section registry need code-owner review (`.github/CODEOWNERS`).
 
 The branch rules GitHub should enforce are in `.github/rulesets/` (`main`: pull request plus the `ci-gate` check, the
 last job of `.github/workflows/ci.yml`; `development`: no force-push or deletion). Applying them is an owner task.
+
+## Governance
+
+Copyright, trademarks, claims, personal data, vendors, licences, security config and release blocks are rules kept
+as data in `governance/` (registers such as `governance/vendors.yaml`, `governance/data-inventory.yaml`,
+`governance/release-blocks.yaml`) and checked by `npm run check:governance` (one file per check in
+`apps/web/scripts/governance/checks/`; the table of checks, baselines and how to add one: `governance/README.md`).
+
+- Every PR: `npm run check:governance` passes (CI job `governance`, part of `ci-gate`). A new cookie, storage key,
+  table, vendor host, logo or dependency licence goes into its register in the same PR.
+- Before `main` (a release): `npm run check:governance -- --mode release` and the manual review in
+  `governance/CHECKLIST.md` (`.claude/skills/governance-check/SKILL.md`).
+- Weekly: `.github/workflows/governance-weekly.yml` runs `scheduled` mode and updates the issue "Governance weekly".
+- Locally: the `pre-push` hook in `.pre-commit-config.yaml` runs the gate (release mode when pushing to `main`), and
+  `scripts/guard-release.sh` refuses commands that push or merge to `main` while the gate fails, deploy with
+  `wrangler --env production|staging`, migrate a non-local database or change the repository's visibility.
+- Never silence a finding by loosening a register, growing a baseline or adding a `governance-allow` comment; fix it
+  or record a reviewed exception with its reason. Baselines in `governance/baselines/` may only shrink.
 
 ## Planned
 
