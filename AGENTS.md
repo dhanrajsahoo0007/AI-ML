@@ -137,8 +137,8 @@ Chromium, cached) → `apps/web/scripts/build-assets.ts` (asset manifest, AVIF/W
 only). Build outputs (src/generated/, .build-cache/, public/\_a/) are gitignored.
 
 **Data model at a glance** (Postgres, `apps/web/src/server/db/schema/`): auth `user`, `session`, `account`,
-`verification`; billing `customer`, `subscription`, `entitlement`, `payment`, `fx_rate`, `webhook_event`, view
-`current_entitlement`; account data `consent_log`, `progress`, `bookmark`, `audit_log`; newsletter
+`verification`; billing `customer`, `subscription`, `entitlement`, `payment`, `fx_rate`, `webhook_event`, `refund_request`
+(refund and withdrawal requests from Account → Billing), view `current_entitlement`; account data `consent_log`, `progress`, `bookmark`, `audit_log`; newsletter
 `newsletter_subscriber`, `newsletter_event`, `newsletter_sync` (Resend push queue), `newsletter_broadcast` (one send
 per issue and audience). IDs are UUIDv7 made in the app.
 

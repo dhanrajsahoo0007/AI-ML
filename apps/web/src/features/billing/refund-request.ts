@@ -15,9 +15,9 @@ import { PLANS } from "./plans";
 // One open request per subscription (a partial unique index backs the check). This is also the EU online
 // withdrawal function: the `withdrawal` kind, confirmed with its own button, acknowledged by the receipt email.
 
-export const REFUND_REQUEST_KINDS = ["guarantee", "withdrawal", "other"] as const;
-export type RefundRequestKind = (typeof REFUND_REQUEST_KINDS)[number];
-export const REFUND_NOTE_MAX = 500;
+const REFUND_REQUEST_KINDS = ["guarantee", "withdrawal", "other"] as const;
+type RefundRequestKind = (typeof REFUND_REQUEST_KINDS)[number];
+const REFUND_NOTE_MAX = 500;
 
 /** The API body (the route() wrapper makes it strict). Mirrors the database check on `note`. */
 export const refundRequestBody = z.object({
@@ -26,7 +26,7 @@ export const refundRequestBody = z.object({
 });
 
 /** The guarantee for a user's payments, as Account → Billing shows it (billingOverview uses the same query). */
-export async function guaranteeFor(db: Db, userId: string, now: Date = new Date()): Promise<GuaranteeResult> {
+async function guaranteeFor(db: Db, userId: string, now: Date = new Date()): Promise<GuaranteeResult> {
   const payments = await db
     .select({ status: payment.status, createdAt: payment.createdAt, plan: subscription.plan })
     .from(payment)
@@ -62,7 +62,7 @@ const NOT_ELIGIBLE: Record<Exclude<GuaranteeResult, { eligible: true }>["reason"
 };
 
 /** One line for the emails: "Applies until 9 December 2026" / "No longer applies (already used)". */
-export function describeGuarantee(g: GuaranteeResult): string {
+function describeGuarantee(g: GuaranteeResult): string {
   return g.eligible ? `Applies until ${date(g.until)}` : `No longer applies (${NOT_ELIGIBLE[g.reason]})`;
 }
 

@@ -22,7 +22,7 @@ const storageSchema = z.object({
   ),
 });
 
-export interface StorageRow {
+interface StorageRow {
   name: string;
   type: string;
   purpose: string;

@@ -8,7 +8,7 @@ import { PLANS } from "./plans";
 // then the IP country), the interval, that it renews automatically, and the next renewal date if they pay now.
 // Pure, so the page and the checkout API compute the same thing from the same request.
 
-export interface CheckoutSummary {
+interface CheckoutSummary {
   plan: Plan;
   label: string;
   interval: "month" | "year";

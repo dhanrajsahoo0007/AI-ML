@@ -11,7 +11,7 @@ import type { EmailMessage } from "../../email";
 //            asks for an acknowledgement of receipt). It promises nothing beyond what the refund policy says.
 // Transactional, no unsubscribe link. createElement, not JSX (see features/email/AGENTS.md).
 
-export interface RefundRequestEmailProps {
+interface RefundRequestEmailProps {
   requestId: string;
   kind: "guarantee" | "withdrawal" | "other";
   note: string | null;

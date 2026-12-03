@@ -32,7 +32,7 @@ export function resolveBasePrices(
   return { monthly, yearly, sample: false };
 }
 
-export interface TierPrices {
+interface TierPrices {
   monthly: string;
   yearly: string;
   sample: boolean;

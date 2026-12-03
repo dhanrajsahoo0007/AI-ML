@@ -11,7 +11,7 @@ import { PLANS } from "./plans";
 // `auto-renewal-2026-12/pro_monthly/usd-9`, or `…/unpriced` while prices aren't announced. The server recomputes it
 // from the same request and refuses a mismatch.
 
-export const CHECKOUT_CONSENTS = {
+const CHECKOUT_CONSENTS = {
   // T-049: purchases are for adults (Terms §2). Its own text version; the sign-in box keeps `age-2026-11`.
   adult: {
     kind: "age_confirmation",
@@ -39,7 +39,7 @@ export const AUTO_RENEWAL_VERSION = "auto-renewal-2026-12";
 
 type ConsentKind = "age_confirmation" | "terms" | "eu_withdrawal_waiver" | "auto_renewal";
 
-export interface CheckoutConsent {
+interface CheckoutConsent {
   key: CheckoutConsentKey;
   kind: ConsentKind;
   version: string;

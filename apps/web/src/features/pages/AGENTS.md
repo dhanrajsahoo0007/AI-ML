@@ -1,8 +1,9 @@
 # features/pages: simple site pages (legal, contact, security, pricing copy)
 
 Loads the MDX pages in `apps/web/content/pages/` (terms, privacy, refunds, attributions, copyright, contact,
-security, pricing FAQ), fills in business placeholders, and renders them in a copyable layout. Routes:
-`apps/web/src/app/legal/`, `apps/web/src/app/contact/`, `apps/web/src/app/security/`, `apps/web/src/app/pricing/`.
+security, accessibility, pricing FAQ), fills in business placeholders, and renders them in a copyable layout. Routes:
+`apps/web/src/app/legal/`, `apps/web/src/app/contact/`, `apps/web/src/app/security/`, `apps/web/src/app/accessibility/`,
+`apps/web/src/app/pricing/`.
 
 ## Public API
 
@@ -15,7 +16,7 @@ security, pricing FAQ), fills in business placeholders, and renders them in a co
 - `placeholders.ts`: `resolvePlaceholders(source, values)`, `placeholderKeys(source)`.
 - `storage-table.tsx`: `<StorageTable />`, the privacy page's cookie and browser-storage table, built at build time
   from `governance/data-inventory.yaml` (`storageRows()`; `devOnly` keys left out). `loadPageDoc` passes it to every
-  page's MDX compile. Add a cookie or storage key to the register, never to `privacy.mdx` (T-046).
+  page's MDX compile. Add a cookie or storage key to the register, never to `apps/web/content/pages/legal/privacy.mdx` (T-046).
 - `billing-period.client.tsx`: `<BillingPeriod>`, the monthly/yearly switch on the pricing page (sets
   `data-period`; prices are server-rendered and shown with CSS variants).
 - `region-switcher.client.tsx`: `<RegionSwitcher countries>`, "Show prices for" on the pricing page: a select and
@@ -43,7 +44,9 @@ security, pricing FAQ), fills in business placeholders, and renders them in a co
   is prerendered per checkout state and regional price tier (`apps/web/src/app/pricing/pricing-view.tsx`, routes
   `apps/web/src/app/pricing/[tier]/` and `apps/web/src/app/pricing/live/[tier]/`); middleware picks the visitor's
   (`apps/web/src/server/edge/AGENTS.md`). A tier's price is the base USD price × its share, rounded (`tierPriceUsd`
-  in `apps/web/src/config/pricing-tiers.ts`). Until `PRICE_MONTHLY_USD` / `PRICE_YEARLY_USD` are set, local and
+  in `apps/web/src/config/pricing-tiers.ts`); `apps/web/src/config/price-estimate.ts` (`resolveBasePrices`,
+  `tierPrices`) is the one place that turns the `apps/web/src/config/business.ts` prices into the estimate, shared with `/checkout` (T-044).
+  Prices are labelled "plus applicable taxes, shown at checkout". Until `PRICE_MONTHLY_USD` / `PRICE_YEARLY_USD` are set, local and
   preview builds show sample prices ($9 / $90 base) and staging and production show "Price announced at launch"
   for every tier.
 - Pages are static: no request data, no database.

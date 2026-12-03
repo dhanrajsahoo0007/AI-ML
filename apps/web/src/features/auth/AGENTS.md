@@ -19,8 +19,12 @@ wrapper every API handler uses. Code-owner review required (`.github/CODEOWNERS`
 
 `/sign-in` → age/parental-consent checkbox → `POST /api/account/consent` sets a short-lived cookie scoped to
 `/api/auth` → "Continue with Google" → `apps/web/src/app/api/auth/[...all]/route.ts` (Better Auth inside `route`) →
-Google callback → session row created → hooks: keep the newest 3 sessions, record `age_confirmation` in
-`consent_log`, revoke the browser's previous session (fixation) → `/sign-in/complete` merges signed-out progress.
+Google callback → user row created (new accounts only: hook records `terms` and `privacy` in `consent_log` with the
+sign-up statement's versions, T-047, when the age cookie is present) → session row created → hooks: keep the newest
+3 sessions, record `age_confirmation` in `consent_log`, revoke the browser's previous session (fixation) →
+`/sign-in/complete` merges signed-out progress. The sign-up statement ("By continuing, you agree to our Terms of
+Service and confirm you've read our Privacy Policy") is in `sign-in-form.client.tsx`; change its wording together
+with `CONSENT_VERSIONS.signup_terms` / `signup_privacy` in `apps/web/src/server/db/consent.ts`.
 
 ## Invariants and gotchas
 
