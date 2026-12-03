@@ -50,6 +50,40 @@ describe("newsletter-send runs only from main (M5)", () => {
   });
 });
 
+describe("governance-weekly writes one issue and nothing else", () => {
+  const file = "governance-weekly.yml";
+  const wf = () => load(file) as Workflow & { permissions?: unknown };
+
+  it("runs only on its schedule or by hand", () => {
+    expect(Object.keys(wf().on).sort()).toEqual(["schedule", "workflow_dispatch"]);
+  });
+
+  it("asks for read access to the code and write access to issues only, and uses no secrets", () => {
+    expect(wf().permissions).toEqual({ contents: "read", issues: "write" });
+    for (const job of Object.values(wf().jobs)) {
+      expect(job.permissions).toBeUndefined();
+      expect(job.environment).toBeUndefined();
+    }
+    // The only token is the run's own GITHUB_TOKEN, given to gh.
+    expect(raw(file)).not.toMatch(/secrets\./);
+    expect(raw(file)).toMatch(/GH_TOKEN: \$\{\{ github\.token \}\}/);
+  });
+
+  it("checks out without keeping credentials and pins every action by commit SHA", () => {
+    const steps = Object.values(wf().jobs).flatMap((job) => job.steps ?? []);
+    for (const step of steps.filter((s) => s.uses)) expect(step.uses).toMatch(/@[0-9a-f]{40}$/);
+    const checkout = steps.find((s) => s.uses?.startsWith("actions/checkout@"))!;
+    expect(checkout.with?.["persist-credentials"]).toBe(false);
+  });
+
+  it("runs the gate in scheduled mode with a JSON report and keeps one issue titled Governance weekly", () => {
+    const text = raw(file);
+    expect(text).toMatch(/npm run check:governance -- --mode scheduled --json /);
+    expect(text).toMatch(/gh issue edit /);
+    expect(text).toMatch(/gh issue create --title "Governance weekly"/);
+  });
+});
+
 describe("deploy verifies with the whole CI suite", () => {
   it("calls ci.yml read-only and without secrets, and deploys only after it", () => {
     expect(Object.keys(load("ci.yml").on)).toContain("workflow_call");
