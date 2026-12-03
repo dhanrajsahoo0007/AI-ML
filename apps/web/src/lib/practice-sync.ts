@@ -20,9 +20,19 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+/**
+ * Lets go of a response whose body is not needed. An unread body keeps its request open in the browser (the
+ * connection is held until the body is consumed or garbage-collected), so every reply we ignore is cancelled.
+ */
+function discard(res: Response) {
+  res.body?.cancel().catch(() => undefined);
+}
+
 async function send(path: string, method: string, body: unknown): Promise<boolean> {
   try {
-    return (await fetch(path, json(method, body))).ok;
+    const res = await fetch(path, json(method, body));
+    discard(res);
+    return res.ok;
   } catch {
     return false;
   }
@@ -64,7 +74,10 @@ async function pull(): Promise<SyncState> {
   try {
     const res = await fetch("/api/practice");
     if (res.status === 401) rememberSignedOut(true);
-    if (!res.ok) return "browser";
+    if (!res.ok) {
+      discard(res);
+      return "browser";
+    }
     rememberSignedOut(false);
     data = (await res.json()) as typeof data;
   } catch {
