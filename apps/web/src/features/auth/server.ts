@@ -7,6 +7,7 @@ import { recordConsentOnce } from "@/server/db/consent";
 import { account, session, user, verification } from "@/server/db/schema";
 import { uuidv7 } from "@/server/db/uuid";
 import { cloudflareBindings } from "@/server/env";
+import { FEATURE_RETRY_AFTER_SEC, featureKilled, featureKilledMessage } from "@/server/features-kill";
 import { AGE_TEXT_VERSION, ageCookieName, requestCountry } from "./age-consent";
 import { authConfig, type AuthConfig } from "./config";
 import { enforceSessionLimit } from "./sessions";
@@ -16,6 +17,9 @@ import { testLogin } from "./test-login";
 // share a pool between requests). Google is the only way in; there are no passwords.
 
 const DAY = 60 * 60 * 24;
+
+/** Better Auth endpoints that start or complete a sign-in (paths relative to /api/auth). */
+const SIGN_IN_ENDPOINT = /^\/(?:sign-in|callback|oauth2|test\/login)(?:\/|$)/;
 
 /**
  * Better Auth's limiter keys by the client IP. On Cloudflare `cf-connecting-ip` is set by the edge and can't be
@@ -141,6 +145,15 @@ export function createAuth(db: Db, config: AuthConfig = authConfig(), options: {
 
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
+        // The sign-in kill switch (FEATURES_KILL, governance T-054), also for calls that don't come through the
+        // route() wrapper: no new sign-in starts or completes while it is on.
+        if (SIGN_IN_ENDPOINT.test(ctx.path) && featureKilled("sign-in")) {
+          throw new APIError(
+            "SERVICE_UNAVAILABLE",
+            { code: "FEATURE_UNAVAILABLE", message: featureKilledMessage("sign-in") },
+            { "Retry-After": String(FEATURE_RETRY_AFTER_SEC) }
+          );
+        }
         // The age / parental-consent box is required before anyone is sent to Google (plan §8.3).
         if (ctx.path === "/sign-in/social" && ctx.getCookie(ageCookieName(config.secureCookies)) !== AGE_TEXT_VERSION) {
           throw new APIError("FORBIDDEN", {

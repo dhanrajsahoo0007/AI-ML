@@ -7,6 +7,13 @@ on:
   # deploy.yml runs the whole suite on the pushed commit before deploying it. It needs no secrets: every secret the
   # E2E jobs use is generated per run.
   workflow_call:
+    inputs:
+      # Reduced verification for a confirmed hotfix dispatch of deploy.yml on main (governance T-053): the jobs in
+      # HOTFIX_SKIPPABLE (ci-gate) are skipped; typecheck, lint, format, unit tests, knip, both builds, gitleaks,
+      # semgrep, osv and governance still run. Pull requests and pushes never set it.
+      hotfix:
+        type: boolean
+        default: false
 
 # Least privilege by default; widen per job only when a job needs it (plan §11.7). A caller must grant at least this.
 permissions:
@@ -204,6 +211,7 @@ jobs:
   # run locally and later on staging.
   e2e-production-profile:
     needs: build
+    if: ${{ !inputs.hotfix }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -246,6 +254,7 @@ jobs:
 
   e2e-preview-profile:
     needs: build-preview
+    if: ${{ !inputs.hotfix }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -321,6 +330,7 @@ jobs:
   # for responsive layouts, fonts/CSS, copy protection, and edge gating.
   e2e-cross-browser:
     needs: build
+    if: ${{ !inputs.hotfix }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -370,6 +380,7 @@ jobs:
   # seeded users and reseed them.
   e2e-billing:
     needs: build-preview
+    if: ${{ !inputs.hotfix }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:
@@ -440,7 +451,7 @@ jobs:
   # crawl passed on both profiles.
   e2e-crawl:
     needs: [e2e-production-profile, e2e-preview-profile]
-    if: ${{ always() }}
+    if: ${{ always() && !inputs.hotfix }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -457,6 +468,7 @@ jobs:
   # so screenshots match the committed baselines pixel for pixel. Keep the tag equal to @playwright/test's version.
   visual:
     needs: build
+    if: ${{ !inputs.hotfix }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     container:
@@ -489,6 +501,7 @@ jobs:
 
   a11y:
     needs: build
+    if: ${{ !inputs.hotfix }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -519,6 +532,7 @@ jobs:
   # surface. The preview-profile run (canary built, Pro sees it) is in e2e-billing.
   leak-scaffold:
     needs: build
+    if: ${{ !inputs.hotfix }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -550,6 +564,7 @@ jobs:
   # JavaScript budgets per route type (plan §6), from the build manifests. See apps/web/.size-limit.cjs.
   size-limit:
     needs: build
+    if: ${{ !inputs.hotfix }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -571,6 +586,7 @@ jobs:
   # artifact (no Lighthouse server, no public upload). Uses the runner's preinstalled Google Chrome.
   lighthouse:
     needs: build
+    if: ${{ !inputs.hotfix }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -697,6 +713,9 @@ jobs:
   # Branch rulesets (.github/rulesets/) name only this job, so adding or renaming a job above never needs a change
   # in GitHub settings. It fails unless every job it needs succeeded; a skipped or cancelled job counts as a
   # failure. apps/web/tests/unit/workflows.test.ts checks that every job in this file is listed in `needs`.
+  # The one exception: in hotfix mode (only ever set by deploy.yml, see `workflow_call`), "skipped" is accepted for
+  # exactly the jobs in HOTFIX_SKIPPABLE, which are the jobs whose `if` tests `!inputs.hotfix` (the unit test checks
+  # that the two lists match).
   ci-gate:
     needs:
       - typecheck
@@ -727,6 +746,18 @@ jobs:
       - name: Every job passed
         env:
           NEEDS: ${{ toJSON(needs) }}
+          HOTFIX: ${{ inputs.hotfix == true }}
+          HOTFIX_SKIPPABLE: >-
+            e2e-production-profile e2e-preview-profile e2e-cross-browser e2e-billing e2e-crawl visual a11y
+            leak-scaffold size-limit lighthouse
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' > /dev/null
+          if [ "$HOTFIX" != "true" ]; then
+            echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' > /dev/null
+          else
+            echo "Hotfix mode: skipped is accepted only for: ${HOTFIX_SKIPPABLE}"
+            echo "$NEEDS" | jq -e --arg skippable "$HOTFIX_SKIPPABLE" '
+              ($skippable | split(" ") | map(select(. != ""))) as $s
+              | all(to_entries[]; .value.result == "success" or (.value.result == "skipped" and (.key as $k | any($s[]; . == $k))))
+            ' > /dev/null
+          fi

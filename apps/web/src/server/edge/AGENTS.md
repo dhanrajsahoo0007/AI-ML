@@ -18,7 +18,9 @@ and zod only. Middleware runs on every content request before the page cache, wi
   view switch's choice (`paid` / `unpaid` / null), always null unless APP_ENV is `local`. Used by middleware and the
   DSA problem page (`apps/web/src/features/dsa/local-view.ts`).
 - `maintenance.ts`: `maintenanceResponse()` (503, `Retry-After: 300`, `noindex`, self-contained HTML).
-- `health.ts`: `healthHandler()` behind `GET /api/health` → `{status, version, env, region}`.
+- `health.ts`: `healthHandler()` behind `GET /api/health` → `{status, version, env, region}` (no database);
+  `wantsDeepHealth()`: `?deep=1` plus a valid `x-smoke-key`, after which the route loads
+  `apps/web/src/server/deep-health.ts` (database ping with a 2 s limit, applied migration; outside edge code).
 - `pricing-variant.ts`: `decidePricing({ pathname, paywall, billingConfigured, regionCookie, country })` → which
   prerendered pricing page to serve at `/pricing` (`rewrite`, or null for `/pricing` itself) and the headers to set,
   or null off the pricing pages; `COUNTRY_HEADER` (`cf-ipcountry`). Composes `pricingRewrite()` from
@@ -29,7 +31,8 @@ and zod only. Middleware runs on every content request before the page cache, wi
   `/api/vitals`, `/api/billing/checkout` and `/api/billing/webhook/[provider]`.
 - `host-guard.ts`: `decideHost()`: in production a page request on a host other than `BETTER_AUTH_URL`'s
   (workers.dev, version preview URLs, which skip the zone's WAF and bot rules) → 308 to the canonical host, unless
-  it carries `x-smoke-key` = `SMOKE_KEY` (deploy smoke tests; passes with `noindex`).
+  it carries `x-smoke-key` = `SMOKE_KEY` (deploy smoke tests; passes with `noindex`); `smokeKeyMatches()` is the
+  constant-time compare, shared with the deep health check.
 
 ## Data flow
 

@@ -101,7 +101,8 @@ Open: domain and brand, prices, which articles are free, seller entity, Neon reg
 - **Build profile**: a build for one `APP_ENV`. Section states are resolved at build, so CI builds both the preview
   and the production profile.
 - **Kill switch**: the `SECTIONS_KILL` Worker secret (e.g. `dsa,cloud`); middleware answers 503 for those sections
-  at once, no rebuild.
+  at once, no rebuild. `FEATURES_KILL` does the same for features across sections (`checkout`, `sign-in`,
+  `newsletter-signup`, `api-writes`), enforced in `route()` (`apps/web/src/server/features-kill.ts`).
 - **`tts_ent`**: the signed entitlement cookie (HS256 JWT, 15 minutes, `{sub, tier, role, v}`, key chosen by the
   `kid` header). Middleware verifies it without a database (`apps/web/src/server/edge/entitlement.ts`).
 - **Entitlement**: what a user may read (`tier` free/pro); the source of truth is the `entitlement` table, written
@@ -169,7 +170,8 @@ per issue and audience). IDs are UUIDv7 made in the app.
 AGENTS.md · CLAUDE.md (@AGENTS.md) · README.md · knip.ts · .claude/skills/
 .github/workflows/      ci.yml (checks, two build profiles, E2E with Postgres, visual, a11y, leak, size,
                         Lighthouse, gitleaks, semgrep, osv), deploy.yml, preview.yml (unprivileged PR build) +
-                        preview-deploy.yml (trusted workflow_run upload), newsletter-send.yml (main only)
+                        preview-deploy.yml (trusted workflow_run upload), newsletter-send.yml (main only),
+                        migrate.yml, backup-nightly.yml, mirror-weekly.yml (manual / scheduled, main only)
 apps/web/
   content/              sections.yaml, features.yaml, one folder per section, question-bank, companies, pages
   assets/               asset library (brand, images, diagrams, logos, icons, og, downloads, LICENSES.yaml)
@@ -195,8 +197,10 @@ Run from the repo root (Node 22, see `.nvmrc`; npm only, `npm ci` with the commi
 | `npm run content-check -w web`                                     | Validates registry, frontmatter, nav index, questions, assets, links     |
 | `npm run e2e:chromium -w web`                                      | Playwright on Chromium (what CI runs); needs a build first               |
 | `npm run size -w web`                                              | First-load JS budgets per route type                                     |
+| `npm run worker:size -w web -- <dir>`                              | Gzipped Worker budget on a `wrangler deploy --dry-run --outdir` output   |
 | `npm run db:up -w web` · `npm run db:migrate -w web`               | Local Postgres (Docker) · apply migrations (local/preview only)          |
 | `npm run db:generate -w web` · `npm run db:seed:test -w web`       | New migration from the schema diff · seed test users (local only)        |
+| `npm run db:status -w web`                                         | Newest applied migration and the SQL of pending ones (changes nothing)   |
 | `npm run asset:new -w web` · `npm run asset:find -w web`           | Scaffold an asset with its sidecar · search the library                  |
 | `npm run preview -w web`                                           | Cloudflare Workers build + local preview (no account needed)             |
 | `npm run knip` · `npm run check:agents-md` · `npm run check:brand` | Unused code/deps · checks every agent doc · blocks the former brand name |
@@ -234,14 +238,67 @@ runs it.
 - **Rollback:** `.github/workflows/deploy.yml` rolls back automatically when smoke tests fail. By hand: list versions with
   `npx wrangler deployments list --env production`, then `npx wrangler rollback <version-id> --env production
 --message "<why>"` from `apps/web`. Then revert the bad commit on `main`.
+- **The site is down:** (1) `curl -sS https://<host>/api/health` answers without a database: no answer or a 5xx
+  means the Worker or Cloudflare (check Cloudflare status, then roll back below if a deploy just happened).
+  (2) `curl -sS -H "x-smoke-key: $SMOKE_KEY" "https://<workers.dev host>/api/health?deep=1"` adds `db` (ok, error
+  or timeout after 2 s) and `migrations` (newest applied journal entry): a `db` failure is the **Neon outage**
+  runbook; `migrations` behind `apps/web/drizzle/` means a migration was not run (**Migrations**). (3) One broken
+  area: switch it off with the section or feature kill switch while you fix it. (4) Open an incident entry.
+- **A deploy rolled back:** the smoke tests failed and `.github/workflows/deploy.yml` put the previous version back; its
+  `notify-rollback` job opened or commented on the issue "Production rollback" (or "Staging rollback") with the
+  commit and the run. Read the failed smoke step in that run, fix forward on `development` (or revert the commit on
+  `main`), and close the issue once a deploy passes. If the issue says the rollback itself failed, roll back by hand
+  now (**Rollback**).
+- **Migrations (staging, production):** order is fixed: (1) merge the additive migration (expand) and run it, (2)
+  then merge and deploy the code that uses it, (3) drop old columns or tables (contract) only in a later release,
+  once no deployed version reads them. The owner runs `.github/workflows/migrate.yml` (Actions → Migrate database →
+  environment, confirm `MIGRATE production`; production only from `main`). It prints the pending SQL
+  (`npm run db:status -w web`), takes a Neon branch snapshot `pre-migrate-*` when `NEON_API_KEY` and
+  `NEON_PROJECT_ID` are set, then runs `npm run db:migrate -w web` with the environment's `DATABASE_URL_DIRECT`
+  (`migrator` role). A bad migration: restore from that snapshot branch (see **Restore from backup**), never by
+  hand-written SQL against production.
+- **Hotfix:** for an urgent fix when the full suite would take too long: merge the fix to `main` as usual, then
+  Actions → Deploy → Run workflow on `main` with `hotfix` ticked and `HOTFIX` typed in `confirm`. CI runs the
+  reduced set (typecheck, lint, format, unit tests, knip, both builds, governance, gitleaks, semgrep, osv), then the
+  usual canary, smoke tests and automatic rollback. An issue "Hotfix <commit>: run the full CI suite" follows; run
+  CI on `main` by hand and close it. Off `main` or without the confirmation the run fails before anything starts.
 - **Section kill switch:** `npx wrangler secret put SECTIONS_KILL --env production` with `dsa` (comma-separated
   keys); 503 immediately (pages through middleware; the newsletter API checks it too). Undo with `npx wrangler secret delete SECTIONS_KILL --env production`. Follow up with a PR
   setting the section's `release.production` to `off` (`.claude/skills/release-section/SKILL.md`).
+- **Feature kill switch:** `npx wrangler secret put FEATURES_KILL --env production` with a comma list of
+  `checkout` (no new payments), `sign-in` (no new sign-ins; existing sessions keep working), `newsletter-signup`
+  (subscribe and confirm; unsubscribing always works) and `api-writes` (every POST, PUT, PATCH and DELETE through
+  `route()`, webhooks included, whose senders retry; not sign-out or the one-click unsubscribe). Those requests
+  get 503 with `Retry-After: 300` and a plain message at once, before any database work. Undo with
+  `npx wrangler secret delete FEATURES_KILL --env production`. Use it when a provider is down, a write path
+  misbehaves or the database is struggling; record it in the incident log.
 - **Neon outage:** content pages, middleware and the paywall gate keep working (no database). Sign-in, account,
   progress and newsletter APIs return 5xx; Pro readers keep access until their `tts_ent` expires (≤ 15 min) and
   then see previews until the refresh endpoint can read the database again. Watch Neon status; no action in code.
-- **Restore from backup:** Neon point-in-time restore into a new branch, verify with the smoke suite against it,
-  then point Hyperdrive at it (owner, in the Neon and Cloudflare consoles). Never restore over production in place.
+- **Restore from backup:** first choice, Neon point-in-time restore (or a `pre-migrate-*` snapshot branch) into a
+  new branch, verify with the smoke suite against it, then point Hyperdrive at it (owner, in the Neon and Cloudflare
+  consoles). If Neon itself is lost: restore the newest R2 dump into a new database with
+  `scripts/restore-drill.sh --key <age key file> --target <new database URL> --confirm-host <its host>`, then point
+  Hyperdrive at it. Never restore over production in place.
+- **Backups (owner setup, once):** `.github/workflows/backup-nightly.yml` dumps production nightly (pg_dump 17,
+  custom format), encrypts it with age and uploads it to R2: 30 daily and 12 monthly copies. Until it is set up it
+  skips with a notice. (1) `age-keygen -o tts-backup.key` on your own machine; keep the file offline (password
+  manager plus one paper or USB copy); its `age1…` public line goes into the variable `BACKUP_AGE_PUBLIC_KEY`.
+  (2) Create a private R2 bucket only for backups and an R2 API token with Object Read & Write on that bucket:
+  secrets `BACKUP_R2_ACCESS_KEY_ID`, `BACKUP_R2_SECRET_ACCESS_KEY`; variables `BACKUP_R2_BUCKET`,
+  `BACKUP_R2_ENDPOINT` (`https://<account id>.r2.cloudflarestorage.com`). (3) Give the `backup` role of
+  `apps/web/src/server/db/sql/roles.sql` a password and put its direct URL into the secret `BACKUP_DATABASE_URL`.
+  All six go into the `production` environment, or into an environment `backup` (main only, no reviewers) with the
+  repository variable `BACKUP_ENVIRONMENT=backup` if production has required reviewers. A failed night opens the
+  issue "Backup failed".
+- **Restore drill (quarterly, `governance/calendar.yaml`):** start an empty scratch Postgres 17 (local Docker is
+  fine), export the four `BACKUP_R2_*` values, run `scripts/restore-drill.sh --key tts-backup.key --target <scratch
+URL>`; it refuses a non-empty database or an unconfirmed remote host. Log the result in
+  `governance/incident-log.md` and set `lastDone` of `restore-drill`.
+- **Repository mirror:** `.github/workflows/mirror-weekly.yml` pushes every branch and tag to a second private
+  remote on another account or host. Owner: create the empty private repository, set the variable
+  `MIRROR_REPO_URL` (https, no credentials) and the secret `MIRROR_TOKEN` (push access to that repository only).
+  Skips with a notice until both exist.
 - **Secret rotation (`tts_ent`):** values are `<kid>:<base64url 32+ bytes>`. Put the current value into
   `ENTITLEMENT_SECRET_PREVIOUS`, a new kid and key into `ENTITLEMENT_SECRET`, wait ≥ 17 minutes (15 min lifetime +
   2 min skew), then delete `ENTITLEMENT_SECRET_PREVIOUS`. Nobody is signed out. Rotating `BETTER_AUTH_SECRET` signs
@@ -263,14 +320,14 @@ answer MoR KYC; set prices and free articles.
 `APP_ENV` (`local | preview | staging | production`, set per Wrangler environment). Database: `DATABASE_URL`,
 `DATABASE_URL_DIRECT` (CI migrations). Auth: `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `TRUSTED_ORIGINS`,
 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`; test only: `ENABLE_TEST_LOGIN`, `TEST_LOGIN_KEY`. Edge:
-`ENTITLEMENT_SECRET`, `ENTITLEMENT_SECRET_PREVIOUS`, `SECTIONS_KILL`, `SMOKE_KEY` (deploy smoke tests reach
+`ENTITLEMENT_SECRET`, `ENTITLEMENT_SECRET_PREVIOUS`, `SECTIONS_KILL`, `FEATURES_KILL`, `SMOKE_KEY` (deploy smoke tests reach
 production on workers.dev; every other non-canonical host redirects to `BETTER_AUTH_URL`). Newsletter/email: `NEWSLETTER_TOKEN_SECRET`,
 `RESEND_API_KEY`, `RESEND_SEGMENT_ID`, `RESEND_PRO_SEGMENT_ID`, `RESEND_WEBHOOK_SECRET`. Privacy:
 `PRIVACY_HASH_SECRET` (keyed hash of addresses in anonymised consent and suppression records; never rotate). The
 Worker's scheduled jobs read `DATABASE_URL` as a Worker secret until the Hyperdrive binding exists. Observability (all optional, off when unset):
 `NEXT_PUBLIC_SENTRY_DSN`, `SENTRY_DSN`, `NEXT_PUBLIC_POSTHOG_KEY`, `NEXT_PUBLIC_POSTHOG_HOST`,
 `NEXT_PUBLIC_CF_BEACON_TOKEN`, `SENTRY_AUTH_TOKEN`. Deploy: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` (GitHub
-environments).
+environments), variable `DEPLOY_REQUIRED` (`true`: missing credentials fail the deploy instead of skipping it).
 
 ## Testing expectations
 
@@ -320,6 +377,6 @@ as data in `governance/` (registers such as `governance/vendors.yaml`, `governan
   fix the cause, replay from the provider dashboard, let reconciliation correct drift) and **Dodo outage** (existing
   Pro access is unaffected because `tts_ent` refresh reads our database; checkout shows "try again later"; `on_hold`
   subscriptions keep a 7-day grace; switch `BILLING_PRIMARY` to the standby once one exists).
-- `/admin` dashboards; nightly `pg_dump` backup workflow and restore drill; DSA stage C judge; newsletter Turnstile,
+- `/admin` dashboards; DSA stage C judge; newsletter Turnstile,
   Postgres store, bounce webhooks; `eslint-plugin-boundaries`; R2 + regional cache; creating
   the Hyperdrive configs and Analytics Engine datasets (owner; the code already reads both bindings when present).

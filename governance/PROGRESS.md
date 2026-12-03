@@ -76,6 +76,33 @@ Owner tasks from the plan (sections 6 and 7.1). Agents never do these; they are 
 - **T-023 Local enforcement** (same branch, 2026-12-03): `scripts/guard-release.sh` with unit tests, and the
   `pre-push` governance hook in `.pre-commit-config.yaml` (run `pre-commit install` again to get it). Wiring the
   guard as an agent pre-command hook (`.claude/settings.json`) is left to the coordinator.
+- **T-050 Production migrations** (branch `feature/governance-ops`, 15692070, 2026-12-03):
+  `.github/workflows/migrate.yml` (manual, `MIGRATE <environment>` confirmation, production only from `main`,
+  staging from `development` or `main`), `npm run db:status -w web` prints pending SQL, Neon branch snapshot when
+  `NEON_API_KEY` + `NEON_PROJECT_ID` exist (staging also needs `NEON_BRANCH_ID`). Runbook "Migrations" with the
+  expand-then-code order; `add-migration` skill corrected (it claimed CI migrates production). Owner: the secrets
+  and variables; delete old `pre-migrate-*` branches. Not run against a real database.
+- **T-051 Backups and mirror** (same branch, f77395bb): `.github/workflows/backup-nightly.yml` (pg_dump 17 custom
+  format, age encryption, R2, 30 daily + 12 monthly, failure issue "Backup failed"), `scripts/restore-drill.sh`
+  (empty scratch database only), `.github/workflows/mirror-weekly.yml`; `roles.sql` grants `backup` and `app_rw`
+  read access to the drizzle journal (owner: re-run it). Owner: age key pair, R2 bucket and token, `backup` role
+  URL, mirror repository and token, first drill. **Open:** the privacy page says "rolling 30-day backups", but 12
+  monthly copies keep data up to a year; fix the page (T-046 rest) or set `KEEP_MONTHLY` to 0.
+- **T-052 Monitoring** (same branch, 39e22219, 81c7dae3): `/api/health?deep=1` with a valid `x-smoke-key` pings
+  the database (2 s) and reports the applied migration; the smoke test reports it without enforcing it;
+  `notify-rollback` job opens or comments on "Production rollback" / "Staging rollback". Runbooks "The site is
+  down" and "A deploy rolled back". Owner: uptime monitor on `/api/health`, Sentry DSNs. No webhook notifier.
+- **T-053 Deploy hardening** (same branch, d7f48cb3): `DEPLOY_REQUIRED=true` turns missing Cloudflare credentials
+  into a failure; hotfix dispatch (`hotfix` + `HOTFIX`, main only) runs `ci.yml` with `hotfix: true`, skipping
+  E2E, visual, a11y, leak, size-limit and Lighthouse; `ci-gate` accepts "skipped" only for those, only then;
+  follow-up issue after a hotfix. Owner: set `DEPLOY_REQUIRED` per environment once its secrets exist.
+- **T-054 Feature kill switch** (same branch, eda12ff2): `FEATURES_KILL` (`checkout`, `sign-in`,
+  `newsletter-signup`, `api-writes`) in `route()` and the Better Auth `before` hook; 503 with `Retry-After: 300`.
+  `api-writes` covers every state-changing request automatically, except sign-out and the one-click unsubscribe.
+- **T-055 Size and cost guards** (same branch, e715ee71): Worker size gate after the OpenNext build in
+  `deploy.yml` and `preview.yml` (`npm run worker:size -w web`), budget 9 MB gzipped because no local OpenNext
+  build existed to measure; calendar items `worker-size-budget` (tighten to 1.2 x the first measured size) and
+  `spending-alerts` (Cloudflare, Neon, Resend). Not run on a real bundle yet.
 
 ## Status on 2026-12-03 (work paused: weekly usage limit)
 
@@ -137,3 +164,4 @@ Plan: `plans/governance-plan.md` in the SYSTEM-DESIGN repo. Card ids below are f
   agree (759eca00). Migration `0005_retention_and_anonymised_deletion`. Owner: set `PRIVACY_HASH_SECRET` (32+
   characters, never rotated) in staging and production before account deletion or newsletter sign-up is used there;
   lawyer to confirm every retention period; confirm the Neon restore window is 30 days or less.
+- Wave 4: T-050 to T-055 done on `feature/governance-ops` (not merged). Wave 5: T-060 to T-063. Wave 6: T-070.

@@ -33,6 +33,7 @@ const body = z.object({
 });
 
 export const POST = newsletterRoute({
+  feature: "newsletter-signup",
   body,
   handler: async ({ body, db, request, requestId }) => {
     const result = await subscribe(newsletterDeps(newsletterHref()!, db), {

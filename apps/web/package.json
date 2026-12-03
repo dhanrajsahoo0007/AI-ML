@@ -40,6 +40,8 @@
     "db:up": "docker compose -f docker-compose.dev.yml up -d --wait",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node --import ./scripts/ts-hooks.mjs src/server/db/migrate.ts",
+    "worker:size": "node --import ./scripts/ts-hooks.mjs scripts/worker-size.ts",
+    "db:status": "node --import ./scripts/ts-hooks.mjs src/server/db/migration-status.ts",
     "db:seed:test": "node --import ./scripts/ts-hooks.mjs src/server/db/seed-test.ts"
   },
   "dependencies": {

@@ -10,6 +10,7 @@ export const POST =
     ? notFoundRoute
     : route({
         rateLimit: { name: "test", by: "ip" },
+        feature: "sign-in",
         body: z.object({ userKey: z.enum(TEST_USER_KEYS) }),
         handler: async ({ request, body, db }) => {
           const testLogin = authConfig().testLogin;

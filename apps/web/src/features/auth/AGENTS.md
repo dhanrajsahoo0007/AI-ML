@@ -38,6 +38,9 @@ Google callback → session row created → hooks: keep the newest 3 sessions, r
 - Limits: `route()`'s `rateLimit` (`authRateLimit()`: `auth` 10/min/IP for sign-in paths, `session` for the rest),
   backed by the Workers binding. Better Auth's own limiter is a second, per-isolate layer, on only on Cloudflare
   (it keys by `cf-connecting-ip`, which `next start` doesn't have).
+- Kill switch: `FEATURES_KILL=sign-in` stops sign-in paths in `route()` (`authKillFeature()`) and again in the
+  Better Auth `before` hook (`server.ts`), so the test logins stop too; `authWritesKillable()` keeps sign-out
+  working under `api-writes`.
 - **Test-login** (`test-login.ts`): `POST /api/test/login` with header `x-test-login-key` signs in a seeded user
   (`npm run db:seed:test -w web`). Registered only when `APP_ENV` isn't production, `ENABLE_TEST_LOGIN=1` and
   `TEST_LOGIN_KEY` are set; production builds export a plain 404 (`apps/web/tests/e2e/auth.spec.ts` asserts no bundle

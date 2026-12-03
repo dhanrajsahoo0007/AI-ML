@@ -20,6 +20,7 @@ import { HttpError, notFound } from "@/server/http";
 export const POST = route({
   auth: "user",
   rateLimit: { name: "checkout", by: "user" },
+  feature: "checkout",
   body: z.object({
     plan: z.enum(PLAN_IDS as [Plan, ...Plan[]]),
     consents: z.object(Object.fromEntries(CHECKOUT_CONSENT_KEYS.map((k) => [k, z.string().max(64)]))).strict(),

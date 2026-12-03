@@ -1,4 +1,4 @@
-import { authConfig, authFor, authRateLimit, route } from "@/features/auth";
+import { authConfig, authFor, authKillFeature, authRateLimit, authWritesKillable, route } from "@/features/auth";
 import { clearEntitlementCookies } from "@/features/entitlements";
 
 // Better Auth (Google sign-in, sessions, sign-out). Its own origin and CSRF checks (and its per-isolate limiter)
@@ -7,6 +7,8 @@ import { clearEntitlementCookies } from "@/features/entitlements";
 // at once instead of for up to 15 minutes (plan §11.3).
 const handler = route({
   rateLimit: authRateLimit,
+  feature: authKillFeature,
+  killable: authWritesKillable,
   handler: async ({ request, db, setCookies }) => {
     const response = await authFor(request, db).handler(request);
     if (new URL(request.url).pathname === "/api/auth/sign-out" && response.ok) {

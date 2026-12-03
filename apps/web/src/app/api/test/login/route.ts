@@ -9,6 +9,7 @@ export const POST =
     ? notFoundRoute
     : route({
         rateLimit: { name: "test", by: "ip" },
+        feature: "sign-in",
         handler: async ({ request, db }) => {
           if (!authConfig().testLogin) throw notFound();
           // Forward to the Better Auth plugin endpoint, which checks the key and sets the session cookies.
