@@ -456,7 +456,7 @@ describe("smoke tests send a Cloudflare Access service token when it exists (T-0
     const block = lines.slice(start, end + 1).join("\n");
     expect(block).toContain("fi");
     const run = spawnSync("bash", ["-c", `set -euo pipefail\nua=UA\npin=""\n${block}\nprintf '%s\\n' "\${args[@]}"`], {
-      env: { PATH: process.env.PATH ?? "", ...env },
+      env: { PATH: process.env.PATH ?? "", ...env } as unknown as NodeJS.ProcessEnv,
       encoding: "utf8",
     });
     expect(run.status, run.stderr).toBe(0);
@@ -476,7 +476,12 @@ describe("smoke tests send a Cloudflare Access service token when it exists (T-0
       const both = curlArgs(script, { CF_ACCESS_CLIENT_ID: "id.access", CF_ACCESS_CLIENT_SECRET: "s3cret" });
       expect(both).toContain("CF-Access-Client-Id: id.access");
       expect(both).toContain("CF-Access-Client-Secret: s3cret");
-      for (const env of [{}, { CF_ACCESS_CLIENT_ID: "id.access" }, { CF_ACCESS_CLIENT_SECRET: "s3cret" }]) {
+      const partial: Record<string, string>[] = [
+        {},
+        { CF_ACCESS_CLIENT_ID: "id.access" },
+        { CF_ACCESS_CLIENT_SECRET: "s3cret" },
+      ];
+      for (const env of partial) {
         expect(curlArgs(script, env).join(" "), JSON.stringify(env)).not.toContain("CF-Access");
       }
     }

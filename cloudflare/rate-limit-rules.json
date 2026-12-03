@@ -1,0 +1,81 @@
+{
+  "x-about": "Zone rate limiting rules (phase http_ratelimit): the hourly caps the Workers Rate Limiting bindings (10 or 60 second windows, apps/web/src/server/rate-limit.ts) cannot express. Counted per IP and Cloudflare location. A 3600 s period needs a plan that offers it: apply.mjs --max-period scales a rule down to a shorter window with the same hourly rate (README).",
+  "phase": "http_ratelimit",
+  "rules": [
+    {
+      "ref": "tts-signup-hourly",
+      "description": "Newsletter sign-up: 20 per hour per IP",
+      "expression": "http.request.uri.path eq \"/api/newsletter/subscribe\" and http.request.method eq \"POST\"",
+      "action": "block",
+      "ratelimit": {
+        "characteristics": ["ip.src", "cf.colo.id"],
+        "period": 3600,
+        "requests_per_period": 20,
+        "mitigation_timeout": 3600
+      },
+      "enabled": true,
+      "x-worker-limit": "signup",
+      "x-why": "On top of RL_SIGNUP (5 per minute per IP), RL_SIGNUP_EMAIL and the per-address cool-down: stops one IP from mailing confirmation emails all day."
+    },
+    {
+      "ref": "tts-checkout-hourly",
+      "description": "Checkout and refund requests: 30 per hour per IP",
+      "expression": "http.request.method eq \"POST\" and http.request.uri.path in {\"/api/billing/checkout\" \"/api/billing/refund-request\"}",
+      "action": "block",
+      "ratelimit": {
+        "characteristics": ["ip.src", "cf.colo.id"],
+        "period": 3600,
+        "requests_per_period": 30,
+        "mitigation_timeout": 3600
+      },
+      "enabled": true,
+      "x-worker-limit": "checkout",
+      "x-why": "On top of RL_CHECKOUT (5 per minute per user) and RL_REFUND: card-testing and checkout-session spam come from few IPs with many accounts."
+    },
+    {
+      "ref": "tts-auth-hourly",
+      "description": "Starting a sign-in, the OAuth callback and the age step: 60 per hour per IP",
+      "expression": "(starts_with(http.request.uri.path, \"/api/auth/sign-in\") or starts_with(http.request.uri.path, \"/api/auth/callback\") or starts_with(http.request.uri.path, \"/api/auth/oauth2\") or http.request.uri.path eq \"/api/account/consent\")",
+      "action": "block",
+      "ratelimit": {
+        "characteristics": ["ip.src", "cf.colo.id"],
+        "period": 3600,
+        "requests_per_period": 60,
+        "mitigation_timeout": 3600
+      },
+      "enabled": true,
+      "x-worker-limit": "auth",
+      "x-why": "The same paths as RL_AUTH (SIGN_IN_PATH in apps/web/src/features/auth/route.ts, 10 per minute per IP), capped per hour."
+    },
+    {
+      "ref": "tts-csp-report-hourly",
+      "description": "CSP reports: 300 per hour per IP",
+      "expression": "http.request.uri.path eq \"/api/csp-report\"",
+      "action": "block",
+      "ratelimit": {
+        "characteristics": ["ip.src", "cf.colo.id"],
+        "period": 3600,
+        "requests_per_period": 300,
+        "mitigation_timeout": 3600
+      },
+      "enabled": true,
+      "x-worker-limit": "csp",
+      "x-why": "On top of RL_CSP (30 per minute per IP): a browser sends a handful per page; more is someone filling our logs."
+    },
+    {
+      "ref": "tts-vitals-hourly",
+      "description": "Web-vitals beacons: 600 per hour per IP",
+      "expression": "http.request.uri.path eq \"/api/vitals\"",
+      "action": "block",
+      "ratelimit": {
+        "characteristics": ["ip.src", "cf.colo.id"],
+        "period": 3600,
+        "requests_per_period": 600,
+        "mitigation_timeout": 3600
+      },
+      "enabled": true,
+      "x-worker-limit": "vitals",
+      "x-why": "On top of RL_VITALS (60 per minute per IP); one beacon per sampled page view is the normal rate."
+    }
+  ]
+}

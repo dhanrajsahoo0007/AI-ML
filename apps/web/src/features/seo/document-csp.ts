@@ -50,7 +50,7 @@ export const KNOWN_RUNTIME_SHA256: ReadonlySet<string> = new Set([
   "LcsuUMiDkprrt6ZKeiLP4iYNhWo8NqaSbAgtoZxVK3s=",
 ]);
 
-export interface ScriptTag {
+interface ScriptTag {
   /** Index of `<script`. */
   start: number;
   /** Index just after the start tag's `>`. */
@@ -83,7 +83,7 @@ function attribute(attrs: string, name: string): string | undefined {
 const JS_TYPES =
   /^(?:|module|(?:application|text)\/(?:x-)?(?:java|ecma)script|text\/javascript1\.[0-5]|text\/(?:jscript|livescript))$/i;
 
-export type ScriptKind = "external" | "data" | "inline" | "speculationrules";
+type ScriptKind = "external" | "data" | "inline" | "speculationrules";
 
 export function scriptKind(tag: Pick<ScriptTag, "attrs">): ScriptKind {
   if (attribute(tag.attrs, "src") !== undefined) return "external";
@@ -173,7 +173,7 @@ export async function trustedInlineScript(tag: Pick<ScriptTag, "attrs" | "conten
 }
 
 /** A fresh nonce: 128 random bits, base64. */
-export function newNonce(): string {
+function newNonce(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -206,7 +206,7 @@ export function documentPolicy(
   return withoutUpgrade.map((d) => d.join(" ")).join("; ");
 }
 
-export interface SecuredDocument {
+interface SecuredDocument {
   html: string;
   header: { key: "Content-Security-Policy" | "Content-Security-Policy-Report-Only"; value: string };
   /** Inline scripts that got the nonce, and those that did not (blocked or reported by the browser). */

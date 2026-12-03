@@ -1,0 +1,15 @@
+{
+  "x-about": "Zone bot settings (PUT /zones/{zone_id}/bot_management). Free-plan fields only; with Super Bot Fight Mode (Pro or higher) see the README.",
+  "settings": {
+    "fight_mode": true,
+    "ai_bots_protection": "block",
+    "enable_js": false,
+    "is_robots_txt_managed": false
+  },
+  "x-why": {
+    "fight_mode": "Bot Fight Mode challenges obvious automation on the custom domain. It cannot be skipped by rules, which is why the deploy smoke tests use workers.dev.",
+    "ai_bots_protection": "Cloudflare's 'Block AI bots': the managed list of AI crawlers, in addition to tts-ai-crawlers-block.",
+    "enable_js": "Off for now: JavaScript detections inject an inline script into HTML after the Worker, so it carries no nonce and the document CSP (T-060) would report or block it. Turn it on only after the report-only fortnight on staging shows how Cloudflare's injected script behaves under the nonce policy (README, 'Edge features that inject scripts').",
+    "is_robots_txt_managed": "Off: the site serves its own robots.txt (apps/web/src/app/robots.ts) from apps/web/src/config/crawlers.ts."
+  }
+}
