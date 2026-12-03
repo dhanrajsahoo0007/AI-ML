@@ -253,6 +253,11 @@ runs it.
   `NEON_PROJECT_ID` are set, then runs `npm run db:migrate -w web` with the environment's `DATABASE_URL_DIRECT`
   (`migrator` role). A bad migration: restore from that snapshot branch (see **Restore from backup**), never by
   hand-written SQL against production.
+- **Hotfix:** for an urgent fix when the full suite would take too long: merge the fix to `main` as usual, then
+  Actions → Deploy → Run workflow on `main` with `hotfix` ticked and `HOTFIX` typed in `confirm`. CI runs the
+  reduced set (typecheck, lint, format, unit tests, knip, both builds, governance, gitleaks, semgrep, osv), then the
+  usual canary, smoke tests and automatic rollback. An issue "Hotfix <commit>: run the full CI suite" follows; run
+  CI on `main` by hand and close it. Off `main` or without the confirmation the run fails before anything starts.
 - **Section kill switch:** `npx wrangler secret put SECTIONS_KILL --env production` with `dsa` (comma-separated
   keys); 503 immediately (pages through middleware; the newsletter API checks it too). Undo with `npx wrangler secret delete SECTIONS_KILL --env production`. Follow up with a PR
   setting the section's `release.production` to `off` (`.claude/skills/release-section/SKILL.md`).
@@ -309,7 +314,7 @@ production on workers.dev; every other non-canonical host redirects to `BETTER_A
 `RESEND_API_KEY`, `RESEND_SEGMENT_ID`, `RESEND_PRO_SEGMENT_ID`. Observability (all optional, off when unset):
 `NEXT_PUBLIC_SENTRY_DSN`, `SENTRY_DSN`, `NEXT_PUBLIC_POSTHOG_KEY`, `NEXT_PUBLIC_POSTHOG_HOST`,
 `NEXT_PUBLIC_CF_BEACON_TOKEN`, `SENTRY_AUTH_TOKEN`. Deploy: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` (GitHub
-environments).
+environments), variable `DEPLOY_REQUIRED` (`true`: missing credentials fail the deploy instead of skipping it).
 
 ## Testing expectations
 

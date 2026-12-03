@@ -1,4 +1,6 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import yaml from "js-yaml";
 import { describe, expect, it } from "vitest";
@@ -260,6 +262,111 @@ describe("deploy reports a rollback in an issue (T-052)", () => {
     expect(step.env?.TITLE).toBe("${{ github.ref_name == 'main' && 'Production rollback' || 'Staging rollback' }}");
     expect(step.run).toContain('gh issue create --title "$TITLE"');
     expect(step.run).toContain("RUN_URL");
+  });
+});
+
+// Runs a workflow step's shell script with the given environment (bash, like GitHub's runner). Returns the exit
+// status and what the step wrote to GITHUB_OUTPUT.
+function runStep(script: string, env: Record<string, string>) {
+  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wf-step-")), "output");
+  fs.writeFileSync(out, "");
+  const result = spawnSync("bash", ["-e", "-c", script], {
+    encoding: "utf8",
+    env: { NODE_ENV: "test", PATH: process.env.PATH, GITHUB_OUTPUT: out, ...env },
+  });
+  return { status: result.status, stdout: result.stdout, output: fs.readFileSync(out, "utf8") };
+}
+
+describe("hotfix: reduced verification only on a confirmed dispatch from main (T-053)", () => {
+  type CiJob = Job & { needs?: string | string[] };
+  const ci = () =>
+    load("ci.yml") as unknown as { on: { workflow_call: { inputs: Record<string, unknown> } } } & {
+      jobs: Record<string, CiJob>;
+    };
+  const gateStep = () => ci().jobs["ci-gate"]!.steps!.find((s) => s.run?.includes("all(.[]"))!;
+  const skippable = () => gateStep().env!.HOTFIX_SKIPPABLE!.split(/\s+/).filter(Boolean).sort();
+  const gate = (needs: Record<string, string>, hotfix: boolean) =>
+    runStep(gateStep().run!, {
+      NEEDS: JSON.stringify(Object.fromEntries(Object.entries(needs).map(([k, result]) => [k, { result }]))),
+      HOTFIX: String(hotfix),
+      HOTFIX_SKIPPABLE: gateStep().env!.HOTFIX_SKIPPABLE!,
+    }).status;
+  const allJobs = () => Object.keys(ci().jobs).filter((n) => n !== "ci-gate");
+
+  it("ci.yml takes a boolean hotfix input that defaults to false", () => {
+    expect(ci().on.workflow_call.inputs.hotfix).toEqual({ type: "boolean", default: false });
+  });
+
+  it("skips exactly the HOTFIX_SKIPPABLE jobs, and never the reduced set", () => {
+    const conditional = Object.entries(ci().jobs)
+      .filter(([, job]) => job.if?.includes("!inputs.hotfix"))
+      .map(([name]) => name)
+      .sort();
+    expect(conditional).toEqual(skippable());
+    const reduced = ["typecheck", "test", "build", "build-preview", "governance", "gitleaks", "semgrep", "osv"];
+    for (const name of [...reduced, "lint", "format", "knip"]) {
+      expect(ci().jobs[name], name).toBeDefined();
+      expect(ci().jobs[name]!.if ?? "", name).not.toContain("hotfix");
+      expect(skippable(), name).not.toContain(name);
+    }
+  });
+
+  it("ci-gate: everything must succeed unless in hotfix mode, and then only the listed jobs may be skipped", () => {
+    const success = Object.fromEntries(allJobs().map((n) => [n, "success"]));
+    const heavySkipped = { ...success, ...Object.fromEntries(skippable().map((n) => [n, "skipped"])) };
+    expect(gate(success, false)).toBe(0);
+    expect(gate(heavySkipped, false)).not.toBe(0);
+    expect(gate(heavySkipped, true)).toBe(0);
+    expect(gate({ ...heavySkipped, typecheck: "skipped" }, true)).not.toBe(0);
+    expect(gate({ ...heavySkipped, osv: "skipped" }, true)).not.toBe(0);
+    expect(gate({ ...heavySkipped, visual: "failure" }, true)).not.toBe(0);
+    expect(gate({ ...heavySkipped, lighthouse: "cancelled" }, true)).not.toBe(0);
+  });
+
+  it("deploy's guard refuses a hotfix off main or without HOTFIX, and verify passes its decision to ci.yml", () => {
+    const wf = load("deploy.yml") as unknown as {
+      on: { workflow_dispatch: { inputs: Record<string, { type: string }> } };
+      jobs: Record<string, Job & { needs?: string | string[]; with?: Record<string, string> }>;
+    };
+    expect(wf.on.workflow_dispatch.inputs.hotfix?.type).toBe("boolean");
+    expect(wf.on.workflow_dispatch.inputs.confirm?.type).toBe("string");
+    expect([wf.jobs.verify?.needs].flat()).toEqual(["guard"]);
+    expect(wf.jobs.verify?.with?.hotfix).toBe("${{ needs.guard.outputs.hotfix == 'true' }}");
+    expect(wf.jobs.guard?.environment).toBeUndefined();
+    const script = wf.jobs.guard!.steps![0]!.run!;
+    const guard = (env: Record<string, string>) => runStep(script, env);
+    expect(guard({ HOTFIX: "false", GITHUB_REF: "refs/heads/development" }).output).toContain("hotfix=false");
+    expect(guard({ HOTFIX: "true", CONFIRM: "HOTFIX", GITHUB_REF: "refs/heads/development" }).status).toBe(1);
+    expect(guard({ HOTFIX: "true", CONFIRM: "hotfix", GITHUB_REF: "refs/heads/main" }).status).toBe(1);
+    const ok = guard({ HOTFIX: "true", CONFIRM: "HOTFIX", GITHUB_REF: "refs/heads/main" });
+    expect(ok.status).toBe(0);
+    expect(ok.output).toContain("hotfix=true");
+  });
+
+  it("opens a follow-up issue after a successful hotfix, with issues: write only", () => {
+    const job = (load("deploy.yml").jobs as Record<string, Job & { needs?: string[] }>)["hotfix-follow-up"]!;
+    expect(job.permissions).toEqual({ issues: "write" });
+    expect(job.needs).toEqual(["guard", "deploy"]);
+    expect(job.if).toBe("needs.guard.outputs.hotfix == 'true' && needs.deploy.result == 'success'");
+    expect(job.steps![0]!.run).toContain("gh issue create");
+  });
+});
+
+describe("deploy: missing Cloudflare credentials fail when DEPLOY_REQUIRED is true (T-053)", () => {
+  const script = () => load("deploy.yml").jobs.deploy!.steps!.find((s) => s.run?.includes("DEPLOY_REQUIRED"))!.run!;
+  const creds = (env: Record<string, string>) => runStep(script(), { WRANGLER_ENV: "production", ...env });
+
+  it("is a notice by default, a failure when required, and ready when both secrets exist", () => {
+    const skipped = creds({ CLOUDFLARE_API_TOKEN: "", CLOUDFLARE_ACCOUNT_ID: "" });
+    expect(skipped.status).toBe(0);
+    expect(skipped.output).toContain("ready=false");
+    expect(skipped.stdout).toContain("::notice");
+    const required = creds({ CLOUDFLARE_API_TOKEN: "t", CLOUDFLARE_ACCOUNT_ID: "", DEPLOY_REQUIRED: "true" });
+    expect(required.status).toBe(1);
+    expect(required.stdout).toContain("::error");
+    const ready = creds({ CLOUDFLARE_API_TOKEN: "t", CLOUDFLARE_ACCOUNT_ID: "a", DEPLOY_REQUIRED: "true" });
+    expect(ready.status).toBe(0);
+    expect(ready.output).toContain("ready=true");
   });
 });
 
