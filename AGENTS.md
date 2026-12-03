@@ -318,8 +318,11 @@ URL>`; it refuses a non-empty database or an unconfirmed remote host. Log the re
   says to try again later; `on_hold` subscriptions keep a 7-day grace (`GRACE_PERIOD_DAYS` in
   `apps/web/src/features/billing/state-machine.ts`). Switch `BILLING_PRIMARY` to a standby provider once one exists.
 - **Enforce the CSP (T-060):** the HTML documents' Content-Security-Policy has one switch per environment, `CSP_MODE`
-  (`report-only` or `enforce`) in the environment's `vars` in `apps/web/wrangler.jsonc`; the Worker applies it
-  (`apps/web/src/features/seo/csp.worker.ts`). (1) Deploy to staging with `report-only` (the default everywhere) and
+  (`off`, `report-only` or `enforce`) in the environment's `vars` in `apps/web/wrangler.jsonc`; the Worker applies it
+  (`apps/web/src/features/seo/csp.worker.ts`). Production starts `off` (the Worker leaves HTML untouched and pages
+  keep the older report-only header), because the rewriter is new code on every page request; it also fails open
+  (`csp_rewrite_failed` in the logs). (0) After staging has run `report-only` for a week with no `csp_rewrite_failed`
+  and normal response times, a PR sets production to `report-only`. (1) Deploy to staging with `report-only` and
   switch on there every optional tool production will use (Sentry, PostHog, the Cloudflare beacon, Turnstile).
   (2) For two weeks, look at the staging logs in Workers Observability for `csp_violation` (from `/api/csp-report`)
   and `csp_untrusted_inline_script` (from the Worker), and click through sign-in, account, checkout, an article, a

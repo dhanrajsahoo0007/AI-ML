@@ -47,6 +47,28 @@ describe("withDocumentCsp (the Worker's document step)", () => {
     expect(policy).toContain("style-src 'self' 'unsafe-inline'");
   });
 
+  it("CSP_MODE=off leaves the response untouched: same object, the page's own report-only header", async () => {
+    const original = html();
+    const res = await withDocumentCsp(() => original)(new Request("https://x.example/"), env("off"), {});
+    expect(res).toBe(original);
+    expect(res.headers.get("content-security-policy-report-only")).toBe(BASE);
+  });
+
+  it("fails open: when adding the nonces throws, the page is sent as it was and one error line is logged", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const body = await html().text();
+    // The nonce comes from the platform's random source; make that fail.
+    vi.spyOn(crypto, "getRandomValues").mockImplementation(() => {
+      throw new Error("boom");
+    });
+    const res = await withDocumentCsp(() => html())(new Request("https://x.example/"), env(), {});
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(body);
+    expect(res.headers.get("content-security-policy-report-only")).toBe(BASE);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(String(error.mock.calls[0]![0])).toContain("csp_rewrite_failed");
+  });
+
   it("a fresh nonce per response", async () => {
     const handler = withDocumentCsp(() => html());
     const a = await handler(new Request("https://x.example/"), env("enforce"), {});

@@ -46,8 +46,8 @@ describe("wrangler.jsonc cron triggers", () => {
 // T-060: CSP_MODE is the one switch between a report-only and an enforced document CSP (src/features/seo/csp.worker.ts).
 // `vars` are not inherited, so every environment states it; a typo would silently mean report-only.
 describe("wrangler.jsonc CSP_MODE", () => {
-  it.each(["local", "preview", "staging", "production"])("%s sets CSP_MODE to report-only or enforce", (name) => {
+  it.each(["local", "preview", "staging", "production"])("%s sets CSP_MODE to off, report-only or enforce", (name) => {
     const vars = name === "local" ? config.vars : config.env[name]?.vars;
-    expect(["report-only", "enforce"]).toContain(vars?.CSP_MODE);
+    expect(["off", "report-only", "enforce"]).toContain(vars?.CSP_MODE);
   });
 });

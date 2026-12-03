@@ -5,8 +5,13 @@ import { cspMode, type CspMode, secureDocument } from "./document-csp";
 // script-src without 'unsafe-inline' (document-csp.ts); everything else passes through untouched.
 //
 // The policy is sent report-only or enforced per environment by one setting: `CSP_MODE` in the environment's
-// `vars` in apps/web/wrangler.jsonc (`report-only` or `enforce`; anything else is report-only). Rollout and
-// rollback: AGENTS.md, Runbooks, "Enforce the CSP".
+// `vars` in apps/web/wrangler.jsonc (`off`, `report-only` or `enforce`; anything else is report-only). `off` means
+// this wrapper does not touch the response at all: the page keeps the report-only header from next.config.ts.
+// Production starts `off`, because rewriting every HTML response is new code on the request path and has to be
+// proven on staging first. Rollout and rollback: AGENTS.md, Runbooks, "Enforce the CSP".
+//
+// It fails open: if adding the nonces throws, the page is sent as it was and one error line is logged. A broken
+// rewriter must never take the site down; a missing nonce only matters once the policy is enforced.
 //
 // The document is read whole before it is sent (the nonce goes into the start tags, and a script is trusted only
 // once its full text is known). Prerendered pages come from the cache in one piece anyway; dynamic pages (account,
@@ -14,11 +19,14 @@ import { cspMode, type CspMode, secureDocument } from "./document-csp";
 
 type FetchHandler = (request: Request, env: CloudflareEnv, ctx: unknown) => Response | Promise<Response>;
 
+/** `CSP_MODE=off`: leave every response untouched. */
+export const cspOff = (value: string | undefined) => value?.trim() === "off";
+
 /** `fetch` with the document CSP applied to its HTML responses. */
 export function withDocumentCsp(fetch: FetchHandler): FetchHandler {
   return async (request, env, ctx) => {
     const response = await fetch(request, env, ctx);
-    if (request.method === "HEAD") return response;
+    if (request.method === "HEAD" || cspOff(env?.CSP_MODE)) return response;
     return applyDocumentCsp(response, cspMode(env?.CSP_MODE));
   };
 }
@@ -31,7 +39,24 @@ export async function applyDocumentCsp(response: Response, mode: CspMode): Promi
     response.headers.get("content-security-policy-report-only") ?? response.headers.get("content-security-policy");
   if (!policy) return response;
 
-  const secured = await secureDocument(await response.text(), policy, { mode });
+  const html = await response.text();
+  let secured: Awaited<ReturnType<typeof secureDocument>>;
+  try {
+    secured = await secureDocument(html, policy, { mode });
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        msg: "csp_rewrite_failed",
+        error: err instanceof Error ? err.name : "unknown",
+        mode,
+        status: response.status,
+      })
+    );
+    const original = new Headers(response.headers);
+    original.delete("content-length");
+    return new Response(html, { status: response.status, statusText: response.statusText, headers: original });
+  }
   const headers = new Headers(response.headers);
   headers.delete("content-security-policy");
   headers.delete("content-security-policy-report-only");
