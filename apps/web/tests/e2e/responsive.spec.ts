@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { waitForHydration } from "./support/hydration";
 import { freeArticles } from "./support/registry";
 import { TEMPLATE_PAGES } from "./support/templates";
 
@@ -123,6 +124,7 @@ test.describe("responsive layout invariants @core", () => {
   test("tablet (768px) uses the Contents drawer instead of cramping articles", async ({ page }) => {
     await page.setViewportSize({ width: 768, height: 1024 });
     await page.goto("/ai-system-design/genai-system-design/prompt-engineering-types");
+    await waitForHydration(page);
     const openNav = page.getByRole("button", { name: "Open navigation" });
     await expect(openNav).toBeVisible();
     await expect(page.getByRole("button", { name: "Collapse sidebar" })).toBeHidden();
@@ -135,6 +137,8 @@ test.describe("responsive layout invariants @core", () => {
     // A free article: the public preview of a premium one (paywall on) has no On-this-page rail.
     const article = freeArticles().find((i) => i.status === "published") ?? freeArticles()[0];
     await page.goto(article.href);
+    // The resize handle is a React handler: a drag before hydration moves nothing.
+    await waitForHydration(page);
 
     const desktopToc = page.locator("aside nav[aria-label='On this page']");
     await expect(desktopToc).toBeVisible();
@@ -158,6 +162,7 @@ test.describe("responsive layout invariants @core", () => {
     ]) {
       await page.setViewportSize(vp);
       await page.goto("/");
+      await waitForHydration(page);
       await page
         .getByRole("button", { name: /Search/i })
         .first()

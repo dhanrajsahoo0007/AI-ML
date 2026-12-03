@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { waitForHydration } from "./support/hydration";
 
 // Copy protection layer 1 and crawler rules (plan §11.10). Runs against a production build (`next start`).
 
@@ -9,7 +10,7 @@ const NOTICE = /^Content © TokensToScale\. Read it at http.+\/ai-system-design\
 async function open(page: Page, path: string) {
   await page.goto(path);
   // The island attaches its listeners after hydration; it sets the print notice when it has.
-  await expect(page.locator("body")).toHaveAttribute("data-print-notice", /Read it at/);
+  await waitForHydration(page);
 }
 
 /** Dispatches a cancelable event on the first match and returns whether the page cancelled it. */
