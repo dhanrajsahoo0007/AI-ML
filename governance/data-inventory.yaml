@@ -8,9 +8,10 @@
 # (T-045, 2026-12-03); retention periods are marked for the owner's lawyer to confirm.
 
 storage:
-  # Auth cookies are named by better-auth from `cookiePrefix` in apps/web/src/features/auth/server.ts, so they are
-  # not string literals in our code. The prefix is being renamed from "oa" to "tts" on another branch; this register
-  # already uses the new names. On HTTPS both carry the "__Secure-" prefix.
+  # Auth cookies are named by better-auth from `cookiePrefix` ("tts") in apps/web/src/features/auth/server.ts, so they
+  # are not string literals in our code. On HTTPS both carry the "__Secure-" prefix.
+  # T-046: the privacy page's cookie and storage table is generated from this list at build time
+  # (apps/web/src/features/pages/storage-table.tsx); `purpose` and `lifetime` are shown to readers word for word.
   - key: tts.session_token
     kind: cookie
     purpose: "Keeps the reader signed in (Google sign-in session)"

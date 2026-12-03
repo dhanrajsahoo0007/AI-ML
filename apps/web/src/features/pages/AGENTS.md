@@ -13,6 +13,9 @@ security, pricing FAQ), fills in business placeholders, and renders them in a co
 - `site-page.tsx`: `<SitePage>`, the layout for legal, contact and security; marks the page `data-copy-ok="page"`.
   `/pricing` has its own layout (also `data-copy-ok="page"`) and loads `pricing-faq` with `loadPageDoc`.
 - `placeholders.ts`: `resolvePlaceholders(source, values)`, `placeholderKeys(source)`.
+- `storage-table.tsx`: `<StorageTable />`, the privacy page's cookie and browser-storage table, built at build time
+  from `governance/data-inventory.yaml` (`storageRows()`; `devOnly` keys left out). `loadPageDoc` passes it to every
+  page's MDX compile. Add a cookie or storage key to the register, never to `privacy.mdx` (T-046).
 - `billing-period.client.tsx`: `<BillingPeriod>`, the monthly/yearly switch on the pricing page (sets
   `data-period`; prices are server-rendered and shown with CSS variants).
 - `region-switcher.client.tsx`: `<RegionSwitcher countries>`, "Show prices for" on the pricing page: a select and
@@ -53,5 +56,5 @@ baseline if it should be snapshot.
 
 ## Tests
 
-`placeholders.test.ts`; pages are covered by the route crawl, `apps/web/tests/e2e/seo.spec.ts` and the visual
+`placeholders.test.ts`, `storage-table.test.tsx` (the rendered privacy table equals the register); pages are covered by the route crawl, `apps/web/tests/e2e/seo.spec.ts` and the visual
 snapshots in `apps/web/tests/e2e/visual.spec.ts`.
