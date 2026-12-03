@@ -4,6 +4,7 @@
 //   npx tsx --import ./scripts/ts-hooks.mjs scripts/billing-jobs.ts reminders   # T-7 yearly renewal emails
 //
 // Reads DATABASE_URL, APP_ENV and the billing variables (src/server/env.ts) from the environment.
+import { cancelRevokedSubscriptions } from "../src/features/billing/cancellation";
 import { primaryProvider } from "../src/features/billing/provider";
 import { reconcile } from "../src/features/billing/reconcile";
 import { sendRenewalReminders } from "../src/features/billing/reminders";
@@ -15,7 +16,15 @@ import { serverEnv } from "../src/server/env";
 const job = process.argv[2];
 
 if (job === "reconcile") {
-  const report = await withDb((db) => reconcile(db, primaryProvider(serverEnv())), { label: "job:reconcile" });
+  const provider = primaryProvider(serverEnv());
+  const report = await withDb(
+    async (db) => ({
+      // T-043: retry cancellations at the provider that a refund or lost dispute asked for.
+      cancellations: await cancelRevokedSubscriptions(db, provider),
+      ...(await reconcile(db, provider)),
+    }),
+    { label: "job:reconcile" }
+  );
   console.log(JSON.stringify(report));
   // Plan §9.3: alert when more than 0.5% of subscriptions drifted.
   if (report.driftRatio > 0.005) process.exitCode = 2;

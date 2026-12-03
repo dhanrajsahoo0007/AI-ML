@@ -5,6 +5,7 @@
 import "./register";
 
 export { processBillingEvent } from "./apply";
+export { cancelRevokedSubscriptions } from "./cancellation";
 export { startCheckout, portalCustomer, requestCountry } from "./checkout";
 export { CHECKOUT_CONSENTS, CHECKOUT_CONSENT_KEYS } from "./consent";
 export type { Plan } from "./events";

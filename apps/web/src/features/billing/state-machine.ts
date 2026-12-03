@@ -7,7 +7,9 @@ import type { BillingEvent, Plan, SubscriptionSnapshot, SubscriptionStatus } fro
 //   a no-op and the final state doesn't depend on delivery order
 // - an event older than the newest one already applied to that subscription is stale and changes nothing
 // - cancelled, expired and failed are terminal: a late `active` can't bring a subscription back
-// - any refund or a lost dispute ends access (see revokesAccess)
+// - any refund or a lost dispute ends access (see revokesAccess) and cancels the subscription at the provider
+//   (T-043, ./cancellation.ts); a subscription whose access was revoked never grants Pro again, so the provider's
+//   own `cancelled` webhook (whose period end is still in the future) can't hand back what was refunded
 // - entitlement: active → Pro until the period end (plus a day for the renewal webhook unless it ends);
 //   on_hold → Pro for a 7-day grace period from when the hold began; cancelled → Pro until the paid period ends;
 //   expired / failed → free. Cancel, refund and dispute-lost bump the entitlement version (`tts_ent` `v`)
@@ -28,6 +30,8 @@ export interface StoredSubscription {
   plan: Plan;
   currentPeriodEnd: Date | null;
   cancelAtPeriodEnd: boolean;
+  /** Access was revoked by a refund or a lost dispute (`subscription.access_revoked_at` is set). */
+  accessRevoked?: boolean;
 }
 
 export interface StoredEntitlementRow {
@@ -121,6 +125,18 @@ export function subscriptionTransition(input: {
     current?.status === "on_hold" && entitlement?.subscriptionId === current.id ? entitlement.validUntil : null;
   // A live subscription takes the entitlement over (any older live one is superseded); a non-live one only
   // changes it when no other live subscription holds it.
+  // A refunded or charged-back subscription is still stored as the provider reports it, but never grants Pro
+  // again (and never takes the entitlement from another live subscription); revoke() already bumped the version.
+  if (current?.accessRevoked) {
+    return {
+      apply: true,
+      userId,
+      plan,
+      status,
+      entitlement: otherLive ? null : { tier: "free", validUntil: now },
+      bumpVersion: false,
+    };
+  }
   const owns = isLive(status) || !otherLive;
   const cancelling = TERMINAL.has(status) || (snap.cancelAtPeriodEnd && !current?.cancelAtPeriodEnd);
   return {
@@ -165,4 +181,12 @@ export function paymentStatusAfter(current: PaymentStatus | null, event: MoneyEv
  */
 export function revokesAccess(status: PaymentStatus): boolean {
   return status === "refunded" || status === "partially_refunded" || status === "dispute_lost";
+}
+
+/**
+ * Whether a revoked subscription still has to be cancelled at the provider (T-043): only while we think it is live
+ * (a cancelled, expired or failed one can't charge again) and not already confirmed cancelled there.
+ */
+export function needsProviderCancel(sub: { status: SubscriptionStatus; providerCancelledAt: Date | null }): boolean {
+  return isLive(sub.status) && sub.providerCancelledAt === null;
 }
