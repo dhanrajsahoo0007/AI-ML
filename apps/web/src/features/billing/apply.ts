@@ -1,6 +1,17 @@
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/server/db/client";
-import { auditLog, customer, entitlement, fxRate, payment, subscription, user, webhookEvent } from "@/server/db/schema";
+import { queueSync } from "@/features/newsletter/list-sync";
+import {
+  auditLog,
+  customer,
+  entitlement,
+  fxRate,
+  newsletterSubscriber,
+  payment,
+  subscription,
+  user,
+  webhookEvent,
+} from "@/server/db/schema";
 import type { BillingEvent, Plan, ProviderId, SubscriptionSnapshot, SubscriptionStatus } from "./events";
 import { priceTierFor } from "./plans";
 import {
@@ -80,12 +91,31 @@ async function loadEntitlement(tx: Exec, userId: string): Promise<StoredEntitlem
   return row ?? null;
 }
 
+/** Pro as the `current_entitlement` view would read it at `now`. */
+const effectivelyPro = (row: { tier: "free" | "pro"; validUntil: Date | null } | null, now: Date) =>
+  row?.tier === "pro" && (row.validUntil === null || row.validUntil > now);
+
+/**
+ * When the user's effective tier changes, queues their linked newsletter subscriptions for the list sync, so the
+ * Resend Pro segment follows (a Pro-audience broadcast aborts while the segment differs from the database). Same
+ * transaction; the hourly `newsletter.sync` job pushes it (governance review B9).
+ */
+async function queueProSegmentSync(tx: Exec, userId: string, now: Date) {
+  const linked = await tx
+    .select({ id: newsletterSubscriber.id })
+    .from(newsletterSubscriber)
+    .where(eq(newsletterSubscriber.userId, userId));
+  for (const sub of linked) await queueSync(tx, sub.id, now);
+}
+
 async function writeEntitlement(
   tx: Exec,
   userId: string,
   change: { tier: "free" | "pro"; validUntil: Date | null; subscriptionId?: string | null },
-  bump: boolean
+  bump: boolean,
+  now: Date
 ) {
+  const before = await loadEntitlement(tx, userId);
   const set = {
     tier: change.tier,
     validUntil: change.validUntil,
@@ -97,6 +127,7 @@ async function writeEntitlement(
     .insert(entitlement)
     .values({ userId, tier: change.tier, validUntil: change.validUntil, subscriptionId: change.subscriptionId ?? null })
     .onConflictDoUpdate({ target: entitlement.userId, set });
+  if (effectivelyPro(before, now) !== effectivelyPro(change, now)) await queueProSegmentSync(tx, userId, now);
 }
 
 /** occurredAt of the newest processed subscription event for this subscription (ordering guard). */
@@ -217,7 +248,7 @@ export async function applySubscriptionSnapshot(
   }
 
   if (t.entitlement) {
-    await writeEntitlement(tx, t.userId, { ...t.entitlement, subscriptionId: row.id }, t.bumpVersion);
+    await writeEntitlement(tx, t.userId, { ...t.entitlement, subscriptionId: row.id }, t.bumpVersion, ctx.now);
   }
   await linkEarlyPayments(tx, ctx, snap.providerSubscriptionId, row.id, t.userId);
   await audit(tx, ctx.actor, `billing.subscription.${event.type}`, `subscription:${row.id}`, {
@@ -278,7 +309,7 @@ interface PaymentLink {
  */
 async function revoke(tx: Exec, ctx: ApplyContext, userId: string, reason: string, target: string, link: PaymentLink) {
   await lock(tx, `user:${userId}`);
-  await writeEntitlement(tx, userId, { tier: "free", validUntil: ctx.now }, true);
+  await writeEntitlement(tx, userId, { tier: "free", validUntil: ctx.now }, true, ctx.now);
   let ids: string[] = [];
   let via: "payment" | "awaiting_subscription" | "user_live_subscriptions" = "payment";
   if (link.subscriptionId) ids = [link.subscriptionId];

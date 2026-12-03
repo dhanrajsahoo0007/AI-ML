@@ -5,7 +5,17 @@ import { POST as checkoutPOST } from "@/app/api/billing/checkout/route";
 import { POST as refreshPOST } from "@/app/api/entitlements/refresh/route";
 import { call, cookieHeader, setupAuthTestEnv, testLoginAs } from "@/features/auth/test-helpers";
 import { createDb, type Db } from "@/server/db/client";
-import { auditLog, consentLog, customer, entitlement, payment, subscription, webhookEvent } from "@/server/db/schema";
+import {
+  auditLog,
+  consentLog,
+  customer,
+  entitlement,
+  newsletterSubscriber,
+  newsletterSync,
+  payment,
+  subscription,
+  webhookEvent,
+} from "@/server/db/schema";
 import { testDatabaseAvailable } from "@/server/db/testing";
 import { keyringFromEnv, verifyEntitlement } from "@/server/edge/entitlement";
 import {
@@ -1120,5 +1130,32 @@ describe.skipIf(!available)("billing (integration)", () => {
       .set({ currentPeriodEnd: new Date(now.getTime() - DAY) })
       .where(eq(subscription.providerSubscriptionId, later));
     expect(await sendRenewalReminders(db, sender, { siteUrl: "https://example.test", now })).toEqual({ sent: 0 });
+  });
+
+  it("queues the newsletter list sync when the effective tier changes, so the Pro segment follows (B9)", async () => {
+    const userId = await freshUser();
+    const [linked] = await db
+      .insert(newsletterSubscriber)
+      .values({ email: `pro-segment-${uid("n")}@users.tokenstoscale.test`, status: "active", userId })
+      .returning({ id: newsletterSubscriber.id });
+    const queued = async () => {
+      const rows = await db.select().from(newsletterSync).where(eq(newsletterSync.subscriberId, linked.id));
+      await db.delete(newsletterSync).where(eq(newsletterSync.subscriberId, linked.id));
+      return rows.length;
+    };
+    await queued();
+    const id = uid("sub");
+    await process(parse("subscription.active", dodoSubscription({ subscriptionId: id, userId, periodEndDays: 30 })));
+    expect(await queued()).toBe(1);
+    // A renewal keeps Pro: nothing to push.
+    await process(parse("subscription.renewed", dodoSubscription({ subscriptionId: id, userId, periodEndDays: 60 })));
+    expect(await queued()).toBe(0);
+    // Losing Pro (a refund of the only payment) queues it again.
+    const pay = uid("pay");
+    await process(parse("payment.succeeded", dodoPayment({ paymentId: pay, subscriptionId: id })));
+    await process(parse("refund.succeeded", dodoRefund({ refundId: uid("re"), paymentId: pay })));
+    expect((await ent(userId)).tier).toBe("free");
+    expect(await queued()).toBe(1);
+    await db.delete(newsletterSubscriber).where(eq(newsletterSubscriber.id, linked.id));
   });
 });
