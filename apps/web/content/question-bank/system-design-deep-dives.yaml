@@ -599,7 +599,7 @@
 
         **Watch out for.** Equal load balancing on day one of an instance. Cold instances that time out look unhealthy, get removed, and the new capacity never arrives.
 
-# --- hot-keys-skew --- (baseline: scenario answers only; follow-ups come in the depth pass)
+# --- hot-keys-skew ---
 - id: scale-date-key-throttles-at-5-percent-capacity
   q: "A delivery fleet writes GPS pings to a managed key-value table whose partition key is the date. At 08:00 writes reach 2,500 a second and 60 percent are throttled, yet the table shows 5 percent of its 20,000 provisioned write units in use. Doubling capacity changed nothing. Explain and fix it."
   level: Mid
@@ -615,13 +615,13 @@
     - title: "Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service (USENIX ATC 2022)"
       url: https://www.usenix.org/system/files/atc22-elhemali.pdf
   a: |-
-    **Short answer.** Every ping written today has the same partition key, so one partition's cap is the real limit. Add a calculated suffix: partition key `date#s` with s = hash(device id) mod 10, and a sort key of device id then time. Writes spread over 10 partitions, and one device's day is still one query.
+    **Short answer.** Every ping written today has the same partition key, so one partition's cap is the real limit. Add a calculated suffix: partition key `date#s` with s = hash(device id) mod 10, and a sort key of device id then time. Writes spread over 10 partitions, and a device's reads stay cheap.
 
     **What breaks first.** Assume a cap of 1,000 write units a second per partition (at least one managed store documents this figure), 1 write unit per ping of up to 1 KB, and 10,000 devices that each send a ping every 4 s from 08:00. Assume the sort key starts with the timestamp, and devices buffer throttled pings and retry them.
 
-    10,000 ÷ 4 = 2,500 writes a second, all with today's date as key. One partition accepts 1,000, so 1,500 a second (60 percent) are throttled. The table counts only what it accepted: 1,000 ÷ 20,000 = 5 percent. At 40,000 it shows 2.5 percent and still accepts 1,000. Device buffers grow by 1,500 pings a second, 5.4 million an hour, and retries add to the offered load.
+    10,000 ÷ 4 = 2,500 new pings a second, all with today's date as key. One partition accepts 1,000, so 1,500 (60 percent) are refused. Retries raise the attempts, and the refused share, further. The table counts only what it accepted: 1,000 ÷ 20,000 = 5 percent. At 40,000 it shows 2.5 percent and still accepts 1,000. Device buffers grow by 1,500 pings a second, 5.4 million an hour.
 
-    **Root cause.** Capacity is bought per table but enforced per partition, and one key value lives in one partition. At least one store documents that a hot partition may borrow unused table capacity only up to the per-partition maximum. It also documents that splitting a busy partition does not help when every new write lands at the end of the key range, as time-ordered writes do. More capacity, more partitions or more nodes never reach today's key.
+    **Root cause.** Capacity is bought per table but enforced per partition, and all of today's writes share one key value. At least one managed store documents that a hot partition may borrow unused table capacity only up to the per-partition maximum. At least one also documents splitting a busy partition, even one key value's items, by sort key. That does not help here: the sort key starts with the timestamp, so every new write lands at the end of the key range, and after a split the newest part still takes them all. Assume such splits are reactive and not guaranteed.
 
     **Two ways to fix it.**
 
@@ -630,15 +630,76 @@
     | Calculated suffix | Key `date#s`, s = hash(device id) mod 10, sort key device id then time. Each sub-key takes 250 writes a second. | Whole-day reads become 10 queries plus a merge, and wait for the slowest. N must be stored per date so readers know it. |
     | Key by device | Partition key device id, sort key time. Each key takes 0.25 writes a second. | No key answers "all of day X": the nightly export becomes a scan of every retained day or a new change-stream pipeline. Old data must be migrated. |
 
-    **What I would pick.** The calculated suffix. Size N so each sub-key stays under half the cap at twice today's volume: 5,000 ÷ 500 = 10. A device's day stays one query, since the suffix comes from the device id, and the export runs 10 queries once a night. The cost is on whole-day reads: with 10 parallel queries, the chance that at least one is slower than its own p99 is 1 − 0.99^10 = 9.6 percent, so the merged read's p90 is about one query's p99. Keying by device wins if an export pipeline already exists.
+    **What I would pick.** The calculated suffix. Size N so each sub-key stays under half the cap at twice today's volume: 5,000 ÷ 500 = 10. A device's day stays one query per layout, since the suffix comes from the device id. The export's risk is a failed sub-query that silently drops a tenth of the day, so it checks its row count against ingest. Keying by device wins if an export pipeline already exists.
 
-    After the fix the cap is 10 × 1,000 = 10,000 a second against 2,500 arriving. The spare 7,500 drains one hour of backlog in 5.4 million ÷ 7,500 = 720 s, if device retries use backoff with jitter.
+    On the day of the fix, pings written before the switch stay under the plain key `date`. The config item records that as a first segment, N = 1, and the fix as a second, N = 10. A reader queries every segment of the date: for one device, `date` and `date#s`.
 
-    **How you would see it in production.** Alert when throttled writes pass 1 percent of attempts for 5 minutes while consumed capacity is under 50 percent of provisioned: "hot partition key: table at 5 percent, 60 percent of writes throttled". A normal day throttles nothing, so 1 percent does not fire by chance.
+    **How you would see it in production.** Writers count writes per partition key. Alert when one key passes 50 percent of the cap for 1 minute: "hot key 2026-03-14: 2,500 writes a second, cap 1,000". It fires within a minute of 08:00; after the fix a normal day runs each sub-key at 25 percent. Throttling above 1 percent of attempts is the backstop.
 
-    **What sets a senior answer apart.** Reads the 5 percent as a symptom, not spare room. Stores N per date in a small config item and changes it only for the next date, so readers of older days use the N those days were written with.
+    **What sets a senior answer apart.** Reads the 5 percent as a symptom, not spare room. Changes N only by appending a segment with a start time, never by editing one, so every layout written stays findable.
 
     **Watch out for.** Doubling capacity again, or adding a cache, which does nothing for writes. Also a secondary index keyed by date for the export: the index then has the same single hot key.
+  followUps:
+    # probe: bottleneck
+    - q: "Volume triples during a holiday. Which limit do you meet next with 10 suffixes, and how do you raise N in the middle of a day?"
+      level: Senior
+      topics: [/system-design/patterns/sharding]
+      a: |-
+        **Short answer.** The per-partition cap again. Tripled traffic fits but leaves only 2,500 a second for a backlog, and four times today's traffic, 10,000 a second, fills every sub-key. Raise N by appending a segment from a stated time; any new N works.
+
+        **Why.** Assume the holiday triples the ping rate: 3 × 2,500 = 7,500 writes a second, 750 per sub-key, 75 percent of the 1,000 cap. A backlog can then drain at most at 10,000 − 7,500 = 2,500 a second, with every sub-key at 100 percent.
+
+        To raise N, append a segment to that date's config item a few minutes ahead: "from 12:00, N = 20". Writers re-read the config every minute and use the newest segment that has started. A device's day stays cheap because the reader computes the device's suffix in each segment from its id: one query per segment, 2 here, whatever the new N is. Doubling buys nothing for device reads; it only keeps the export's suffixes in one numbering, 0 to 19.
+
+        **Watch out for.** Mapping a time range to one segment. Segments follow write time, so a writer with a stale config, or a ping from 11:50 retried at 12:05, lands in a layout its timestamp does not suggest. Readers query every segment of the date.
+    # probe: failure
+    - q: "Throttling ran from 08:00 to 09:30 before the fix. What happens to the devices' buffered pings when the fix ships, and can the retry wave throttle the new partitions?"
+      level: Senior
+      topics: [/system-design/patterns/back-pressure]
+      a: |-
+        **Short answer.** Yes, if every device flushes at once: together they offer ten times the new cap. Send each live ping first and pace the backlog to 5,000 a second; it clears in 27 minutes.
+
+        **Why.** Backlog: 1,500 × 5,400 s = 8.1 million pings, about 810 per device. Assume a draining device sends up to 10 writes a second unless the server gives it a drain rate: 10,000 × 10 = 100,000 a second against 10,000. Paced at 0.5 a second per device: 5,000 a second, and 8.1 million ÷ 5,000 = 1,620 s.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 09:30 | Fix live; devices start to flush | Live map moves |
+        | 09:30 to 09:48, unpaced | 100,000 a second offered, 90 percent throttled; the backlog shrinks by 10,000 − 2,500 = 7,500 a second, 1,080 s | Map freezes again, for every device |
+        | 09:30 to 09:57, paced | 2,500 live plus 5,000 backlog a second, sub-keys at 75 percent | Live positions current; trails fill in |
+        | 09:57 | Backlog empty | Full trails |
+
+        **Watch out for.** Draining oldest first with no live lane. The newest position then waits behind 810 old pings: 810 ÷ 0.5 = 1,620 s.
+    # probe: correctness
+    - q: "A reader uses N = 10 for a day that was written partly with N = 4. What does it miss, and how do you make N safe to change?"
+      level: Senior
+      a: |-
+        **Short answer.** The export misses nothing, since suffixes 0 to 9 include 0 to 3. The support tool misses the N = 4 hours for 80 percent of devices. The reverse mistake is worse: a reader with N = 4 on a day written with N = 10 drops 60 percent of the export. Make N data that readers look up, not a constant.
+
+        **Why.** A device's sub-key is hash mod N. With a uniform hash, hash mod 4 equals hash mod 10 for only 4 of every 20 hash values, so 1 device in 5 is found. The rest return nothing, with no error. Under N = 10, suffixes 4 to 9 hold 6 of the 10 sub-keys.
+
+        To make N safe:
+
+        - Write a date's config item before that date's first write, and only append segments.
+        - Writers stop and alert when they cannot read the config.
+        - Readers query every segment of the date: segments follow write time, so a late ping can land in a later one.
+        - The export compares its row count with the count the ingest service accepted that day, and fails on a gap above 0.1 percent.
+
+        **Watch out for.** A default N in code "for safety". The day the config read fails, every writer agrees on the wrong N.
+    # probe: tradeoff
+    - q: "Why not a random suffix instead of a hash of the device id?"
+      level: Mid
+      a: |-
+        **Short answer.** A random suffix spreads writes perfectly, but it costs cheap device reads and safe retries. Use it when one key value is itself hot, which is not the case here.
+
+        **Why.**
+
+        - **Device reads.** A random suffix scatters a device's day over all 10 sub-keys. Assume 50 support lookups a second: 500 queries instead of 50, each lookup waiting for the slowest of 10.
+        - **Retries.** A retried ping draws a new suffix and becomes a second item, so trails show duplicates. With the hash, a retry has the same key and overwrites.
+        - **Spread.** The hash is already even. With a uniform hash, 10,000 devices over 10 sub-keys gives 1,000 each with a standard deviation of 30, about 3 percent, and every device sends 0.25 pings a second.
+
+        Random wins when one writer sends most of the traffic. Assume a faulty device loops at 2,000 pings a second: its hash puts all 2,000 on one sub-key, twice the cap, while a random suffix gives 200 per sub-key. Rate-limiting that device is the better fix.
+
+        **Watch out for.** Thinking device id in the sort key keeps device reads cheap with a random suffix. The reader does not know which suffix holds the device, so it still queries all 10.
 
 - id: scale-trending-hot-keys-defeat-a-hand-made-list
   q: "A news app serves 2 million article reads a second from a 40-node cache cluster through 100 proxies. Proxies cache a hand-made list of 200 hot articles locally. At 14:05 a breaking story not on the list takes 250,000 reads a second, and its cache node, rated at 150,000, starts timing out. Design detection that needs no list."
@@ -655,13 +716,13 @@
     - title: "Scaling Memcache at Facebook (NSDI 2013)"
       url: https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf
   a: |-
-    **Short answer.** Each proxy samples 1 read in 10 into a small count-min sketch per 5 s window. A key whose estimate passes 50 samples goes into the proxy's local cache with a 1 s lifetime, and leaves when it cools. The story is caught in about 0.2 s.
+    **Short answer.** Each proxy samples 1 read in 10 into a small count-min sketch per 5 s window. A key whose estimate passes 50 samples goes into the proxy's local cache with a 1 s lifetime, and leaves when it cools. The story is caught within about 0.2 s of its rise.
 
-    **What breaks first.** Assume reads spread evenly over the 100 proxies and the 40 nodes, so each proxy takes 20,000 a second and each node 50,000. Assume a sketch of 5 rows of 2,719 counters of 4 bytes, articles of about 20 KB, and single flight in each proxy (concurrent misses for one key share one fetch).
+    **What breaks first.** Assume reads spread evenly over the 100 proxies and the 40 nodes, so each proxy takes 20,000 a second and each node 50,000. The 2 million exclude reads served from the proxies' local copies, and the story's 250,000 comes on top. Assume a sketch of 5 rows of 2,719 counters of 4 bytes, articles of about 20 KB, and single flight in each proxy (concurrent misses for one key share one fetch).
 
     The story's node gets 50,000 + 250,000 = 300,000 reads a second against 150,000. Its queue grows by 150,000 a second, so within a second every article on that node, a fortieth of the site, times out with the story.
 
-    **Root cause.** The list is about yesterday. News keys go hot within minutes and cool within hours, so a list kept by people or a nightly job misses the key that matters now. Consistent hashing sends every read of one key to one node, so more nodes do not help.
+    **Root cause.** The list is about yesterday. News keys go hot within minutes and cool within hours, so a list kept by people or a nightly job misses today's key. Consistent hashing sends every read of one key to one node, so more nodes do not help.
 
     **Two ways to fix it.**
 
@@ -670,15 +731,92 @@
     | Sketch at each proxy, promote to a local cache | Sample 1 in 10: 2,000 samples a second, 10,000 per window. Promote at an estimate of 50 samples, about 100 reads a second at this proxy. | Up to 1 s of staleness for promoted keys. About 10 MB of cache per proxy. Thresholds to tune. |
     | Cache tier copies hot keys | Nodes count their own keys and copy a hot one to 8 nodes; proxies learn the copies from a pushed directory. | The push takes seconds. 8 copies to write and invalidate. 250,000 ÷ 8 = 31,250 a second per copy, a fifth of a node. |
 
-    **What I would pick.** The sketch at the proxy. The story is 2,500 reads a second per proxy, so 250 samples a second, and it passes 50 in 0.2 s. After promotion each proxy fetches it once a second: 100 reads a second at the node instead of 250,000.
+    **What I would pick.** The sketch at the proxy. The story is 2,500 reads a second per proxy, so 250 samples a second, and it passes 50 in 0.2 s, or up to 0.4 s if a window ends meanwhile. After promotion each proxy fetches it once a second: 100 reads a second at the node instead of 250,000.
 
-    Memory and error: the sketch is 2,719 × 5 × 4 = 54 KB, 109 KB with the previous window. A count-min sketch only over-counts. With width e ÷ ε, the over-count is at most ε × 10,000 ≈ 10 samples, with probability 1 − e^−5 ≈ 99.3 percent per key. So a key with 40 true samples may be promoted, which costs 20 KB. If reads arrive at random, a key expected at 50 samples has a standard deviation of about 7. At most 10,000 ÷ 50 = 200 keys can truly pass in one window; a cap of 500 bounds memory at 500 × 20 KB = 10 MB. Demote when the estimate stays under 25 for two windows. Copies in the cache tier win when values change every second and a 1 s stale copy is not acceptable.
+    Memory and error: the sketch is 2,719 × 5 × 4 = 54 KB, 109 KB with the previous window. A count-min sketch only over-counts. With width e ÷ ε, the over-count is at most ε × 10,000 ≈ 10 samples, with probability 1 − e^−5 ≈ 99.3 percent per key. So a key with 40 true samples may be promoted, which costs 20 KB. At most 10,000 ÷ 50 = 200 keys can truly pass in one window; a cap of 500 bounds memory at 500 × 20 KB = 10 MB, evicting the coldest when full. Demote when the estimate stays under 25 for two windows. Copies in the cache tier win when values change every second and a 1 s stale copy is not acceptable.
 
     **How you would see it in production.** Alert when a cache node's operations pass 1.5 times the fleet median for 60 s: "node 17 hot, top sampled key story-8812 at 61 percent". Assume nodes stay within 10 percent of each other on a normal day, so 1.5 times is not crossed by chance. Also alert when the promoted set stays above 400 of 500 for 10 minutes.
 
     **What sets a senior answer apart.** States the sketch's memory and error, not only its name. Adds demotion and a cap, so a list that builds itself also shrinks.
 
     **Watch out for.** A lifetime of minutes on promoted keys: a correction to the story then takes minutes to show. Also an exact count per key: memory grows with every distinct article read, and a crawler reads millions.
+  followUps:
+    # probe: bottleneck
+    - q: "The proxies now cache the story, but its live view counter, a single key, takes 80,000 increments a second. Does promotion help, and what does?"
+      level: Senior
+      topics: [/system-design/patterns/batching-and-pipelining]
+      a: |-
+        **Short answer.** No. Promotion copies a value for reading; every increment still goes to the one node that owns the key. Combine increments in each proxy and send one summed increment every 250 ms.
+
+        **Why.** Assume an increment costs the node twice what a read costs. The counter's node then carries 50,000 + 2 × 80,000 = 210,000 read-equivalents a second against 150,000, and times out the way the story's node did.
+
+        Each proxy receives 80,000 ÷ 100 = 800 increments a second. It adds them in memory and sends one "add n" every 250 ms: 100 × 4 = 400 writes a second at the node, 800 read-equivalents, about 0.5 percent of its rating. The counter lags by up to 250 ms, and a proxy crash loses its unsent sum, at most 800 × 0.25 = 200 views. That is fine for a display number; a count that must be exact is computed from stored events instead.
+
+        The detector should count reads and writes apart. A read-hot key needs a copy near the reader; a write-hot key needs its writes combined or spread.
+
+        **Watch out for.** Flushing on a count, say every 1,000 increments. A proxy that sees 2 views a minute for an old article then holds them for hours. Flush on time.
+    # probe: failure
+    - q: "An editor publishes a correction to the story at 14:20. Walk through what readers see in the next few seconds."
+      level: Mid
+      topics: [/system-design/patterns/caching]
+      a: |-
+        **Short answer.** For about 1 s plus one fetch, a mix of old and new text. Each of the 100 proxies serves its own copy until its 1 s lifetime ends, at different moments. A reader whose requests reach different proxies can see the new text, then the old.
+
+        **Why.** Assume the publish path writes the database and then the new version to the cache node at 14:20:00.0, and the page is not cached anywhere else.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 14:20:00.0 | Cache node holds the correction | Old text everywhere |
+        | 0 to 1 s | Proxy copies expire one by one, 100 refetches | Readers on new text rise from 0 to 100 percent |
+        | same second | A reader's next request reaches a proxy not yet refreshed | New text, then old |
+        | 14:20:01.0 plus one fetch | A copy fetched just before 14:20:00.0 expires last | Correction everywhere |
+
+        **Watch out for.** Relying on the lifetime for urgent changes such as a legal takedown. Send a delete to the proxies on publish: at least one cache server documents pushing invalidation messages for keys a client cached. Keep the 1 s lifetime as the backstop.
+    # probe: correctness
+    - q: "Can the sketch miss a truly hot key, or promote a cold one? Which mistake is cheaper here?"
+      level: Senior
+      topics: [/system-design/patterns/top-k-and-leaderboards]
+      a: |-
+        **Short answer.** The sketch never under-counts, yet a hot key can be missed three ways: sampling noise near the threshold, a window reset that delays it to about 0.4 s, or a full promoted set. A false promotion, from collisions, costs 20 KB and 1 s of staleness: the cheaper mistake, so keep the threshold low.
+
+        **Why.** A key that threatens a node, 50,000 reads a second fleet-wide, gives 250 expected samples per proxy per window, with a standard deviation of about 16 under random arrivals: 50 is 12 deviations away. Chance misses only keys near the threshold: 100 reads a second per proxy, a fifteenth of a node fleet-wide.
+
+        With 500 promoted, refusing a new key leaves a hot one uncached: evict the lowest estimate instead.
+
+        A cold key with 1 true sample needs all 5 counters inflated by 49. A row's expected over-count is 10,000 ÷ 2,719 = 3.7, so by Markov's bound a row reaches 49 with probability at most 0.075; with independent row hashes, all 5 with 0.075^5, about 2 in a million. For up to 10,000 sampled keys a window, that is at most one every 2 s across 100 proxies.
+
+        **Watch out for.** Raising the threshold to stop false promotions. That trades a 20 KB mistake for the one that times out a node.
+    # probe: tradeoff
+    - q: "Why sample 1 in 10 instead of counting every read, and when would you count every read?"
+      level: Mid
+      a: |-
+        **Short answer.** Sampling cuts the sketch's work by 10 and loses nothing that matters: a key that can hurt a node gives hundreds of samples per window. Count every read for small rates or exact customer decisions.
+
+        **Why.** Each counted read updates 5 counters: 20,000 reads a second per proxy is 100,000 updates, against 10,000 sampled. Assume an update costs 50 ns: 5 ms of CPU a second against 0.5 ms. The bigger gain is less contention, since every thread serving a hot key updates the same 5 counters.
+
+        The sketch's error does not change. Counting everything, a window holds 100,000 counts, the bound is ε × 100,000 = 100 and the threshold 500: the same 20 percent as 10 on 50. Sampling adds noise of about 7 on 50 at the threshold, where a key is harmless either way.
+
+        Count every read when:
+
+        - Small rates matter. A client at 5 reads a second gives 2.5 samples a window, too few to limit one client.
+        - A customer is charged or refused on the number. Use exact counters then; a sketch over-counts.
+
+        **Watch out for.** Sampling every tenth request per connection or thread. A client cycling through 10 requests on one connection can line up with it. Sample at random so no traffic pattern lines up with the sampler.
+    # probe: operations
+    - q: "A scraper requests 50,000 different old articles a second. What does the detector do, and what should?"
+      level: Senior
+      topics: [/system-design/fundamentals/abuse-protection, /system-design/patterns/rate-limiting]
+      a: |-
+        **Short answer.** Nothing: no single key is hot. But misses fill the cache with one-time reads and push out the long tail. Count clients with a second sketch, limit the scraper, and keep one-time reads out of the cache.
+
+        **Why.** Each proxy sees 500 scraper reads a second, each article once, so no key nears 50 samples. Assume old articles are not in the cache, each miss inserts 20 KB, and the 400 GB cluster evicts the least recently used entry. At 50,000 × 20 KB = 1 GB a second of inserts, any article not read within about 400 s is evicted. The hot set survives, read far more often; the long tail does not, and its misses join the scraper's 50,000 at the article store.
+
+        Fixes:
+
+        - A second sketch per proxy keyed by client: account, token or address block. The scraper is 250 samples a window at each proxy. Limit a client above, say, 20 reads a second per proxy, 2,000 fleet-wide.
+        - Cache an article only on its second request within a few minutes, so one-time reads evict nothing.
+
+        **Watch out for.** Limiting by single address. A scraper spread over 10,000 addresses sends 5 reads a second from each. Group by address block and by behaviour, such as a high share of requests for year-old articles.
 
 - id: scale-salted-vote-counter-bar-jumps-back
   q: "A TV talent show takes 300,000 votes a second in its final minute, half for the leader. One counter key per contestant overloaded its store node, so the team split each counter into 64 sub-keys. Writes are fine, but viewers see the leader's bar jump back about 3 percent. The official tally uses the vote log. Explain and fix."
@@ -691,11 +829,11 @@
   a: |-
     **Short answer.** Salting fixed the writes and moved a 32-node scatter-gather into every read. Keep the 64 sub-keys for writes. Let one aggregator read them four times a second, keep the last known value of each, and publish one bar key with all five totals.
 
-    **What breaks first.** Assume a store node does 100,000 simple operations a second, and the 5 contestants' 320 sub-keys sit on 32 nodes, 2 of each contestant's per node. Assume 400 API servers each cache the bar for 1 s, and a refresh makes one batched read per node with a 20 ms timeout, counting a timed-out node as 0. Assume 1 node read in 1,000 takes over 20 ms (pauses), and viewers poll every 2 s.
+    **What breaks first.** Assume a store node does 100,000 simple operations a second, and the 5 contestants' 320 sub-keys sit on 32 nodes by name: sub-key k of each contestant on node k mod 32. Assume 400 API servers each cache the bar for 1 s, and a refresh makes one batched read per node with a 20 ms timeout, counting a timed-out node as 0. Assume 1 node read in 1,000 takes over 20 ms (pauses), and viewers poll every 2 s.
 
-    Writes are fine: 150,000 ÷ 64 = 2,344 a second per sub-key, where one key took 150,000 against a node's 100,000. Reads now cost 32 node reads per refresh, 400 × 32 = 12,800 a second. The chance that a refresh hits at least one timeout is 1 − 0.999^32 = 3.2 percent, so each server builds about 60 × 0.032 = 1.9 wrong totals a minute. A timed-out node holds 2 of the leader's 64 sub-keys, so the bar falls by 2 ÷ 64 = 3.1 percent. A viewer polls 30 times a minute, each with a 3.2 percent chance of a wrong total: about one jump a minute. Refresh p99 is now the 20 ms timeout.
+    Writes are fine: 150,000 ÷ 64 = 2,344 a second per sub-key, where one key took 150,000 against a node's 100,000. The chance that a refresh hits at least one timeout is 1 − 0.999^32 = 3.2 percent. A timed-out node holds 2 of the leader's 64 sub-keys, so the bar falls by 2 ÷ 64 = 3.1 percent. A viewer polls 30 times a minute, each with a 3.2 percent chance of a wrong total: about one jump a minute.
 
-    **Root cause.** Write-hot keys need writes spread over many places; read-hot keys need one value copied close to the readers. Salting spread the writes, and so turned each read into a sum over 32 nodes that waits for the slowest part. Counting a missing part as 0 makes a count that only grows go backwards.
+    **Root cause.** Write-hot keys need writes spread over many places; read-hot keys need one value copied close to the readers. Salting turned each read into a sum over 32 nodes that waits for the slowest part. Counting a missing part as 0 makes a count that only grows go backwards.
 
     **Two ways to fix it.**
 
@@ -706,11 +844,68 @@
 
     **What I would pick.** The aggregator for tonight: it keeps the write path that works and removes the fan-out from all 400 readers. A slow node delays one aggregator pass by up to 20 ms and its sub-keys keep their last values, so a total never falls. The log job wins when the bar must match the official tally exactly.
 
-    **How you would see it in production.** Alert on any fall in a published total between two sequence numbers: vote counts never fall, so a normal night never fires it. Also alert when the aggregator's node read timeouts pass 0.5 percent for 1 minute, against an assumed normal 0.1 percent, naming the node.
+    **How you would see it in production.** Alert on any fall in a published total between two sequence numbers: vote counts never fall, so a normal night never fires it. Also alert when the aggregator's read timeouts over all 32 nodes pass 0.5 percent for 1 minute: 38 of 7,680 reads, against 7.7 expected at an assumed normal 0.1 percent. With independent timeouts a normal minute reaches 38 less than once in a billion, yet one node failing a sixth of its 240 reads trips it alone. The alert names the worst node: "timeouts 0.9 percent; node 17 has 60 of 67".
 
-    **What sets a senior answer apart.** Gives the read cost of salting as a probability: with N parts that are each slow with chance p, a read is slow with chance 1 − (1 − p)^N. Picks N from the write rate: 8 sub-keys give 18,750 writes a second each, under a fifth of a node, and a read of 8 parts, not 32 nodes. Has the standby publish only a higher sequence number, so a takeover cannot show an older total.
+    **What sets a senior answer apart.** Gives salting's read cost as 1 − (1 − p)^N for N parts each slow with chance p. Picks N from the write rate, 16 with room to double, and keeps sub-key k of every contestant on node k, so a refresh of all five bars reads 16 nodes, not 32: 1.6 percent slow, not 3.2. Has the standby publish only a higher sequence number, so a takeover cannot show an older total.
 
     **Watch out for.** Salting the bar key too, to spread reads: every reader then reads more parts, not fewer.
+  followUps:
+    # probe: bottleneck
+    - q: "Votes double after an upset. Where does the 64 sub-key design hit a limit first?"
+      level: Senior
+      topics: [/system-design/patterns/message-queues]
+      a: |-
+        **Short answer.** Not in the counters, which keep about 5 times headroom. Next check the vote log's key. If it is partitioned by contestant, the leader's partition must take 300,000 events a second, and that is the first limit.
+
+        **Why.** Counters: 600,000 ÷ 32 nodes = 18,750 writes a second per node against 100,000, and the leader's sub-keys take 300,000 ÷ 64 = 4,688 each. The aggregator still makes 128 node reads a second and the API servers 400 reads.
+
+        Assume the log is partitioned by contestant id, so each contestant is counted in one place, and a partition accepts 200,000 events a second. The leader's 300,000 exceed that by 100,000 a second. Producers buffer the excess: 6 million votes over the final minute. When buffers fill, vote calls fail and votes are lost, and this time the official tally is wrong too.
+
+        Fix: partition the log by a hash of the voter id, say over 16 partitions: 600,000 ÷ 16 = 37,500 events a second each. Every partition counts all five contestants, and the tally sums 16 partial counts.
+
+        **Watch out for.** Tuning the counters again because they are where the last incident was. The log decides the winner, so its hot partition is the one that matters.
+    # probe: failure
+    - q: "The aggregator dies 20 seconds before voting closes. What do viewers see, and how does the standby take over without the bar jumping back?"
+      level: Senior
+      topics: [/system-design/patterns/leader-election]
+      a: |-
+        **Short answer.** The bar freezes for about 4 s, then jumps forward. The standby takes the lease with a higher epoch, reads every sub-key once before it publishes, and never publishes a total below the last published one.
+
+        **Why.** Assume a lease renewed every second that expires 3 s after the last renewal, and a first pass, with re-reads of timed-out nodes, of up to 0.3 s.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 s | Aggregator dies | Bar frozen |
+        | 3 s | Lease expires; standby takes it, epoch 8 | Bar frozen |
+        | 3 to 3.3 s | First pass over 32 nodes, timed-out nodes read again; publishes sequence (8, 1) | Bar frozen |
+        | up to 4.3 s | API caches refresh | Leader jumps forward about 3.3 × 150,000 ≈ 500,000 votes |
+
+        Without last known values, a first-pass timeout would count as 0, the original bug. The bar key is written only if its stored sequence is lower, so a paused old aggregator that wakes writes with epoch 7 and is refused.
+
+        **Watch out for.** A sequence number without the epoch. If each aggregator counts from 1, the standby's first publish looks older than the dead one's last.
+    # probe: correctness
+    - q: "An increment times out and the client retries it. What does the bar show, and does it matter here?"
+      level: Mid
+      topics: [/system-design/patterns/idempotency]
+      a: |-
+        **Short answer.** The bar can count that vote twice, since an increment is not safe to repeat, or lose it, if the increment fails for good. So it drifts above or below the log. It matters little here: the log decides, and the bar can show the official count at the close.
+
+        **Why.** A timeout does not say whether it was applied. Assume 1 increment in 1,000 times out and half of those were applied. Then 0.05 percent of votes count twice: for the leader, 150,000 × 0.0005 = 75 extra a second, 4,500 over the final minute's 9 million. In a race within 0.05 percent, the bar can show the wrong leader.
+
+        For an exact bar, count from the log, the parent's option B. One task per log partition counts votes in memory and every 250 ms writes its totals and the log offset they cover in one write; the store keeps only a higher offset. After a crash it resumes from its stored offset: votes it counted but had not stored are read again and counted once. A retried write repeats the same totals. The bar equals the log up to the stored offsets.
+
+        **Watch out for.** Not retrying increments at all. A timed-out increment that was never applied is then lost, and the bar runs low.
+    # probe: tradeoff
+    - q: "Why 64 sub-keys and not 4? Work out what each choice costs on writes and on reads."
+      level: Senior
+      a: |-
+        **Short answer.** 4 is too few once votes double, and 64 is more than writes need. Pick N from the write rate with room to double, 16 here, and place sub-keys by name so a refresh reads N nodes.
+
+        **Why.** Writes. With sub-key k of every contestant on node k, each node carries all votes ÷ N. With 4 that is 300,000 ÷ 4 = 75,000 a second, 150,000 after a doubling, against 100,000. With 16 it is 37,500 after a doubling; with 64 over 32 nodes, 18,750.
+
+        Reads. A refresh is slow with chance 1 − 0.999^M for M nodes read: 0.4 percent for 4 nodes, 1.6 for 16, 3.2 for 32. Placed by hash instead, 5 × 4 = 20 sub-keys touch about 32 × (1 − (31/32)^20) = 15 nodes, 1.5 percent, and two of the leader's 4 share a node with chance 1 − (32 × 31 × 30 × 29) ÷ 32^4 = 18 percent. For 400 readers the read width was the bar bug; for one aggregator a slow node only delays a pass by 20 ms.
+
+        **Watch out for.** Assuming hashed sub-keys land on distinct nodes. Name them so they map to chosen nodes, or check placement when they are created.
 
 - id: scale-big-tenant-outgrows-its-hash-shard
   q: "A project-management SaaS hashes 20,000 tenants across 32 relational database shards. One enterprise tenant now holds 40 percent of shard 7's rows and sends 60 percent of its queries. Shard 7's p99 is five times the others' and its small tenants complain. The plan is to double to 64 shards. Will that fix it?"
@@ -726,26 +921,89 @@
   a: |-
     **Short answer.** No. Every row of the tenant hashes to one shard, so 64 shards leave its 4,800 queries a second on one node. Move the tenant to its own shard on its own node with a routing override, and design a split by project before it outgrows that node.
 
-    **What breaks first.** Assume shard 7 peaks at 8,000 queries a second: 4,800 from the tenant and 3,200 from its 624 neighbours. A node keeps p99 flat below 7,000 queries a second (70 percent CPU) and saturates at 10,000. Shard 7 holds 2 TB, 800 GB of it the tenant's. The tenant grows 5 percent a month, the others stay flat, and a copy runs at 100 MB/s.
+    **What breaks first.** Assume shard 7 peaks at 8,000 queries a second: 4,800 from the tenant and 3,200 from its 624 neighbours. A node keeps p99 flat below 7,000 queries a second (70 percent CPU) and saturates at 10,000. Shard 7 holds 2 TB, 800 GB of it the tenant's. The tenant grows 5 percent a month and the others stay flat. A copy runs at 100 MB/s and costs the source as much CPU as 1,000 queries a second, and nights run at half the peak.
 
     Shard 7 runs at 8,000, 80 percent CPU, so queries queue and p99 climbs. The neighbours pay: their own 3,200 queries a second are the same load as on any other shard.
 
-    **Root cause.** Hash sharding spreads tenants, not load. With tenant id as the key, one tenant's load cannot be divided. Doubling shards moves about half of shard 7's other tenants while the big one stays whole, so its shard runs 4,800 + 1,600 = 6,400. That holds until 4,800 × 1.05^m = 5,400, so m = ln(1.125) ÷ ln(1.05) = 2.4 months, and it costs 32 new nodes.
+    **Root cause.** Hash sharding spreads tenants, not load. With tenant id as the key, one tenant's load cannot be divided. Doubling shards, each split in two, moves about half of shard 7's other tenants while the big one stays whole, so its shard runs 4,800 + 1,600 = 6,400. That holds until 4,800 × 1.05^m = 5,400, so m = ln(1.125) ÷ ln(1.05) = 2.4 months, and it costs 32 new nodes.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Own shard and node | Copy the tenant's rows to a new node, then switch it in a small override map that the router checks before the hash. At least one sharding extension documents a function that puts a tenant on its own shard and then its own node. | One node for one customer. 800 GB ÷ 100 MB/s = 8,000 s, about 2.2 hours, plus catch-up and a few seconds of write pause for this tenant only. Still capped by one node. |
+    | Own shard and node | Copy the tenant's rows to a new node, then switch it in a small override map that the router checks before the hash. At least one sharding extension documents this as a built-in function. | One node for one customer. 800 GB ÷ 100 MB/s = 8,000 s, about 2.2 hours, plus catch-up and a few seconds of write pause for this tenant only. At peak the copy would push shard 7 to 9,000, 90 percent CPU, so it runs at night, 4,000 + 1,000 = 5,000, and pauses above 70 percent. Still capped by one node. |
     | Split the tenant | Shard its data by (tenant id, project id) over 4 shards: 1,200 queries a second each. | Tenant-wide reports and search become cross-shard. A transaction that touches two projects is no longer atomic. Every query path in the app changes. |
 
     **What I would pick.** Own shard now. Alone, the tenant reaches 7,000 when 1.05^m = 7,000 ÷ 4,800, so m = 7.7 months, against 2.4 months for 32 nodes. Shard 7 falls to 3,200, the same as its peers. It gives up one node of cost and leaves a known limit, so design the project split before month 6. The split wins once the tenant passes about 70 percent of a node.
 
-    **How you would see it in production.** Tag each query with its tenant and sum database time per tenant per shard. Alert when one tenant passes 30 percent of a shard's database time for 1 hour: "shard 7: tenant 4411 is 60 percent of DB time". With 625 tenants a shard the average is 0.16 percent, so only a truly large tenant crosses 30 percent, and the alert comes months before the node saturates. Also alert when a shard's p99 stays above 3 times the fleet median for 15 minutes.
+    **How you would see it in production.** Tag each query with its tenant and sum database time per tenant per shard. Alert when one tenant passes 30 percent of a shard's database time for 1 hour: "shard 7: tenant 4411 is 60 percent of DB time". With 625 tenants a shard the average is 0.16 percent, so only a truly large tenant crosses 30 percent, and the alert comes months before the node saturates.
 
-    **What sets a senior answer apart.** Separates the noisy neighbour (small tenants' queries queue behind the big one) from data size, since 40 percent of rows matters less than 60 percent of queries. Adds a per-tenant concurrency cap in the app's connection pool, so a spike from the tenant waits in its own queue. Treats the override map as a directory of exceptions on top of the hash.
+    **What sets a senior answer apart.** Separates the noisy neighbour (small tenants' queries queue behind the big one) from data size, since 40 percent of rows matters less than 60 percent of queries. Adds a per-tenant concurrency cap in the app's connection pool, so a spike from the tenant waits in its own queue.
 
     **Watch out for.** Moving the tenant with a dump and restore: writes during the 2.2 hours are lost or blocked. Use a copy plus change capture and a short pause at cutover. Also tuning only the tenant's slow queries: it helps once, but 5 percent a month brings the load back.
+  followUps:
+    # probe: bottleneck
+    - q: "After the move the tenant's node runs at 48 percent CPU. Which resource fails first as it grows, and how do you know before it does?"
+      level: Senior
+      topics: [/system-design/fundamentals/capacity-planning]
+      a: |-
+        **Short answer.** Probably memory. With the assumptions below, the tenant's hot data outgrows the node's cache in about 5 months; CPU reaches its 70 percent knee at 7.7. Forecast every resource.
+
+        **Why.** 4,800 queries a second is 48 percent CPU, since 10,000 saturates. Assume the node gives 256 GB to its cache, a quarter of the tenant's 800 GB is hot (its open projects; small tenants' data is far colder), and data grows 5 percent a month like queries. The hot set is 200 GB and reaches 256 GB when 1.05^m = 1.28: m = ln(1.28) ÷ ln(1.05) = 5.1 months. From then on, reads that used to hit memory go to disk and p99 rises while CPU shows about 4,800 × 1.28 = 6,150 queries, 61 percent.
+
+        How you know:
+
+        - Measure the hot set: pages touched per day, cache hit ratio, disk reads per query.
+        - For CPU, cache, disk space and connections, fit the monthly growth and alert when a forecast crosses its limit within 60 days.
+
+        This moves the project split earlier, to month 4, or buys time with a node that has more memory, which leaves CPU at 7.7 months.
+
+        **Watch out for.** Judging headroom by CPU alone. Queries waiting on disk use little CPU, so the graph looks calm while p99 climbs.
+    # probe: failure
+    - q: "The copy is at 90 percent when the target node fails. What state is the tenant in, and how do you resume?"
+      level: Senior
+      topics: [/system-design/patterns/online-migrations, /system-design/patterns/outbox-and-cdc]
+      a: |-
+        **Short answer.** The tenant is fine: shard 7 is still its source of truth. The danger: the change capture waiting for the dead copy keeps shard 7's log. Drop it, then start a fresh copy to a new node.
+
+        **Why.** Assume shard 7 writes 18 GB of log an hour (5 MB/s), has 500 GB free, and a new node takes 1 hour. At 100 MB/s, 90 percent of 800 GB is 2 hours in.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 2 h | Target fails; 36 GB of log held | Nothing |
+        | 2 to 3 h | New node provisioned; 18 GB more held | Nothing |
+        | 3 h | Old capture dropped, 54 GB freed; new copy starts | Nothing |
+        | 5.2 h | Copy done after 8,000 s; catch-up | Nothing |
+        | cutover | Writes pause a few seconds | Brief delay, this tenant only |
+
+        If nobody drops the old capture, 500 GB lasts 500 ÷ 18 ≈ 28 hours from the copy's start, then shard 7 stops taking writes for all 625 tenants.
+
+        **Watch out for.** A move job that retries by itself, opening a new capture each time and never dropping the old one.
+    # probe: correctness
+    - q: "A week after the cutover, a tenant-wide admin report shows the big tenant's task count doubled. What went wrong, and how do you remove the old copy safely?"
+      level: Mid
+      topics: [/system-design/patterns/online-migrations]
+      a: |-
+        **Short answer.** The old rows are still on shard 7, kept for rollback, and the report reached them by a path that skips the override map. Fence the old copy at cutover so nothing reads it, then drop it or delete it in paced batches.
+
+        **Why.** The app's router checks the override map, but a report that asks every shard for "rows of tenant 4411" does not route at all. It finds the live rows on the new node and the stale copy on shard 7, and counts both.
+
+        - **Fence.** At cutover, record the tenant as moved on shard 7 and make shard 7 filter its rows, for example with a row-level policy. That covers paths nobody remembered.
+        - **Remove.** After the rollback window, say 7 days, delete the copy. If the tenant's rows sit in their own table or partition, removal is a drop and takes seconds. If they are mixed with other tenants' rows, delete in batches. Assume 1 KB rows: 800 GB is about 800 million rows, and at 20,000 rows a second that takes 40,000 s, about 11 hours. Pause when shard 7's p99 rises.
+
+        **Watch out for.** One large delete. It holds locks and floods the log and the replicas, and the 624 small tenants get their slow shard back.
+    # probe: tradeoff
+    - q: "Should every tenant over some size get its own shard automatically? Where is the line?"
+      level: Mid
+      topics: [/system-design/patterns/bulkheads-and-cell-architecture]
+      a: |-
+        **Short answer.** Detect automatically, move with a human decision, and draw the line by share of a node's queries, not rows. With these numbers the line is about 1,500 queries a second, which gives about 5 months of warning.
+
+        **Why.** A normal shard runs 3,200 queries a second and stays flat below 7,000. Assume a tenant can double its load in a spike, such as an import or a month-end close. It fits while 3,200 + 2 × T is at most 7,000, so T is at most 1,900. A tenant at 1,500 growing 5 percent a month reaches 1,900 after ln(1,900 ÷ 1,500) ÷ ln(1.05) = 4.8 months, time to plan a 2.2 hour copy and a node. An average tenant sends 3,200 ÷ 624 = 5.1 queries a second, so the line is about 300 times average.
+
+        Not fully automatic: each move costs a node, hours of copy load and a write pause, and a tenant over the line for one busy week would move for nothing. Require the share to hold for 14 days, and never move a tenant back automatically.
+
+        **Watch out for.** One node per large tenant forever. Several mid-size tenants can share a pool of larger nodes, apart from small tenants, without one node each.
 
 - id: scale-hot-channel-partition-slows-whole-cluster
   q: "A chat app stores messages in a 60-node wide-column cluster, partitioned by channel and 10-day bucket, with three replicas and quorum reads. An announcement makes 600,000 members open one channel within a minute. p99 rises for the whole cluster, not just that channel. Why, and why would adding nodes not help?"
@@ -762,7 +1020,7 @@
   a: |-
     **Short answer.** One partition lives on 3 fixed nodes, and about 10 percent of all reads touch one of them, so their queues set the cluster's p99. Put data services in front: route every read for a channel by consistent hash to one instance, which joins identical reads into one query. 10,000 reads a second become about 50 queries.
 
-    **What breaks first.** Assume each node serves 5,000 replica reads a second and runs 2,000 normally, a quorum read asks 2 of the 3 replicas, a healthy read of the last 50 messages takes 20 ms, and replicas sit on nodes as if at random.
+    **What breaks first.** Assume each node serves 5,000 replica reads a second and runs 2,000 normally, a quorum read asks 2 of the 3 replicas, chosen without regard to their latency, a healthy read of the last 50 messages takes 20 ms, and replicas sit on nodes as if at random.
 
     600,000 opens in 60 s is 10,000 reads a second, so 20,000 replica reads a second on 3 nodes: 6,667 each, 8,667 with normal load, against 5,000. Each node's queue grows by 3,667 reads a second.
 
@@ -777,13 +1035,77 @@
     | Data services, routed by key | API servers send each channel's reads to one data-service instance chosen by consistent hash on channel id. The instance runs single flight: identical reads in flight share one query. | An extra hop, about 1 ms. One instance takes the channel's 10,000 requests a second (assume it handles 30,000). A ring change during a deploy splits a channel over 2 instances. |
     | Recent-messages cache | Each channel's last 50 messages live in a cache, updated on every send, edit and delete. | A second copy to keep correct: a crash between the database write and the cache update leaves it stale. Memory for every active channel. |
 
-    **What I would pick.** Data services. With reads arriving at random at rate λ and a query taking T, single flight runs λ ÷ (1 + λT) queries a second. One instance gives 10,000 ÷ (1 + 10,000 × 0.02) ≈ 50 queries, 100 replica reads a second. Without routing by key, 300 API servers each see 33 reads a second and run 33 ÷ 1.67 = 20 queries, 6,000 in all: 4,000 replica reads per hot node plus 2,000 normal, still above 5,000. It needs no list of hot channels and keeps one copy of the data. The cache wins when hot reads spread over minutes instead of a burst, where single flight saves less.
+    **What I would pick.** Data services. With reads arriving at random at rate λ and a query taking T, single flight runs λ ÷ (1 + λT) queries a second. One instance gives 10,000 ÷ (1 + 10,000 × 0.02) ≈ 50 queries, 100 replica reads a second. Without routing by key, 300 API servers each see 33 reads a second and run 33 ÷ 1.67 = 20 queries, 6,000 in all: 4,000 replica reads per hot node plus 2,000 normal, still above 5,000. The cache wins when hot reads spread over minutes instead of a burst, where single flight saves less.
 
-    **How you would see it in production.** Alert when a node's read p99 is above 5 times the cluster median for 2 minutes, with sampled partition keys from that node: "nodes 12, 31, 47 hot; channel C bucket B is 70 percent of their reads". Assume node p99s stay within 2 times of each other on a normal day, so 5 times does not fire by chance.
+    **How you would see it in production.** Each node samples 1 read in 100 by partition key. Alert when one partition passes 1,500 replica reads a second on a node, 30 percent of its 5,000, for 15 s: "nodes 12, 31, 47 hot; channel C bucket B is 77 percent of their reads". It fires about 15 s into the 60 s burst. Assume no partition normally passes 300 a second: its 15 s sample, about 45 with a standard deviation of 7, never reaches the 225 the threshold needs.
 
-    **What sets a senior answer apart.** Traces the cluster-wide damage to shared replicas plus quorum. Notes that the instance is now the hot spot, and caps it: past 30,000 a second, route the channel to 2 instances, about 100 queries a second.
+    **What sets a senior answer apart.** Traces the cluster-wide damage to shared replicas plus quorum. Caps the new hot spot: past 30,000 a second, the channel goes to 2 instances.
 
     **Watch out for.** Smaller time buckets for the channel: the latest messages still sit in one bucket, so the burst still reads one partition.
+  followUps:
+    # probe: bottleneck
+    - q: "The channel grows to 5 million members and an announcement brings all of them in one minute. Where does the coalescing design break first?"
+      level: Senior
+      a: |-
+        **Short answer.** In the data-service tier, on requests and bytes; the database stays calm. Add a second level of coalescing: each API server keeps a hot channel's reply for 1 s.
+
+        **Why.** 5 million ÷ 60 s = 83,333 reads a second. At 30,000 per instance that needs at least 3 instances; take 4, at 20,833 each. Single flight still gives 20,833 ÷ (1 + 20,833 × 0.02) ≈ 50 queries a second per instance, 200 in all, 400 replica reads a second over 3 nodes.
+
+        Bytes are the limit. Assume a reply of 50 messages is 50 KB and each instance has a 10 Gbit/s network card. Each sends 20,833 × 50 KB = 1.04 GB a second, 8.3 Gbit/s, 83 percent of its card. The split must also be fast: in 10 s of noticing, one instance is offered 833,000 requests against 300,000 it can serve, and its other channels time out.
+
+        With a 1 s copy on each API server, the 300 servers make 300 requests a second to the data services, whatever the member count, at the cost of up to 1 s of staleness on open.
+
+        **Watch out for.** Adding instances as the only fix. Requests and bytes grow with members, so the instance count keeps growing; the API-server copy keeps it flat.
+    # probe: failure
+    - q: "The data-service instance that owns the channel restarts during the announcement. Walk through the next 30 seconds."
+      level: Senior
+      topics: [/system-design/patterns/consistent-hashing]
+      a: |-
+        **Short answer.** 100 to 200 waiting reads fail, and the channel moves to the next instance on the ring within a second. The real danger is a fallback to direct database reads: 10,000 a second back on 3 nodes.
+
+        **Why.** At 10,000 reads a second and 20 ms a query, 100 to 200 requests wait at any moment: 10,000 × 0.01 if joiners wait half a query on average, × 0.02 at most. Assume API servers mark an instance down after 3 refused connections, about 1 s, a restart takes 20 s, and the next instance normally runs 10,000 a second: 20,000 of its 30,000 with the channel.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 s | Instance exits; 100 to 200 reads fail | They retry |
+        | 0 to 1 s | Channel sent to the next instance | Slower opens |
+        | 1 s | Next instance coalesces at once, about 50 queries a second | Normal |
+        | 20 s | Restarted instance rejoins; both serve the channel briefly | Normal |
+        | 30 s | Ring stable | Normal |
+
+        **Watch out for.** An instance that hangs instead of exiting. Only a timeout, say 200 ms, counted as a failure, reveals it.
+    # probe: correctness
+    - q: "A message is posted while a coalesced read is in flight. Can some readers miss it, and for how long?"
+      level: Senior
+      topics: [/system-design/patterns/realtime-gateways-and-presence]
+      a: |-
+        **Short answer.** Yes. A reader who joins a query that started before the commit gets a result without the message, though the reader arrived after it. That gap lasts one query, about 20 ms. It becomes permanent for a reader who depends on live push and subscribed too late.
+
+        **Why.** Single flight hands every waiter the result of the query already running, which may not include anything committed after it started. If a message commits 10 ms into a 20 ms query, the readers who join in the last 10 ms, about 10,000 × 0.01 = 100, can miss it.
+
+        A polling client sees it on the next read. A chat client usually reads history once, then gets new messages over a live connection. If it subscribes after the push for that message went out, and its history came from the older query, the message is missing until a reload.
+
+        Fixes:
+
+        - Subscribe first, then read history, and merge both by message id.
+        - Return with the history the id of the newest message it covers, and ask the push service for anything newer.
+        - Show the poster's own message from its local copy.
+
+        **Watch out for.** Making every read start a fresh query to close a 20 ms gap. That turns about 50 queries a second back into 10,000.
+    # probe: tradeoff
+    - q: "Why not read the hot channel from one replica instead of a quorum, so the 3 replicas share the load?"
+      level: Mid
+      topics: [/system-design/databases/replication-quorums]
+      a: |-
+        **Short answer.** It halves the replica reads and still does not fit, and it lets readers miss recent messages. It helps a little after coalescing and fixes nothing alone.
+
+        **Why.** One replica per read is 10,000 replica reads a second over 3 nodes: 3,333 each plus 2,000 normal, 5,333 against 5,000. The queues still grow, by 333 a second instead of 3,667. Behind coalescing it hardly matters: 50 queries a second become 50 replica reads instead of 100.
+
+        The cost is freshness. Assume writes wait for 2 of 3 replicas. Two replicas written plus two read always overlap in one replica that has the newest message. One replica read may be the third, which has not applied it yet. A member opens the channel and the newest message is missing; on the next open it is there. For the poster this breaks read-your-writes, unless the poster's reads stay at quorum.
+
+        It is worth it for reads that tolerate a few seconds of lag, such as history pages older than today.
+
+        **Watch out for.** Switching the whole cluster to one-replica reads to fix one channel. Every other channel loses the overlap with quorum writes that keeps its reads current.
 
 # --- cache-failures --- (baseline: scenario answers only; follow-ups come in the depth pass)
 - id: scale-standings-key-expires-at-peak
