@@ -12,7 +12,7 @@ import { SCALE_CORPUS, SCALE_FUNNEL, SCALE_INDEX, SCALE_TRAFFIC } from "@/compon
 // filters and permissions, keyword index, reranker; the vector index is now approximate and sharded (exact search over
 // 262.1 GB takes 26 s; SCALE_INDEX.exactScanSeconds) · 4 routing and safety: router, answer check with human
 // approval, red teaming and evaluation (57.9 questions a second at peak; SCALE_TRAFFIC.peakPerSecond).
-// The nine systems are the nine boxes steps 2 to 4 add; the vector index belongs to the hybrid-search system with
+// The systems are the boxes steps 2 to 4 add; the vector index belongs to the hybrid-search system with
 // the keyword index.
 //
 // Working (all from the presets): 1,200 → 10,000,000 documents; 3,600 → 64,000,000 vectors; 4 shards × 3 replicas;
@@ -35,7 +35,7 @@ const ROW = { ingest: 100, store: 262, route: 420 } as const;
 const W = 160;
 
 const spec: DiagramSpec = {
-  title: "RAG at scale: the prototype and the nine systems it grows",
+  title: "RAG at scale: the prototype and the systems it grows",
   width: 880,
   height: 530,
   steps: [
