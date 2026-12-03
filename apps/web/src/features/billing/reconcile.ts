@@ -7,8 +7,8 @@ import type { PaymentProvider } from "./port";
 
 // Reconciliation (plan §9.3): the provider is the source of truth. Every live subscription it lists is compared
 // with ours, and every subscription we think is live but it doesn't list is fetched; each difference is applied
-// through the same state machine as a webhook and written to audit_log. Callable from scripts/billing-reconcile.ts;
-// a daily Cron Trigger in the Worker entry is deferred until the Worker has one.
+// through the same state machine as a webhook and written to audit_log. Run daily by the Worker's Cron Trigger
+// (features/jobs/scheduled.ts, job `billing.reconcile`) and by hand with scripts/billing-jobs.ts.
 
 interface ReconcileReport {
   provider: string;

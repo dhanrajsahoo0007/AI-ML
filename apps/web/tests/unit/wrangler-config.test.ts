@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
+import { SCHEDULE } from "../../src/features/jobs/scheduled";
 import { readWranglerConfig } from "./wrangler-config";
 
 // Security review M2: production (and staging) must not expose per-version preview URLs: every uploaded version,
 // the canary and old buggy ones included, would stay reachable with production secrets. workers.dev stays on for
 // the deploy smoke tests; middleware redirects it to the canonical host (src/server/edge/host-guard.ts).
 
+type Triggers = { crons?: string[] };
 const config = readWranglerConfig() as {
   preview_urls?: boolean;
-  env: Record<string, { workers_dev?: boolean; preview_urls?: boolean; vars?: { APP_ENV?: string } }>;
+  triggers?: Triggers;
+  env: Record<
+    string,
+    { workers_dev?: boolean; preview_urls?: boolean; vars?: { APP_ENV?: string }; triggers?: Triggers }
+  >;
 };
 
 describe("wrangler.jsonc exposure", () => {
@@ -20,5 +26,20 @@ describe("wrangler.jsonc exposure", () => {
   it("keeps preview URLs only for the per-PR preview Worker", () => {
     expect(config.env.preview?.preview_urls).toBe(true);
     expect(config.env.preview?.vars?.APP_ENV).toBe("preview");
+  });
+});
+
+// T-042: the Cron Triggers that run the scheduled jobs (src/features/jobs/scheduled.ts). Every cron the Worker gets
+// must have jobs (an unknown one throws), and every scheduled cron must be a trigger, or its jobs never run.
+describe("wrangler.jsonc cron triggers", () => {
+  const scheduled = Object.keys(SCHEDULE).sort();
+
+  it.each(["local", "staging", "production"])("%s fires exactly the scheduled crons", (name) => {
+    const triggers = name === "local" ? config.triggers : config.env[name]?.triggers;
+    expect([...(triggers?.crons ?? [])].sort()).toEqual(scheduled);
+  });
+
+  it("per-PR previews set no crons (triggers are inherited, so it must be explicit)", () => {
+    expect(config.env.preview?.triggers).toEqual({ crons: [] });
   });
 });

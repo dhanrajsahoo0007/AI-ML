@@ -4,6 +4,8 @@ import { auditLog, customer, entitlement, fxRate, payment, subscription, user, w
 import type { BillingEvent, Plan, ProviderId, SubscriptionSnapshot, SubscriptionStatus } from "./events";
 import { priceTierFor } from "./plans";
 import {
+  isLive,
+  needsProviderCancel,
   paymentStatusAfter,
   revokesAccess,
   subscriptionTransition,
@@ -19,7 +21,9 @@ import {
 //   3. upsert subscription on (provider, provider_subscription_id); a new live subscription first moves the
 //      user's previous live one to cancelled (the one-live-per-user partial unique index)
 //   4. upsert payment on (provider, provider_payment_id)
-//   5. upsert entitlement (tier, valid_until), bumping `version` on cancel / refund / dispute lost
+//   5. upsert entitlement (tier, valid_until), bumping `version` on cancel / refund / dispute lost; a refund or
+//      lost dispute also marks the payment's subscription revoked and asks for it to be cancelled at the provider
+//      (`provider_cancel_requested_at`; the call itself is made after the commit by ./cancellation.ts)
 //   6. audit_log, actor `webhook:<provider>` (or the caller's actor for reconciliation)
 //   7. processed_at, or the error stored (outside the rolled-back transaction) and rethrown, so the route answers
 //      500 and the provider retries
@@ -152,7 +156,7 @@ export async function applySubscriptionSnapshot(
   const ent = userId ? await loadEntitlement(tx, userId) : null;
   const t = subscriptionTransition({
     event,
-    current: current ?? null,
+    current: current ? { ...current, accessRevoked: current.accessRevokedAt !== null } : null,
     entitlement: ent,
     lastAppliedAt: ctx.ignoreOrdering ? null : await lastAppliedAt(tx, ctx.provider, snap.providerSubscriptionId),
     otherLive: others.length > 0,
@@ -178,6 +182,11 @@ export async function applySubscriptionSnapshot(
   }
 
   const values = rowValues(snap, t.status, t.plan);
+  // The provider reports the subscription ended: a pending cancellation (T-043) is done.
+  const cancelConfirmed =
+    current && current.providerCancelRequestedAt && !current.providerCancelledAt && !isLive(t.status)
+      ? { providerCancelledAt: ctx.now, providerCancelError: null }
+      : {};
   const [row] = await tx
     .insert(subscription)
     .values({
@@ -188,7 +197,7 @@ export async function applySubscriptionSnapshot(
     })
     .onConflictDoUpdate({
       target: [subscription.provider, subscription.providerSubscriptionId],
-      set: { ...values, updatedAt: ctx.now },
+      set: { ...values, ...cancelConfirmed, updatedAt: ctx.now },
     })
     .returning({ id: subscription.id });
 
@@ -241,10 +250,52 @@ async function usdMinor(tx: Exec, currency: string, amountMinor: number, on: Dat
   return rate ? Math.round(amountMinor * Number(rate.usdRate)) : null;
 }
 
-async function revoke(tx: Exec, ctx: ApplyContext, userId: string, reason: string, target: string) {
+/**
+ * Ends access at once (refund or lost dispute) and, when the payment belongs to a subscription we still think is
+ * live, marks it revoked and asks for it to be cancelled at the provider (T-043), so the customer isn't charged
+ * again. The provider call can't run inside this transaction (and must never undo the revocation when it fails):
+ * ./cancellation.ts makes it after the commit, and the scheduled jobs retry it.
+ */
+async function revoke(
+  tx: Exec,
+  ctx: ApplyContext,
+  userId: string,
+  reason: string,
+  target: string,
+  subscriptionId: string | null
+) {
   await lock(tx, `user:${userId}`);
   await writeEntitlement(tx, userId, { tier: "free", validUntil: ctx.now }, true);
-  await audit(tx, ctx.actor, "billing.access_revoked", `user:${userId}`, { reason, payment: target });
+  let cancel: "requested" | "not_live" | "no_subscription" = "no_subscription";
+  if (subscriptionId) {
+    const [sub] = await tx
+      .select({
+        status: subscription.status,
+        providerCancelledAt: subscription.providerCancelledAt,
+        providerCancelRequestedAt: subscription.providerCancelRequestedAt,
+      })
+      .from(subscription)
+      .where(eq(subscription.id, subscriptionId))
+      .limit(1);
+    if (sub) {
+      const request = needsProviderCancel(sub);
+      await tx
+        .update(subscription)
+        .set({
+          accessRevokedAt: sql`coalesce(${subscription.accessRevokedAt}, ${ctx.now})`,
+          ...(request && !sub.providerCancelRequestedAt ? { providerCancelRequestedAt: ctx.now } : {}),
+          updatedAt: ctx.now,
+        })
+        .where(eq(subscription.id, subscriptionId));
+      cancel = request ? "requested" : "not_live";
+    }
+  }
+  await audit(tx, ctx.actor, "billing.access_revoked", `user:${userId}`, {
+    reason,
+    payment: target,
+    subscription: subscriptionId,
+    providerCancel: cancel,
+  });
 }
 
 async function applyMoneyEvent(
@@ -320,7 +371,7 @@ async function applyMoneyEvent(
   await audit(tx, ctx.actor, action, target, { event: event.id, from: existing?.status ?? null, to: status });
   const newlyFinal = revokesAccess(status) && !(existing && revokesAccess(existing.status as PaymentStatus));
   if (userId && (newlyFinal || (revokesAccess(status) && event.kind === "payment" && !existing?.userId))) {
-    await revoke(tx, ctx, userId, status, target);
+    await revoke(tx, ctx, userId, status, target, subscriptionId);
   }
 }
 

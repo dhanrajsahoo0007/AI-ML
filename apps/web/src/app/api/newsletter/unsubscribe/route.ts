@@ -5,6 +5,7 @@ import {
   newsletterHref,
   unsubscribeWithToken,
   isOneClick,
+  pushNewsletterSync,
 } from "@/features/newsletter";
 import { HttpError } from "@/server/http";
 
@@ -50,11 +51,15 @@ async function tokenFrom(request: Request): Promise<string | null> {
 
 export const POST = serverToServerRoute({
   rateLimit: { name: "emailLink", by: "ip" },
+  // Unsubscribing must work during an incident (RFC 8058 one-click, consent law): never behind api-writes.
+  killable: false,
   handler: async ({ request, db }) => {
     const token = await tokenFrom(request);
     if (!token) throw new HttpError(400, "invalid_request", "Send the unsubscribe token");
     const result = await unsubscribeWithToken(newsletterDeps(newsletterHref()!, db), token);
     if (result.kind !== "unsubscribed") throw new HttpError(400, "invalid_token", "This link is not valid");
+    // Also unsubscribe the Resend contact, so a Broadcast already scheduled doesn't reach them (best effort).
+    await pushNewsletterSync(db);
     return { status: "unsubscribed" };
   },
 });

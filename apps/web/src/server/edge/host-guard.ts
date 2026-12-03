@@ -33,6 +33,14 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+/**
+ * Whether `presented` (the x-smoke-key header) is the SMOKE_KEY secret, compared in constant time. A key shorter
+ * than 32 characters is treated as unset. Also gates the deep health check (health.ts).
+ */
+export function smokeKeyMatches(smokeKey: string | undefined, presented: string | null | undefined): boolean {
+  return Boolean(smokeKey && smokeKey.length >= 32 && presented && constantTimeEqual(presented, smokeKey));
+}
+
 export function decideHost({ appEnv, url, canonicalUrl, smokeKey, presentedKey }: HostInput): HostDecision {
   if (appEnv !== "production" || !canonicalUrl) return { action: "pass" };
   let canonical: URL;
@@ -42,8 +50,6 @@ export function decideHost({ appEnv, url, canonicalUrl, smokeKey, presentedKey }
     return { action: "pass" };
   }
   if (url.host === canonical.host) return { action: "pass" };
-  if (smokeKey && smokeKey.length >= 32 && presentedKey && constantTimeEqual(presentedKey, smokeKey)) {
-    return { action: "pass-noindex" };
-  }
+  if (smokeKeyMatches(smokeKey, presentedKey)) return { action: "pass-noindex" };
   return { action: "redirect", location: `${canonical.origin}${url.pathname}${url.search}` };
 }

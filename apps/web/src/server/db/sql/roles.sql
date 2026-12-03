@@ -10,7 +10,7 @@
 -- secrets.
 --
 --   app_rw    Hyperdrive / the Worker. SELECT, INSERT, UPDATE, DELETE on app tables. No DDL. audit_log is
---             append-only. No access to the drizzle migrations schema.
+--             append-only. Read-only on the drizzle migrations journal (deep health).
 --   migrator  CI only (DATABASE_URL_DIRECT). Owns the schema objects and runs `npm run db:migrate`.
 --   readonly  Admin dashboard. SELECT on views only.
 --   backup    Nightly pg_dump. Read-only access to every table.
@@ -72,3 +72,17 @@ GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO backup;
 ALTER DEFAULT PRIVILEGES FOR ROLE migrator IN SCHEMA public GRANT SELECT ON TABLES TO backup;
 ALTER DEFAULT PRIVILEGES FOR ROLE migrator IN SCHEMA public GRANT SELECT ON SEQUENCES TO backup;
 ALTER ROLE backup SET default_transaction_read_only = on;
+
+-- The drizzle migrations journal (schema "drizzle", created by the first migration, so this block is skipped until
+-- then: re-run this file after the first migration). backup: so a restored dump knows which migrations it has
+-- (scripts/restore-drill.sh checks it). app_rw: read-only, so the deep health check (/api/health?deep=1) can report
+-- the applied migration; it still cannot change the journal or any schema.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'drizzle') THEN
+    GRANT USAGE ON SCHEMA drizzle TO backup, app_rw;
+    GRANT SELECT ON ALL TABLES IN SCHEMA drizzle TO backup, app_rw;
+    GRANT SELECT ON ALL SEQUENCES IN SCHEMA drizzle TO backup;
+  END IF;
+END
+$$;

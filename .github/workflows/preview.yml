@@ -75,6 +75,15 @@ jobs:
           done
       - name: Build for Workers (OpenNext)
         run: npm run cf:build -w web
+      # Cloudflare refuses Workers over 10 MB compressed (governance T-055). A dry run needs no credentials.
+      - name: Worker size budget
+        working-directory: apps/web
+        env:
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          npx wrangler deploy --dry-run --env preview --outdir "$RUNNER_TEMP/worker-dry-run"
+          npm run --silent worker:size -- "$RUNNER_TEMP/worker-dry-run"
       # Only the build output. The deploy job treats it as untrusted data: it never executes anything from it.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

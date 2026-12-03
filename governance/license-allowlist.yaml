@@ -27,3 +27,15 @@ exceptions:
   - package: "@img/sharp-libvips-*"
     license: LGPL-3.0-or-later
     reason: "Build-time image tool, dynamically linked, not shipped"
+  # Added with G-IP-05 (T-016, 2026-12-03). The prebuilt sharp binaries for Windows and WebAssembly bundle libvips
+  # (LGPL) with sharp's own code; same use as the libvips packages above.
+  - package: "@img/sharp-win32-*"
+    license: Apache-2.0 AND LGPL-3.0-or-later
+    reason: "Build-time image tool (sharp prebuilt for Windows, bundles libvips), dynamically linked, not shipped"
+  - package: "@img/sharp-wasm32"
+    license: Apache-2.0 AND LGPL-3.0-or-later AND MIT
+    reason: "Build-time image tool (sharp prebuilt for WebAssembly, bundles libvips), not shipped"
+  # UNKNOWN = the lockfile has no licence field for the package.
+  - package: khroma
+    license: UNKNOWN
+    reason: "No licence field in package.json; the package's own license file is the MIT License (checked in node_modules/khroma/license on 2026-12-03). A Mermaid dependency."

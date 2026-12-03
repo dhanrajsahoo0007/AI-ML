@@ -5,6 +5,7 @@ import {
   RENEWAL_LEEWAY_MS,
   entitlementFor,
   isLive,
+  needsProviderCancel,
   paymentStatusAfter,
   revokesAccess,
   subscriptionTransition,
@@ -239,6 +240,36 @@ describe("subscriptionTransition", () => {
     expect(t).toMatchObject({ apply: true, status: "expired", entitlement: null, bumpVersion: false });
     // But a live one always takes it over.
     expect(run(ev("active"), { otherLive: true })).toMatchObject({ entitlement: { tier: "pro" } });
+  });
+
+  it("a revoked subscription (refund, lost dispute) never grants Pro again", () => {
+    // Dodo's cancelled webhook after our cancel still carries a period end in the future.
+    const cancelled = run(ev("cancelled", { status: "cancelled" }), {
+      current: stored({ accessRevoked: true }),
+      entitlement: ent({ tier: "free", validUntil: now }),
+    });
+    expect(cancelled).toMatchObject({
+      apply: true,
+      status: "cancelled",
+      entitlement: { tier: "free", validUntil: now },
+      bumpVersion: false,
+    });
+    expect(run(ev("renewed"), { current: stored({ accessRevoked: true }) })).toMatchObject({
+      entitlement: { tier: "free" },
+    });
+    // ... and never takes the entitlement from the user's other live subscription.
+    expect(run(ev("renewed"), { current: stored({ accessRevoked: true }), otherLive: true })).toMatchObject({
+      entitlement: null,
+    });
+  });
+
+  it("asks the provider to cancel only a subscription that is still live there", () => {
+    expect(needsProviderCancel({ status: "active", providerCancelledAt: null })).toBe(true);
+    expect(needsProviderCancel({ status: "on_hold", providerCancelledAt: null })).toBe(true);
+    expect(needsProviderCancel({ status: "active", providerCancelledAt: now })).toBe(false);
+    for (const status of ["cancelled", "expired", "failed"] as const) {
+      expect(needsProviderCancel({ status, providerCancelledAt: null })).toBe(false);
+    }
   });
 
   it("knows which statuses are live", () => {

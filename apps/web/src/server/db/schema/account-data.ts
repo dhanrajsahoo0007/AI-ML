@@ -27,23 +27,33 @@ export const consentKind = pgEnum("consent_kind", [
   "newsletter_opt_in",
 ]);
 
-// Proof of consent. Newsletter consent can come from someone without an account, so either `user_id` or
-// `subscriber_id` is set.
+// Proof of consent. Newsletter consent can come from someone without an account, so `user_id` or `subscriber_id`
+// is set. T-045: consent records outlive the account (privacy page §6: kept 3 years after the account is deleted).
+// Deleting the account sets `user_id` to NULL and stores `subject_hash` (HMAC of the email, server/db/email-hash.ts)
+// and `subject_deleted_at`, so the proof stays without the identity; the retention job deletes the row 3 years later.
 export const consentLog = pgTable(
   "consent_log",
   {
     id: id(),
-    userId: uuid("user_id").references(() => user.id, { onDelete: "cascade" }),
-    subscriberId: uuid("subscriber_id").references(() => newsletterSubscriber.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => user.id, { onDelete: "set null" }),
+    subscriberId: uuid("subscriber_id").references(() => newsletterSubscriber.id, { onDelete: "set null" }),
     kind: consentKind("kind").notNull(),
     textVersion: text("text_version").notNull(),
     country: char("country", { length: 2 }),
     at: tz("at").notNull().defaultNow(),
+    subjectHash: text("subject_hash"),
+    subjectDeletedAt: tz("subject_deleted_at"),
   },
   (t) => [
     index("consent_log_user_kind_idx").on(t.userId, t.kind),
     index("consent_log_subscriber_id_idx").on(t.subscriberId),
-    check("consent_log_subject_check", sql`${t.userId} is not null or ${t.subscriberId} is not null`),
+    index("consent_log_subject_deleted_at_idx")
+      .on(t.subjectDeletedAt)
+      .where(sql`${t.subjectDeletedAt} is not null`),
+    check(
+      "consent_log_subject_check",
+      sql`${t.userId} is not null or ${t.subscriberId} is not null or ${t.subjectHash} is not null`
+    ),
   ]
 );
 

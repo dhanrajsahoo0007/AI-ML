@@ -6,14 +6,22 @@ handlers and the account pages. Code-owner review required (`.github/CODEOWNERS`
 ## Public API
 
 - `client.ts`: `createDb()` → `DbHandle` (one lazy, one-connection pool per request; always closed), `withDb(fn)`,
-  `Db` type, `onQuery()` query-log hook, `hyperdriveConnectionString()` (registered as the connection-string source
-  when the module loads).
+  `Db` type, `hyperdriveConnectionString()` (registered as the connection-string source
+  when the module loads). The handle itself (and the `onQuery()` query-log hook) is in `connect.ts` (no
+  `server-only`, no env helpers), which only the
+  Worker's scheduled jobs import directly (`apps/web/src/features/jobs/scheduled.ts`), passing the connection
+  string from the Worker env; everything else imports `client.ts`.
 - `config.ts`: `readAppEnv()`, `databaseUrl()`, `assertDatabaseAllowed()` (boot guard), `assertLocalDatabase()`,
   `setConnectionStringSource()` (Hyperdrive hook), `databaseHost()`.
 - `schema/`: every table, enum and view (`schema/index.ts` re-exports `auth`, `billing`, `newsletter`,
   `account-data`, `views`); `schema/columns.ts` shared column helpers.
 - `consent.ts`: `CONSENT_VERSIONS`, `recordConsentOnce()`. `uuid.ts`: `uuidv7()` (all primary keys).
+- `email-hash.ts`: `emailHash(email, secret)` (`h1:` + HMAC-SHA256 of the normalised address) and
+  `privacyHashSecret()` (`PRIVACY_HASH_SECRET`; a dev value only for local, test and preview). Used for anonymised
+  consent and suppression records (T-045). No previous-key slot: rotating it orphans every stored hash.
 - `migrate.ts`: `npm run db:migrate -w web` applies `apps/web/drizzle/*.sql` in order.
+- `migrations.ts`: `appliedMigrations()` (newest applied journal `when` and count, no Node APIs; used by the deep
+  health check) and `pendingMigrations()`. `migration-status.ts`: `npm run db:status -w web` prints them.
 - `testing.ts`: `testDatabaseAvailable()`, `createTestDatabase()` for integration tests.
 - `test-users.ts` + `seed-test.ts`: seeded users per role (`free`, `pro_monthly`, `pro_yearly`, `pro_expired`,
   `on_hold`, `admin`) for tests and test-login; `npm run db:seed:test -w web`.
@@ -35,7 +43,8 @@ Route handlers don't create handles themselves: `route()` (`apps/web/src/server/
   inline it.
 - **Migrations are additive** (expand/contract): add tables, columns and enum values; never rename or drop in the
   same release. Generate with `npm run db:generate -w web`, apply with `npm run db:migrate -w web` (local/preview
-  only; CI uses `DATABASE_URL_DIRECT` with the `migrator` role). Never `drizzle-kit push`.
+  only; staging and production are migrated by the owner through `.github/workflows/migrate.yml` with
+  `DATABASE_URL_DIRECT` and the `migrator` role). Never `drizzle-kit push`.
 - IDs are UUIDv7 generated in the app (Postgres 17 has none built in), so inserts stay index-friendly.
 - Payment card data never touches this DB (the MoR stores it); keep PII minimal (email, name, avatar URL).
 - `audit_log` is append-only for `app_rw`. The `current_entitlement` view is what entitlement reads use.

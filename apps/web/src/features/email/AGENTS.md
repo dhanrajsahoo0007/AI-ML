@@ -29,6 +29,10 @@ template builders by path (their indexes are server-only, which throws in the Wo
 - `render.ts`: `renderEmail()` turns a React Email element into HTML + plain text (every message has both).
 - `eml.ts`: `toEml()` serialises a message (RFC 5322, multipart/alternative) for the outbox and E2E tests.
 - `webhook-signature.ts`: Svix-style signature check for the Resend webhook.
+- `contacts.ts`: the contact-list port (`ContactsPort`: upsert, unsubscribe, remove, segment membership, list a
+  segment), `ResendContacts` (endpoints listed in the file, checked against Resend's docs 2026-12-03; errors carry
+  the method and status only), `MemoryContacts` (the stub for tests and local runs), `contactsFor(env)`. Used by the
+  newsletter list sync (`apps/web/src/features/newsletter/list-sync.ts`).
 - `templates/`: `templates/layout.ts` (frame, footer with postal address, unsubscribe and privacy links),
   `templates/styles.ts`, `templates/confirm-subscription.ts`, `templates/welcome.ts`, `templates/issue.ts`.
 
@@ -44,6 +48,8 @@ caller (newsletter/service.ts, billing/reminders.ts)
 
 `buildEmail()` dispatches on `kind` to the builder next to the caller (`apps/web/src/features/newsletter/emails.ts`,
 `apps/web/src/features/billing/emails/renewal-reminder.ts`): template element → `renderEmail()` → `EmailMessage`.
+The renewal reminders run on the Worker's daily Cron Trigger (`apps/web/src/features/jobs/scheduled.ts`), which
+passes `env.EMAIL_QUEUE` as `queue`.
 The API routes get `queue` and `sender` from `newsletterDeps()` (`apps/web/src/features/newsletter/server.ts`:
 `emailQueue()` reads the binding, `emailSender()` wraps `emailSenderFor()`); the consumer builds its sender from
 the Worker env. `apps/web/scripts/billing-jobs.ts` has no binding and sends inline.
@@ -96,7 +102,7 @@ New email kind:
 `jobs.test.ts` (schema, builders), `queue.test.ts` (producer: queue vs inline fallback), `queue-consumer.test.ts`
 (ack / retry / permanent paths with a fake batch and sender, the Worker handler over a stubbed Resend, the import
 graph), `resend-sender.test.ts` (error classification, `Idempotency-Key`), `templates.test.ts`, `eml.test.ts`,
-`webhook-signature.test.ts`; the newsletter E2E reads .eml files from the dev outbox
+`webhook-signature.test.ts`, `contacts.test.ts`; the newsletter E2E reads .eml files from the dev outbox
 (`apps/web/tests/e2e/newsletter.spec.ts`).
 
 ## Planned
@@ -105,4 +111,3 @@ graph), `resend-sender.test.ts` (error classification, `Idempotency-Key`), `temp
   uncomment the `queues` blocks in `wrangler.jsonc` (`EMAIL_QUEUE` producer, consumer with `max_retries` 8,
   `max_concurrency` 1 and a dead-letter queue per environment) once the owner has created the queues.
 - A DLQ replay script or consumer, and an alert on DLQ depth.
-- The renewal reminders on the Worker's Cron Trigger, passing `env.EMAIL_QUEUE` as `queue`.

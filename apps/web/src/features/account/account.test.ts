@@ -1,9 +1,11 @@
 import { eq, sql } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as t from "@/server/db/schema";
 import { testDatabaseAvailable } from "@/server/db/testing";
 import { call, cookieHeader, setupAuthTestEnv, testLoginAs } from "@/features/auth/test-helpers";
-import { setSubscriptionCanceller } from "./data";
+import { PostgresNewsletterStore } from "@/features/newsletter/store-postgres";
+import { emailHash } from "@/server/db/email-hash";
+import { deleteAccount, exportUserData, setSubscriptionCanceller } from "./data";
 
 // Export and delete (plan §8.3, §11.2): only your own rows, re-auth within 10 minutes, cascading delete.
 const available = await testDatabaseAvailable();
@@ -98,10 +100,12 @@ describe.skipIf(!available)("account data (integration)", () => {
     expect(res.status).toBe(200);
     expect(cookieHeader(res, cookie)).not.toMatch(/tts\.session_token/);
 
-    for (const table of [t.session, t.account, t.consentLog, t.progress, t.bookmark, t.entitlement, t.subscription]) {
+    for (const table of [t.session, t.account, t.progress, t.bookmark, t.entitlement, t.subscription]) {
       expect(await env.tdb.db.select().from(table).where(eq(table.userId, userId))).toEqual([]);
     }
     expect(await env.tdb.db.select().from(t.user).where(eq(t.user.id, userId))).toEqual([]);
+    // Consent rows are kept without the user (T-045).
+    expect(await env.tdb.db.select().from(t.consentLog).where(eq(t.consentLog.userId, userId))).toEqual([]);
     const audit = await env.tdb.db
       .select()
       .from(t.auditLog)
@@ -110,6 +114,93 @@ describe.skipIf(!available)("account data (integration)", () => {
     expect(JSON.stringify(audit)).not.toContain("@");
     // The old cookie is dead.
     expect((await call(exportRoute, "/api/account/export", { cookie })).status).toBe(401);
+  });
+
+  it("keeps consent records and the newsletter suppression record without the identity (T-045)", async () => {
+    const db = env.tdb.db;
+    const secret = "vitest-privacy-hash-secret-0123456789abcdef";
+    const hash = (e: string) => emailHash(e, secret);
+    const store = new PostgresNewsletterStore(db, undefined, hash);
+    const [u] = await db
+      .insert(t.user)
+      .values({ name: "Leaving Reader", email: "leaving@example.com" })
+      .returning({ id: t.user.id });
+    await db.insert(t.consentLog).values({ userId: u.id, kind: "age_confirmation", textVersion: "2026-11-07" });
+    // A linked, active subscription with its opt-in; and a second linked address that bounced.
+    const { subscriber } = await store.subscribeVerified({
+      email: "leaving@example.com",
+      userId: u.id,
+      source: "account",
+      consentVersion: "2026-11-07",
+    });
+    const bounced = await store.suppress("leaving-old@example.com", "bounced");
+    await db.update(t.newsletterSubscriber).set({ userId: u.id }).where(eq(t.newsletterSubscriber.id, bounced.id));
+
+    // The export shows the account's consents and its newsletter consents.
+    const exported = await exportUserData(db, u.id);
+    expect(exported!.consents.map((c) => c.kind).sort()).toEqual(["age_confirmation", "newsletter_opt_in"]);
+
+    await deleteAccount(db, u.id, { hashSecret: secret });
+
+    // Consent rows: still there, no user, the keyed hash and the deletion time instead.
+    const consents = await db
+      .select()
+      .from(t.consentLog)
+      .where(eq(t.consentLog.subjectHash, await hash("leaving@example.com")));
+    expect(consents.map((c) => [c.kind, c.textVersion]).sort()).toEqual([
+      ["age_confirmation", "2026-11-07"],
+      ["newsletter_opt_in", "2026-11-07"],
+      ["newsletter_opt_in", "withdrawn"],
+    ]);
+    for (const c of consents) expect(c).toMatchObject({ userId: null, subjectDeletedAt: expect.any(Date) });
+
+    // Newsletter rows: no address, no user, unsubscribed (the bounced one stays bounced), queued for the Resend erasure.
+    const rows = await db
+      .select()
+      .from(t.newsletterSubscriber)
+      .where(sql`${t.newsletterSubscriber.id} in (${subscriber.id}, ${bounced.id})`);
+    expect(rows.map((r) => [r.email, r.userId, r.status, r.country]).sort()).toEqual([
+      [null, null, "bounced", null],
+      [null, null, "unsubscribed", null],
+    ]);
+    expect(JSON.stringify(rows)).not.toContain("leaving");
+    const queued = await db.select().from(t.newsletterSync).where(eq(t.newsletterSync.subscriberId, subscriber.id));
+    expect(queued).toHaveLength(1);
+
+    // A returning address: the bounced one is still suppressed; the one that only left can sign up again (new consent).
+    expect((await store.upsertPending({ email: "Leaving-Old@example.com", source: "archive" })).outcome).toBe(
+      "suppressed"
+    );
+    expect(
+      (
+        await store.subscribeVerified({
+          email: "leaving-old@example.com",
+          userId: env.ids.admin,
+          source: "account",
+          consentVersion: "2026-11-07",
+        })
+      ).changed
+    ).toBe(false);
+    expect((await store.upsertPending({ email: "leaving@example.com", source: "archive" })).outcome).toBe(
+      "send-confirmation"
+    );
+  });
+
+  it("refuses to delete (changing nothing) when the hash secret is missing in production", async () => {
+    const db = env.tdb.db;
+    const [u] = await db
+      .insert(t.user)
+      .values({ name: "Stays", email: "stays@example.com" })
+      .returning({ id: t.user.id });
+    vi.stubEnv("APP_ENV", "production");
+    vi.stubEnv("PRIVACY_HASH_SECRET", "");
+    try {
+      await expect(deleteAccount(db, u.id)).rejects.toThrow(/PRIVACY_HASH_SECRET/);
+    } finally {
+      vi.stubEnv("APP_ENV", "test");
+      vi.stubEnv("PRIVACY_HASH_SECRET", "vitest-privacy-hash-secret-0123456789abcdef");
+    }
+    expect(await db.select().from(t.user).where(eq(t.user.id, u.id))).toHaveLength(1);
   });
 
   it("won't delete an account with a live subscription until billing can cancel it", async () => {

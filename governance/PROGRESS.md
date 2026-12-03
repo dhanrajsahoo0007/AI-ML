@@ -47,6 +47,62 @@ Owner tasks from the plan (sections 6 and 7.1). Agents never do these; they are 
   G-DOC-01, G-DOC-02, plus G-DOC-00 (register schemas). Each has a passing and a failing fixture test.
   Release blocks also accept `feature:<name>` targets, so the paywall block from plan 8.3 is enforced by G-REL-01
   as well as G-ID-01.
+- **T-013 Privacy checks** (branch `feature/governance-checks`, 2026-12-03): G-PR-01 (storage keys), G-PR-02 (CSP
+  and fetch() hosts vs vendors), G-PR-03 (tables in the newest drizzle snapshot), G-PR-04 (legal page versions vs
+  `origin/main`, release mode). No findings today.
+- **T-014 IP asset checks** (same branch, 2026-12-03): G-IP-01 (logo verdicts; `logo-verdicts.yaml` is no longer
+  optional), G-IP-02 (attributions page vs `LICENSES.yaml`, baseline of 6 for T-032: Pinecone and Excalidraw
+  libraries not credited; KaTeX, Inter, Plus Jakarta Sans and JetBrains Mono credited but not in `LICENSES.yaml`),
+  G-IP-03 (adapted figures marked original, baseline of 4 for T-031: the two BERT figures from Devlin et al.),
+  G-IP-06 (hotlinked images, scripts, fonts; none today).
+- **T-015 Claims checks** (same branch, 2026-12-03): G-IP-04 (company tags without `source: outcome-school` or
+  `reportedVia`, baseline of 474 for T-030: 205 questions and 269 follow-ups), G-CL-01 (banned claims; baseline
+  empty; five disclaimer lines reviewed into `claims.yaml` `allowed`, owner to confirm in O-11).
+- **T-016 Licences** (same branch, 2026-12-03): G-IP-05 (SPDX expressions vs `license-allowlist.yaml`; new
+  exceptions for the sharp Windows and WebAssembly builds and khroma, whose package has no licence field but an
+  MIT licence file). The CI `governance` job uploads a CycloneDX SBOM (`npm run sbom -w web`): `npm sbom` refuses
+  this tree because it ignores the root `overrides`.
+- **T-017 Security config** (same branch, 2026-12-03): G-SEC-01 (osv exceptions), G-SEC-02 (security.txt
+  Expires), G-SEC-03 (SHA-pinned actions, digest-pinned images, top-level permissions; the three Postgres service
+  images in `ci.yml` are now pinned by digest), G-OPS-02 (no test-login or debug vars in production).
+- **T-018 Migrations and calendar** (same branch, 2026-12-03): G-OPS-01 (destructive SQL in migrations not on
+  `origin/main`), G-CAL-01 (weekly: duties due within warnDays).
+- **T-021 Weekly workflow** (same branch, 2026-12-03): `.github/workflows/governance-weekly.yml` keeps the issue
+  "Governance weekly" up to date. Not yet seen running (needs a merge to the default branch). The plan's osv scan
+  and "Further reading" link check are not part of it yet.
+- **T-022 Docs** (same branch, 2026-12-03): `.claude/skills/governance-check/SKILL.md`, steps in
+  `review-before-merge` and `release-section`, "Governance" section and command in the root `AGENTS.md`. No Gemini
+  command file (not in use).
+- **T-023 Local enforcement** (same branch, 2026-12-03): `scripts/guard-release.sh` with unit tests, and the
+  `pre-push` governance hook in `.pre-commit-config.yaml` (run `pre-commit install` again to get it). Wiring the
+  guard as an agent pre-command hook (`.claude/settings.json`) is left to the coordinator.
+- **T-050 Production migrations** (branch `feature/governance-ops`, 15692070, 2026-12-03):
+  `.github/workflows/migrate.yml` (manual, `MIGRATE <environment>` confirmation, production only from `main`,
+  staging from `development` or `main`), `npm run db:status -w web` prints pending SQL, Neon branch snapshot when
+  `NEON_API_KEY` + `NEON_PROJECT_ID` exist (staging also needs `NEON_BRANCH_ID`). Runbook "Migrations" with the
+  expand-then-code order; `add-migration` skill corrected (it claimed CI migrates production). Owner: the secrets
+  and variables; delete old `pre-migrate-*` branches. Not run against a real database.
+- **T-051 Backups and mirror** (same branch, f77395bb): `.github/workflows/backup-nightly.yml` (pg_dump 17 custom
+  format, age encryption, R2, 30 daily + 12 monthly, failure issue "Backup failed"), `scripts/restore-drill.sh`
+  (empty scratch database only), `.github/workflows/mirror-weekly.yml`; `roles.sql` grants `backup` and `app_rw`
+  read access to the drizzle journal (owner: re-run it). Owner: age key pair, R2 bucket and token, `backup` role
+  URL, mirror repository and token, first drill. **Open:** the privacy page says "rolling 30-day backups", but 12
+  monthly copies keep data up to a year; fix the page (T-046 rest) or set `KEEP_MONTHLY` to 0.
+- **T-052 Monitoring** (same branch, 39e22219, 81c7dae3): `/api/health?deep=1` with a valid `x-smoke-key` pings
+  the database (2 s) and reports the applied migration; the smoke test reports it without enforcing it;
+  `notify-rollback` job opens or comments on "Production rollback" / "Staging rollback". Runbooks "The site is
+  down" and "A deploy rolled back". Owner: uptime monitor on `/api/health`, Sentry DSNs. No webhook notifier.
+- **T-053 Deploy hardening** (same branch, d7f48cb3): `DEPLOY_REQUIRED=true` turns missing Cloudflare credentials
+  into a failure; hotfix dispatch (`hotfix` + `HOTFIX`, main only) runs `ci.yml` with `hotfix: true`, skipping
+  E2E, visual, a11y, leak, size-limit and Lighthouse; `ci-gate` accepts "skipped" only for those, only then;
+  follow-up issue after a hotfix. Owner: set `DEPLOY_REQUIRED` per environment once its secrets exist.
+- **T-054 Feature kill switch** (same branch, eda12ff2): `FEATURES_KILL` (`checkout`, `sign-in`,
+  `newsletter-signup`, `api-writes`) in `route()` and the Better Auth `before` hook; 503 with `Retry-After: 300`.
+  `api-writes` covers every state-changing request automatically, except sign-out and the one-click unsubscribe.
+- **T-055 Size and cost guards** (same branch, e715ee71): Worker size gate after the OpenNext build in
+  `deploy.yml` and `preview.yml` (`npm run worker:size -w web`), budget 9 MB gzipped because no local OpenNext
+  build existed to measure; calendar items `worker-size-budget` (tighten to 1.2 x the first measured size) and
+  `spending-alerts` (Cloudflare, Neon, Resend). Not run on a real bundle yet.
 
 ## Status on 2026-12-03 (work paused: weekly usage limit)
 
@@ -83,9 +139,7 @@ Plan: `plans/governance-plan.md` in the SYSTEM-DESIGN repo. Card ids below are f
 
 ### Not started
 
-- Wave 1 rest: T-013 to T-018 (privacy, IP, claims, licence, security-config, migration and calendar checks),
-  T-021 (weekly workflow), T-022 (skill and agent wrappers, AGENTS.md governance section), T-023 (pre-push hook
-  and release guard).
+- Wave 1 is done on `feature/governance-checks` (see Done above); not yet merged into `development`.
 - Wave 2: T-030 (181 unsourced company tags), T-031 (paper figures), T-032 (generated attributions page; the
   hand-written page still names removed logo sources), T-033 exit work, T-034.
 - Wave 3: T-041 (newsletter list sync), T-042 (scheduled jobs), T-043 (refund cancels subscription), T-044
@@ -93,3 +147,21 @@ Plan: `plans/governance-plan.md` in the SYSTEM-DESIGN repo. Card ids below are f
   T-046 rest (generated cookie table), T-047 (terms at sign-up), T-048 rest (accessibility page, contrast),
   T-049 (adult box at checkout).
 - Wave 4: T-050 to T-055. Wave 5: T-060 to T-063. Wave 6: T-070.
+
+### Done on `feature/governance-billing` (2026-12-03, not pushed)
+
+- **T-043** refund or lost dispute cancels the subscription at the provider (d6e6fda6). Migration
+  `0003_refund_cancels_subscription`. Owner: confirm in Dodo's docs or support whether a refund cancels the
+  subscription by itself (our cancel stays as the safety net either way); `e2e-billing` has no refund-then-cancel
+  case yet.
+- **T-042** Cron Triggers run the scheduled jobs (5891766a, retention added in 759eca00). Owner: the jobs need
+  `DATABASE_URL` as a Worker secret (or the Hyperdrive binding) in staging and production; crons count against the
+  account's Cron Trigger limit (2 per deployed environment).
+- **T-041** newsletter list sync with Resend, both ways; broadcast diff and once-only guard (1c842614). Migration
+  `0004_newsletter_list_sync`. Owner: subscribe the Resend webhook to `contact.updated` and `contact.deleted`; the
+  broadcast step of `newsletter-send.yml` needs `DATABASE_URL` and `APP_ENV` (workflow owned by another agent).
+- **T-045** deletion keeps consent and suppression without identity; retention job; privacy page §6 and the register
+  agree (759eca00). Migration `0005_retention_and_anonymised_deletion`. Owner: set `PRIVACY_HASH_SECRET` (32+
+  characters, never rotated) in staging and production before account deletion or newsletter sign-up is used there;
+  lawyer to confirm every retention period; confirm the Neon restore window is 30 days or less.
+- Wave 4: T-050 to T-055 done on `feature/governance-ops` (not merged). Wave 5: T-060 to T-063. Wave 6: T-070.

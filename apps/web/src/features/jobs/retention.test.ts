@@ -1,0 +1,123 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import {
+  consentLog,
+  newsletterEvent,
+  newsletterSubscriber,
+  newsletterSync,
+  session,
+  user,
+  verification,
+  webhookEvent,
+} from "@/server/db/schema";
+import { createTestDatabase, testDatabaseAvailable, type TestDatabase } from "@/server/db/testing";
+import { RETENTION, runRetention } from "./retention";
+
+// T-045: every rule of the privacy page's retention table that the database enforces, against Postgres.
+const available = await testDatabaseAvailable();
+const DAY = 86_400_000;
+
+describe.skipIf(!available)("retention clean-up (integration)", () => {
+  let tdb: TestDatabase;
+  const now = new Date();
+  const daysAgo = (d: number) => new Date(now.getTime() - d * DAY);
+
+  beforeAll(async () => {
+    tdb = await createTestDatabase();
+  });
+  afterAll(async () => {
+    await tdb?.drop();
+  });
+
+  it("deletes or clears exactly what is past its period, and a second run does nothing", async () => {
+    const db = tdb.db;
+    const [u] = await db.insert(user).values({ name: "R", email: "r@example.com" }).returning({ id: user.id });
+    const s = (token: string, created: number, expires: number, ip: string | null = "198.51.100.7") => ({
+      token,
+      userId: u.id,
+      createdAt: daysAgo(created),
+      expiresAt: new Date(now.getTime() + expires * DAY),
+      ipAddress: ip,
+    });
+    await db.insert(session).values([s("expired", 40, -1), s("old-live", 31, 5), s("fresh", 2, 28)]);
+    await db.insert(verification).values([
+      { identifier: "a", value: "x", expiresAt: daysAgo(1) },
+      { identifier: "b", value: "y", expiresAt: new Date(now.getTime() + DAY) },
+    ]);
+
+    const sub = (email: string, status: "pending" | "active", created: number, confirmed: boolean) => ({
+      email,
+      status,
+      createdAt: daysAgo(created),
+      confirmationSentAt: daysAgo(created),
+      confirmedAt: confirmed ? daysAgo(created + 10) : null,
+    });
+    const subs = await db
+      .insert(newsletterSubscriber)
+      .values([
+        sub("never-confirmed@example.com", "pending", 31, false),
+        sub("recent-pending@example.com", "pending", 29, false),
+        sub("came-back@example.com", "pending", 31, true),
+        sub("active-old@example.com", "active", 400, true),
+      ])
+      .returning({ id: newsletterSubscriber.id, email: newsletterSubscriber.email });
+    const id = (email: string) => subs.find((x) => x.email === email)!.id;
+    await db.insert(newsletterSync).values({ subscriberId: id("never-confirmed@example.com") });
+    await db.insert(newsletterEvent).values([
+      { subscriberId: id("active-old@example.com"), issueSlug: "old", type: "opened", at: daysAgo(366) },
+      { subscriberId: id("active-old@example.com"), issueSlug: "new", type: "opened", at: daysAgo(300) },
+    ]);
+    await db.insert(webhookEvent).values([
+      { provider: "dodo", eventId: "old", type: "x", payload: {}, receivedAt: daysAgo(91) },
+      { provider: "dodo", eventId: "new", type: "x", payload: {}, receivedAt: daysAgo(89) },
+    ]);
+    await db.insert(consentLog).values([
+      { kind: "terms", textVersion: "v1", subjectHash: "h1:old", subjectDeletedAt: daysAgo(3 * 365 + 1) },
+      { kind: "terms", textVersion: "v1", subjectHash: "h1:new", subjectDeletedAt: daysAgo(3 * 365 - 1) },
+      { kind: "terms", textVersion: "v1", userId: u.id, at: daysAgo(4000) },
+    ]);
+
+    expect(await runRetention(db, now)).toEqual({
+      expiredSessions: 1,
+      expiredVerifications: 1,
+      sessionIpsCleared: 1,
+      unconfirmedSubscribers: 1,
+      lapsedResubscriptions: 1,
+      webhookEvents: 1,
+      newsletterEvents: 1,
+      consentRecords: 1,
+    });
+
+    const sessions = await db.select().from(session);
+    expect(sessions.map((x) => [x.token, x.ipAddress]).sort()).toEqual([
+      ["fresh", "198.51.100.7"],
+      ["old-live", null],
+    ]);
+    expect((await db.select().from(verification)).map((v) => v.identifier)).toEqual(["b"]);
+    const left = await db.select().from(newsletterSubscriber);
+    expect(left.map((x) => [x.email, x.status]).sort()).toEqual([
+      ["active-old@example.com", "active"],
+      ["came-back@example.com", "unsubscribed"],
+      ["recent-pending@example.com", "pending"],
+    ]);
+    expect(await db.select().from(newsletterSync)).toEqual([]);
+    expect((await db.select().from(newsletterEvent)).map((e) => e.issueSlug)).toEqual(["new"]);
+    expect((await db.select().from(webhookEvent)).map((e) => e.eventId)).toEqual(["new"]);
+    // A consent row of a live account is never aged out; one of a deleted account after 3 years.
+    const consents = await db.select().from(consentLog);
+    expect(consents.map((c) => c.subjectHash ?? "live").sort()).toEqual(["h1:new", "live"]);
+    expect((await db.select().from(consentLog).where(eq(consentLog.userId, u.id))).length).toBe(1);
+
+    expect(Object.values(await runRetention(db, now)).every((n) => n === 0)).toBe(true);
+  });
+
+  it("states the periods the privacy page promises", () => {
+    expect(RETENTION).toEqual({
+      sessionIpDays: 30,
+      unconfirmedSubscriberDays: 30,
+      webhookEventDays: 90,
+      newsletterEventDays: 365,
+      consentAfterDeletionDays: 1095,
+    });
+  });
+});

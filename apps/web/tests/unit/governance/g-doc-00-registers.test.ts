@@ -7,11 +7,11 @@ describe("G-DOC-00 registers", () => {
     expect(await run(check, fixtureContext("pass"))).toEqual([]);
   });
 
-  it("fails on a missing register, a schema error and a bad pattern; a missing logo-verdicts.yaml is a warning", async () => {
+  it("fails on a missing register, a schema error and a bad pattern (logo-verdicts.yaml included)", async () => {
     const findings = await run(check, fixtureContext("fail"));
     const byKey = Object.fromEntries(findings.map((f) => [f.key, f]));
 
-    expect(byKey["governance/logo-verdicts.yaml#missing"].severity).toBe("warn");
+    expect(byKey["governance/logo-verdicts.yaml#missing"].severity).toBe("error");
     expect(byKey["governance/calendar.yaml#missing"].severity).toBe("error");
     expect(byKey["governance/vendors.yaml#0.role"].severity).toBe("error");
     expect(findings.some((f) => f.file === "governance/vendors.yaml" && /website/.test(f.message))).toBe(true);

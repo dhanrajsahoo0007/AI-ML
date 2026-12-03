@@ -31,6 +31,15 @@
   // deploy never resets it: `wrangler secret put SECTIONS_KILL --env production` (e.g. "dsa,cloud").
   "vars": { "APP_ENV": "local" },
 
+  // Cron Triggers (UTC) for the scheduled jobs (T-042): src/features/jobs/scheduled.ts maps each expression to its
+  // jobs (CRON / SCHEDULE there; tests/unit/wrangler-config.test.ts keeps both in sync). Hourly: cancellations at the
+  // provider after a refund, the newsletter list sync to Resend. Daily 04:30: those again, billing and newsletter
+  // reconciliation, the 7-day yearly renewal reminder, the retention clean-up (privacy page §6). The jobs
+  // need a database: the HYPERDRIVE binding once it exists, else the DATABASE_URL secret. Locally:
+  // `npx wrangler dev --test-scheduled`, then GET /__scheduled?cron=30+4+*+*+*. `triggers` is inherited, so every
+  // environment below sets its own.
+  "triggers": { "crons": ["7 * * * *", "30 4 * * *"] },
+
   // R2 incremental cache (open-next.config.ts): used by builds with the paywall on, so full premium pages are
   // never public static assets (plan §9.2). Locally (`npm run preview -w web`) wrangler simulates the bucket;
   // nothing is created in any account.
@@ -93,6 +102,8 @@
       "workers_dev": true,
       "preview_urls": true,
       "vars": { "APP_ENV": "preview" },
+      // No scheduled jobs for per-PR previews: they would email real reminders from a preview database.
+      "triggers": { "crons": [] },
       "ratelimits": [
         { "name": "RL_AUTH", "namespace_id": "2001", "simple": { "limit": 10, "period": 60 } },
         { "name": "RL_SESSION", "namespace_id": "2002", "simple": { "limit": 60, "period": 60 } },
@@ -125,6 +136,7 @@
       "workers_dev": true,
       "preview_urls": false,
       "vars": { "APP_ENV": "staging" },
+      "triggers": { "crons": ["7 * * * *", "30 4 * * *"] },
       "ratelimits": [
         { "name": "RL_AUTH", "namespace_id": "3001", "simple": { "limit": 10, "period": 60 } },
         { "name": "RL_SESSION", "namespace_id": "3002", "simple": { "limit": 60, "period": 60 } },
@@ -159,6 +171,7 @@
       "workers_dev": true,
       "preview_urls": false,
       "vars": { "APP_ENV": "production" },
+      "triggers": { "crons": ["7 * * * *", "30 4 * * *"] },
       "ratelimits": [
         { "name": "RL_AUTH", "namespace_id": "4001", "simple": { "limit": 10, "period": 60 } },
         { "name": "RL_SESSION", "namespace_id": "4002", "simple": { "limit": 60, "period": 60 } },

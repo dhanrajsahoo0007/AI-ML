@@ -21,4 +21,20 @@ banned:
   - { pattern: "(?i)official|endorsed|partner(ed)? with", why: "Implies affiliation" }
 
 # { file, phrase, reason }: a reviewed exception, e.g. the trademark disclaimer that says "not endorsed by".
-allowed: []
+# Reviewed 2026-12-03 when G-CL-01 was added (T-015); the owner confirms with the legal review (O-11).
+allowed:
+  - file: apps/web/src/components/site-footer.tsx
+    phrase: "is not affiliated with, sponsored by or endorsed by any company"
+    reason: "The trademark notice on every page (T-004): it denies endorsement"
+  - file: apps/web/content/pages/legal/terms.mdx
+    phrase: "not provided by, affiliated with or endorsed by the companies named"
+    reason: "Terms disclaimer: denies endorsement and says no result is guaranteed"
+  - file: apps/web/content/pages/legal/terms.mdx
+    phrase: "Educational content and no guarantees"
+    reason: "Terms section heading that disclaims guarantees"
+  - file: apps/web/content/pages/legal/refunds.mdx
+    phrase: "The guarantee applies **once per customer**"
+    reason: "Refunds page: 'the guarantee' is the 7-day money-back guarantee defined on the same page"
+  - file: apps/web/content/pages/legal/refunds.mdx
+    phrase: "We may decline a guarantee refund"
+    reason: "Refunds page: a refund under the 7-day money-back guarantee defined on the same page"

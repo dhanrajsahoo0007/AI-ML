@@ -71,3 +71,40 @@ export function fakeCheck(id: string, findings: Omit<Finding, "check">[], option
     ...options,
   };
 }
+
+/** The repo root of a virtual fixture (no folder on disk). */
+const VIRTUAL_ROOT = path.join(os.tmpdir(), "governance-virtual-fixture");
+
+/**
+ * A Context over an in-memory fixture: `files` maps repo-relative paths to their text, and is also the tracked
+ * file list. For checks that only read through the Context.
+ */
+export function virtualContext(files: Record<string, string>, options: ContextOptions = {}): Context {
+  return createContext({
+    repoRoot: VIRTUAL_ROOT,
+    today: TODAY,
+    checkIds: CHECKS.map((check) => check.id),
+    business: FILLED_BUSINESS,
+    trackedFiles: () => Object.keys(files).sort(),
+    git: () => {
+      throw new Error("fixtures have no git");
+    },
+    readFile: (absolute) => files[path.relative(VIRTUAL_ROOT, absolute).split(path.sep).join("/")] ?? null,
+    ...options,
+  });
+}
+
+/** One vendors.yaml entry with the given hosts (every other field valid). */
+export const vendorYaml = (key: string, hosts: string[]) => `- key: ${key}
+  name: ${key}
+  role: processor
+  purpose: "Fixture"
+  data: []
+  region: "TODO(owner)"
+  hosts: [${hosts.map((h) => JSON.stringify(h)).join(", ")}]
+  dpa: { url: null, acceptedOn: null }
+  aup: { url: null, reviewedOn: null }
+  accountOwner: null
+  twoFactor: null
+  billingAlert: null
+`;

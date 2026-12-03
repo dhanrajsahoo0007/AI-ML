@@ -347,13 +347,7 @@ interface RegisterDef<S extends z.ZodType> {
 const def = <S extends z.ZodType>(d: RegisterDef<S>) => d;
 
 export const REGISTERS = {
-  // TODO(T-002): created with the logo clean-up on another branch; drop `optional` once that has merged.
-  logoVerdicts: def({
-    file: "governance/logo-verdicts.yaml",
-    format: "yaml",
-    schema: logoVerdictsSchema,
-    optional: true,
-  }),
+  logoVerdicts: def({ file: "governance/logo-verdicts.yaml", format: "yaml", schema: logoVerdictsSchema }),
   releaseBlocks: def({ file: "governance/release-blocks.yaml", format: "yaml", schema: releaseBlocksSchema }),
   dataInventory: def({ file: "governance/data-inventory.yaml", format: "yaml", schema: dataInventorySchema }),
   vendors: def({ file: "governance/vendors.yaml", format: "yaml", schema: vendorsSchema }),

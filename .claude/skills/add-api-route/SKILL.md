@@ -41,6 +41,10 @@ Background: `apps/web/src/server/http.ts` (the wrapper) and `apps/web/src/featur
 5. **Zod for every input**: body (made strict by the wrapper), query and params. No `any`, no unchecked casts.
 
 6. **GET never changes state.** Use POST/PUT/PATCH/DELETE for writes (link scanners and prefetchers issue GETs).
+   Writes are behind the `api-writes` kill switch automatically (`FEATURES_KILL`,
+   `apps/web/src/server/features-kill.ts`). A route that belongs to a killable feature (checkout, sign-in,
+   newsletter sign-up) declares it with `feature:`; `killable: false` only for a write that must work during an
+   incident (the one-click unsubscribe).
 
 7. **Errors:** throw `HttpError(status, code, message)`; never return stack traces or echo secrets. Log through
    `apps/web/src/server/log.ts` with ids, never emails, cookies or tokens.
