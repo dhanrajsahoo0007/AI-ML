@@ -93,3 +93,20 @@ Plan: `plans/governance-plan.md` in the SYSTEM-DESIGN repo. Card ids below are f
   T-046 rest (generated cookie table), T-047 (terms at sign-up), T-048 rest (accessibility page, contrast),
   T-049 (adult box at checkout).
 - Wave 4: T-050 to T-055. Wave 5: T-060 to T-063. Wave 6: T-070.
+
+### Done on `feature/governance-billing` (2026-12-03, not pushed)
+
+- **T-043** refund or lost dispute cancels the subscription at the provider (d6e6fda6). Migration
+  `0003_refund_cancels_subscription`. Owner: confirm in Dodo's docs or support whether a refund cancels the
+  subscription by itself (our cancel stays as the safety net either way); `e2e-billing` has no refund-then-cancel
+  case yet.
+- **T-042** Cron Triggers run the scheduled jobs (5891766a, retention added in 759eca00). Owner: the jobs need
+  `DATABASE_URL` as a Worker secret (or the Hyperdrive binding) in staging and production; crons count against the
+  account's Cron Trigger limit (2 per deployed environment).
+- **T-041** newsletter list sync with Resend, both ways; broadcast diff and once-only guard (1c842614). Migration
+  `0004_newsletter_list_sync`. Owner: subscribe the Resend webhook to `contact.updated` and `contact.deleted`; the
+  broadcast step of `newsletter-send.yml` needs `DATABASE_URL` and `APP_ENV` (workflow owned by another agent).
+- **T-045** deletion keeps consent and suppression without identity; retention job; privacy page §6 and the register
+  agree (759eca00). Migration `0005_retention_and_anonymised_deletion`. Owner: set `PRIVACY_HASH_SECRET` (32+
+  characters, never rotated) in staging and production before account deletion or newsletter sign-up is used there;
+  lawyer to confirm every retention period; confirm the Neon restore window is 30 days or less.
