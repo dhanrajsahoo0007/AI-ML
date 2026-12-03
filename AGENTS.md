@@ -195,6 +195,7 @@ Run from the repo root (Node 22, see `.nvmrc`; npm only, `npm ci` with the commi
 | `npm run size -w web`                                              | First-load JS budgets per route type                                     |
 | `npm run db:up -w web` · `npm run db:migrate -w web`               | Local Postgres (Docker) · apply migrations (local/preview only)          |
 | `npm run db:generate -w web` · `npm run db:seed:test -w web`       | New migration from the schema diff · seed test users (local only)        |
+| `npm run db:status -w web`                                         | Newest applied migration and the SQL of pending ones (changes nothing)   |
 | `npm run asset:new -w web` · `npm run asset:find -w web`           | Scaffold an asset with its sidecar · search the library                  |
 | `npm run preview -w web`                                           | Cloudflare Workers build + local preview (no account needed)             |
 | `npm run knip` · `npm run check:agents-md` · `npm run check:brand` | Unused code/deps · checks every agent doc · blocks the former brand name |
@@ -232,6 +233,14 @@ runs it.
 - **Rollback:** `.github/workflows/deploy.yml` rolls back automatically when smoke tests fail. By hand: list versions with
   `npx wrangler deployments list --env production`, then `npx wrangler rollback <version-id> --env production
 --message "<why>"` from `apps/web`. Then revert the bad commit on `main`.
+- **Migrations (staging, production):** order is fixed: (1) merge the additive migration (expand) and run it, (2)
+  then merge and deploy the code that uses it, (3) drop old columns or tables (contract) only in a later release,
+  once no deployed version reads them. The owner runs `.github/workflows/migrate.yml` (Actions → Migrate database →
+  environment, confirm `MIGRATE production`; production only from `main`). It prints the pending SQL
+  (`npm run db:status -w web`), takes a Neon branch snapshot `pre-migrate-*` when `NEON_API_KEY` and
+  `NEON_PROJECT_ID` are set, then runs `npm run db:migrate -w web` with the environment's `DATABASE_URL_DIRECT`
+  (`migrator` role). A bad migration: restore from that snapshot branch (see **Restore from backup**), never by
+  hand-written SQL against production.
 - **Section kill switch:** `npx wrangler secret put SECTIONS_KILL --env production` with `dsa` (comma-separated
   keys); 503 immediately (pages through middleware; the newsletter API checks it too). Undo with `npx wrangler secret delete SECTIONS_KILL --env production`. Follow up with a PR
   setting the section's `release.production` to `off` (`.claude/skills/release-section/SKILL.md`).

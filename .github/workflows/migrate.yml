@@ -1,0 +1,150 @@
+name: Migrate database
+
+# Applies apps/web/drizzle/*.sql to the staging or production database (governance plan T-050, finding A5). Manual
+# only: pick the environment and type `MIGRATE <environment>` to confirm.
+#
+#   1. prints the newest applied migration and the SQL of every pending one (`npm run db:status -w web`)
+#   2. snapshots the database as a Neon branch `pre-migrate-<environment>-<time>-<commit>` through the Neon API, when
+#      the NEON_API_KEY secret and the NEON_PROJECT_ID variable exist (skipped with a notice otherwise)
+#   3. runs `npm run db:migrate -w web` and prints the status again
+#
+# Order rule (root AGENTS.md, Runbooks): an additive migration ships and runs first; the code that uses it deploys
+# after. Destructive SQL is flagged by the governance check G-OPS-01 before it gets here.
+#
+# Production runs only from `main` (the `refuse` job fails any other ref before the `production` environment is
+# requested; the owner also restricts that environment's deployment branches to `main`). Staging runs from
+# `development` or `main`. Both use their GitHub environment, so the environment's required reviewers apply.
+#
+# Secrets and variables (names only), per GitHub environment `staging` and `production`:
+#   DATABASE_URL_DIRECT  secret    direct (unpooled) Neon URL of the `migrator` role, with sslmode=require
+#   NEON_API_KEY         secret    optional; Neon API key that may create branches in the project
+#   NEON_PROJECT_ID      variable  optional; the Neon project id
+#   NEON_BRANCH_ID       variable  the Neon branch this environment's database lives on (parent of the snapshot).
+#                                  Optional in production (the project's default branch is used), required for a
+#                                  staging snapshot.
+# Snapshot branches have no compute and cost only changed storage; delete old `pre-migrate-*` branches in the Neon
+# console (the plan's branch limit counts them).
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Database to migrate"
+        required: true
+        type: choice
+        options: [staging, production]
+      confirm:
+        description: "Type MIGRATE staging or MIGRATE production (matching the environment) to confirm"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One migration per environment at a time, and never cancel one that has started.
+concurrency:
+  group: migrate-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  refuse:
+    if: >-
+      (inputs.environment == 'production' && github.ref != 'refs/heads/main') ||
+      (inputs.environment == 'staging' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/development')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - env:
+          TARGET: ${{ inputs.environment }}
+        run: |
+          echo "::error::Migrations of ${TARGET} do not run from ${GITHUB_REF} (production: main only; staging: development or main)."
+          exit 1
+
+  migrate:
+    if: >-
+      (inputs.environment == 'production' && github.ref == 'refs/heads/main') ||
+      (inputs.environment == 'staging' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: ${{ inputs.environment }}
+    env:
+      APP_ENV: ${{ inputs.environment }}
+      TARGET: ${{ inputs.environment }}
+    steps:
+      - name: Check the confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "MIGRATE ${TARGET}" ]; then
+            echo "::error::Type MIGRATE ${TARGET} (exactly) in the confirm field."
+            exit 1
+          fi
+
+      - name: Check the database secret
+        env:
+          DATABASE_URL_DIRECT: ${{ secrets.DATABASE_URL_DIRECT }}
+        run: |
+          if [ -z "$DATABASE_URL_DIRECT" ]; then
+            echo "::error::DATABASE_URL_DIRECT is not set in the ${TARGET} environment. Nothing was migrated."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm install --global --ignore-scripts npm@11.6.2 && npm ci
+
+      - name: Pending migrations
+        env:
+          DATABASE_URL_DIRECT: ${{ secrets.DATABASE_URL_DIRECT }}
+        run: |
+          set -euo pipefail
+          npm run --silent db:status -w web | tee "$RUNNER_TEMP/status-before.txt"
+          { echo "### ${TARGET}: before"; echo '```'; head -c 60000 "$RUNNER_TEMP/status-before.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Snapshot the database (Neon branch)
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
+          NEON_BRANCH_ID: ${{ vars.NEON_BRANCH_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NEON_API_KEY" ] || [ -z "$NEON_PROJECT_ID" ]; then
+            echo "::notice title=No snapshot::NEON_API_KEY / NEON_PROJECT_ID are not set for ${TARGET}: migrating without a Neon branch snapshot (point-in-time restore still works)."
+            exit 0
+          fi
+          if [ -z "$NEON_BRANCH_ID" ] && [ "$TARGET" != "production" ]; then
+            echo "::error::Set the NEON_BRANCH_ID variable of the ${TARGET} environment (the snapshot would otherwise copy the project's default branch)."
+            exit 1
+          fi
+          name="pre-migrate-${TARGET}-$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}"
+          body=$(jq -n --arg name "$name" --arg parent "$NEON_BRANCH_ID" \
+            '{branch: ({name: $name} + (if $parent == "" then {} else {parent_id: $parent} end))}')
+          code=$(curl -sS -o "$RUNNER_TEMP/neon.json" -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer ${NEON_API_KEY}" -H "Content-Type: application/json" -H "Accept: application/json" \
+            --data "$body" "https://console.neon.tech/api/v2/projects/${NEON_PROJECT_ID}/branches")
+          if [ "${code:0:1}" != "2" ]; then
+            echo "::error title=Snapshot failed::The Neon API answered ${code}: $(jq -r '.message // "no message"' "$RUNNER_TEMP/neon.json")"
+            exit 1
+          fi
+          id=$(jq -r '.branch.id' "$RUNNER_TEMP/neon.json")
+          echo "Snapshot branch ${name} (${id})"
+          echo "- snapshot: Neon branch \`${name}\` (\`${id}\`)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Migrate
+        env:
+          DATABASE_URL_DIRECT: ${{ secrets.DATABASE_URL_DIRECT }}
+        run: npm run db:migrate -w web
+
+      - name: Status after
+        env:
+          DATABASE_URL_DIRECT: ${{ secrets.DATABASE_URL_DIRECT }}
+        run: |
+          set -euo pipefail
+          npm run --silent db:status -w web | tee "$RUNNER_TEMP/status-after.txt"
+          grep -q '^Pending: 0$' "$RUNNER_TEMP/status-after.txt" || { echo "::error::Migrations are still pending after db:migrate."; exit 1; }
+          { echo "### ${TARGET}: after"; echo '```'; head -n 5 "$RUNNER_TEMP/status-after.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

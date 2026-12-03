@@ -50,6 +50,76 @@ describe("newsletter-send runs only from main (M5)", () => {
   });
 });
 
+// Every workflow (T-050 to T-055): least privilege at the top, actions pinned by commit, and the production
+// environment (and so its secrets) reachable only from main.
+const workflowFiles = fs.readdirSync(dir).filter((f) => f.endsWith(".yml"));
+
+describe("every workflow", () => {
+  it.each(workflowFiles)("%s has top-level permissions and pins every action by commit SHA", (file) => {
+    const wf = load(file) as Workflow & { permissions?: unknown };
+    expect(wf.permissions, file).toBeDefined();
+    for (const job of Object.values(wf.jobs)) {
+      for (const step of job.steps ?? []) if (step.uses) expect(step.uses, file).toMatch(/@[0-9a-f]{40}$/);
+    }
+  });
+
+  it.each(workflowFiles)("%s reaches the production environment only from main", (file) => {
+    for (const [name, job] of Object.entries(load(file).jobs)) {
+      const env = typeof job.environment === "object" ? (job.environment as { name?: string }).name : job.environment;
+      if (typeof env !== "string" || !/production|inputs\./.test(env)) continue;
+      // deploy.yml picks production only when the ref is main, by construction of the expression.
+      if (env.includes("github.ref_name == 'main' && 'production'")) continue;
+      expect(job.if, `${file} ${name}`).toContain("github.ref == 'refs/heads/main'");
+    }
+  });
+
+  it("no workflow a pull request can trigger names a secret (ci.yml, preview.yml)", () => {
+    const prTriggered = workflowFiles.filter((f) => {
+      const on = load(f).on;
+      return "pull_request" in on || "pull_request_target" in on;
+    });
+    expect(prTriggered).toEqual(expect.arrayContaining(["ci.yml", "preview.yml"]));
+    for (const file of prTriggered) expect(raw(file), file).not.toMatch(/secrets\./);
+  });
+});
+
+describe("migrate: manual, confirmed, production only from main (T-050)", () => {
+  const file = "migrate.yml";
+  type Inputs = Record<string, { type?: string; options?: string[] }>;
+
+  it("runs only by hand with an environment choice and a typed confirmation", () => {
+    const wf = load(file);
+    expect(Object.keys(wf.on)).toEqual(["workflow_dispatch"]);
+    const inputs = (wf.on.workflow_dispatch as { inputs: Inputs }).inputs;
+    expect(inputs.environment?.options).toEqual(["staging", "production"]);
+    expect(inputs.confirm?.type).toBe("string");
+    expect(raw(file)).toMatch(/"\$CONFIRM" != "MIGRATE \$\{TARGET\}"/);
+  });
+
+  it("refuses production off main before any environment is requested, and uses the matching environment", () => {
+    const wf = load(file);
+    expect(wf.jobs.refuse?.environment).toBeUndefined();
+    expect(wf.jobs.refuse?.if).toContain("inputs.environment == 'production' && github.ref != 'refs/heads/main'");
+    const job = wf.jobs.migrate!;
+    expect(job.environment).toBe("${{ inputs.environment }}");
+    expect(job.if).toContain("inputs.environment == 'production' && github.ref == 'refs/heads/main'");
+    expect((wf as Workflow & { permissions?: unknown }).permissions).toEqual({ contents: "read" });
+  });
+
+  it("prints pending migrations, snapshots when Neon is configured, then migrates", () => {
+    const steps = load(file).jobs.migrate!.steps!;
+    const at = (needle: string) => steps.findIndex((s) => s.run?.includes(needle));
+    expect(at("db:status")).toBeGreaterThan(-1);
+    expect(at("console.neon.tech/api/v2/projects")).toBeGreaterThan(at("db:status"));
+    expect(at("npm run db:migrate -w web")).toBeGreaterThan(at("console.neon.tech/api/v2/projects"));
+    expect(steps[at("console.neon.tech")]!.run).toContain('if [ -z "$NEON_API_KEY" ] || [ -z "$NEON_PROJECT_ID" ]');
+    // The database URL comes from the environment's secret, only in the steps that need it.
+    for (const step of steps.filter((s) => s.run?.includes("db:"))) {
+      expect(step.env?.DATABASE_URL_DIRECT).toBe("${{ secrets.DATABASE_URL_DIRECT }}");
+    }
+  });
+});
+
 describe("governance-weekly writes one issue and nothing else", () => {
   const file = "governance-weekly.yml";
   const wf = () => load(file) as Workflow & { permissions?: unknown };
