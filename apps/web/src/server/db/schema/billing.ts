@@ -142,6 +142,10 @@ export const payment = pgTable(
     providerPaymentId: text("provider_payment_id").notNull(),
     userId: uuid("user_id").references(() => user.id, { onDelete: "set null" }),
     subscriptionId: uuid("subscription_id").references(() => subscription.id, { onDelete: "set null" }),
+    // The provider's subscription id from the payment event. Dodo can send `payment.succeeded` before (or at the
+    // same time as) `subscription.active`, so `subscription_id` may still be unknown when the payment is stored;
+    // the subscription snapshot back-fills it from this column (features/billing/apply.ts).
+    providerSubscriptionId: text("provider_subscription_id"),
     status: paymentStatus("status").notNull(),
     currency: char("currency", { length: 3 }).notNull(),
     amountMinor: bigint("amount_minor", { mode: "number" }).notNull(),
@@ -156,6 +160,9 @@ export const payment = pgTable(
     uniqueIndex("payment_provider_payment_key").on(t.provider, t.providerPaymentId),
     index("payment_user_id_idx").on(t.userId),
     index("payment_subscription_id_idx").on(t.subscriptionId),
+    index("payment_unlinked_provider_subscription_idx")
+      .on(t.provider, t.providerSubscriptionId)
+      .where(sql`${t.subscriptionId} is null and ${t.providerSubscriptionId} is not null`),
     index("payment_created_at_idx").on(t.createdAt),
     check("payment_currency_check", currencyCheck("currency")),
     check("payment_country_check", countryCheck("country")),

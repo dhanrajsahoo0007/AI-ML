@@ -448,6 +448,96 @@ describe.skipIf(!available)("billing (integration)", () => {
       await cancelRevokedSubscriptions(db, provider);
     });
 
+    // A1 (governance review): Dodo can send payment.succeeded before subscription.active, or both at once.
+    it("payment before subscription: the snapshot links the payment, and a later refund cancels the subscription", async () => {
+      const userId = await freshUser();
+      const id = uid("sub");
+      const pay = uid("pay");
+      await process(parse("payment.succeeded", dodoPayment({ paymentId: pay, subscriptionId: id, userId })));
+      const [early] = await db.select().from(payment).where(eq(payment.providerPaymentId, pay));
+      expect(early).toMatchObject({ subscriptionId: null, providerSubscriptionId: id, userId });
+      await process(parse("subscription.active", dodoSubscription({ subscriptionId: id, userId, periodEndDays: 30 })));
+      const [linked] = await db.select().from(payment).where(eq(payment.providerPaymentId, pay));
+      expect(linked.subscriptionId).toBe((await sub(id)).id);
+
+      await process(parse("refund.succeeded", dodoRefund({ refundId: uid("re"), paymentId: pay })));
+      expect((await ent(userId)).tier).toBe("free");
+      expect(await sub(id)).toMatchObject({
+        accessRevokedAt: expect.any(Date),
+        providerCancelRequestedAt: expect.any(Date),
+      });
+      const { state, provider } = fakeProvider();
+      expect(await cancelRevokedSubscriptions(db, provider)).toMatchObject({ cancelled: 1 });
+      expect(state.cancels).toEqual([id]);
+    });
+
+    it("payment and refund before the subscription: the snapshot revokes it instead of granting Pro", async () => {
+      const userId = await freshUser();
+      const id = uid("sub");
+      const pay = uid("pay");
+      await process(parse("payment.succeeded", dodoPayment({ paymentId: pay, subscriptionId: id, userId })));
+      await process(parse("refund.succeeded", dodoRefund({ refundId: uid("re"), paymentId: pay })));
+      await process(parse("subscription.active", dodoSubscription({ subscriptionId: id, userId, periodEndDays: 30 })));
+      expect((await ent(userId)).tier).toBe("free");
+      expect(await sub(id)).toMatchObject({
+        accessRevokedAt: expect.any(Date),
+        providerCancelRequestedAt: expect.any(Date),
+      });
+      // A renewal snapshot later can't hand Pro back.
+      await process(parse("subscription.renewed", dodoSubscription({ subscriptionId: id, userId, periodEndDays: 60 })));
+      expect((await ent(userId)).tier).toBe("free");
+    });
+
+    it("payment and subscription processed concurrently: the payment is always linked and a refund cancels", async () => {
+      for (let round = 0; round < 6; round++) {
+        const userId = await freshUser();
+        const id = uid("sub");
+        const pay = uid("pay");
+        const events = [
+          parse("payment.succeeded", dodoPayment({ paymentId: pay, subscriptionId: id, userId })),
+          parse("subscription.active", dodoSubscription({ subscriptionId: id, userId, periodEndDays: 30 })),
+        ];
+        if (round % 2) events.reverse();
+        const handles = events.map(() => createDb({ connectionString: env.tdb.url, appEnv: "test" }));
+        try {
+          await Promise.all(events.map((e, i) => processBillingEvent(handles[i].db, "dodo", e)));
+        } finally {
+          await Promise.all(handles.map((h) => h.close()));
+        }
+        const [p] = await db.select().from(payment).where(eq(payment.providerPaymentId, pay));
+        expect(p.subscriptionId).toBe((await sub(id)).id);
+        await process(parse("refund.succeeded", dodoRefund({ refundId: uid("re"), paymentId: pay })));
+        expect(await sub(id)).toMatchObject({ providerCancelRequestedAt: expect.any(Date) });
+        expect((await ent(userId)).tier).toBe("free");
+      }
+    });
+
+    it("a refund of a payment with no subscription reference revokes the user's live subscription", async () => {
+      const userId = await freshUser();
+      const id = uid("sub");
+      await process(parse("subscription.active", dodoSubscription({ subscriptionId: id, userId, periodEndDays: 30 })));
+      const pay = uid("pay");
+      // A payment stored before provider_subscription_id existed: no link of either kind.
+      await process(parse("payment.succeeded", dodoPayment({ paymentId: pay, userId })));
+      expect((await db.select().from(payment).where(eq(payment.providerPaymentId, pay)))[0]).toMatchObject({
+        subscriptionId: null,
+        providerSubscriptionId: null,
+      });
+      await process(parse("refund.succeeded", dodoRefund({ refundId: uid("re"), paymentId: pay })));
+      expect((await ent(userId)).tier).toBe("free");
+      expect(await sub(id)).toMatchObject({
+        accessRevokedAt: expect.any(Date),
+        providerCancelRequestedAt: expect.any(Date),
+      });
+      const [audit] = await db
+        .select()
+        .from(auditLog)
+        .where(and(eq(auditLog.action, "billing.access_revoked"), eq(auditLog.target, `user:${userId}`)))
+        .orderBy(desc(auditLog.at))
+        .limit(1);
+      expect(audit.meta).toMatchObject({ via: "user_live_subscriptions", subscriptions: [(await sub(id)).id] });
+    });
+
     it("the webhook route cancels at the provider after the refund commits", async () => {
       const userId = await freshUser();
       const { id, pay } = await subscribeAndPay(userId);
