@@ -11,6 +11,10 @@ const assets = {
 };
 
 describe("G-IP-03 adapted figures marked original", () => {
+  it("has no baseline: adapted figures were redrawn as our own or credited (T-031)", () => {
+    expect(check.baseline).toBe(false);
+  });
+
   it("passes when only licensed figures say they are adapted", async () => {
     const ctx = virtualContext({
       ...assets,

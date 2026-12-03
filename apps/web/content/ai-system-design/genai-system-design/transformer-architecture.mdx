@@ -36,7 +36,7 @@ The transformer is the architecture behind GPT, Claude, Llama, BERT and almost e
 
 <AnimatedDiagram
   spec="animated/transformer/path-length"
-  caption="In a recurrent layer, information from the first token reaches the last after n − 1 steps; in self-attention every pair is one step apart. After Vaswani et al. (2017), Table 1 (maximum path length)."
+  caption="In a recurrent layer, information from the first token reaches the last after n − 1 steps; in self-attention every pair is one step apart. Path lengths as listed in Vaswani et al. (2017), Table 1."
 />
 
 **How to read it:** Follow the orange route. On the left, token 1 reaches token 6 through a chain of hidden states, each hop waiting for the last. On the right, one direct arc, and all arcs are computed at once.
@@ -68,25 +68,27 @@ Here is that path for "I love tea", from token to the vector the first layer rea
 
 4. **Scaling by the square root of the key size.** Dot products grow with the vector dimension. Without the scale, large scores push the softmax into a near one-hot shape where gradients vanish, so training stalls.
 
-Every attention block in the model runs the same five steps:
+Every attention block in the model runs the same arithmetic. Here it is on "I love tea", one table at a time:
 
 <AnimatedDiagram
   spec="animated/transformer/scaled-dot-product"
-  caption="Queries are compared with keys, the scores are scaled, optionally masked and turned into weights, and the weights mix the values. Adapted from Vaswani et al. (2017), Figure 2."
+  stepper
+  caption="Every query meets every key in one table; the table is divided by √d_k, each row becomes weights that sum to 1, and the weights mix the values. The decoder masks the future before the softmax."
 />
 
-**How to read it:** Read bottom up. Q and K meet in the first MatMul, one score per query-key pair; V joins only at the last MatMul. The mask sits before the softmax, so the surviving weights still sum to one. [Self-attention explained](/ai-system-design/genai-system-design/self-attention-explained) works it through with numbers.
+**How to read it:** Left to right. Q and K make one 3 × 3 table of scores, a row per token asking and a column per token answering; V joins only at the end. In the decoder the mask turns the scores above the diagonal into −∞ before the softmax, so the surviving weights still sum to one. [Self-attention explained](/ai-system-design/genai-system-design/self-attention-explained) works it through in more detail.
 
-**The numbers:** $d_k = 512 / 8 = 64$, so the Scale box divides every score by $\sqrt{64} = 8$.
+**The numbers:** $d_k = 512 / 8 = 64$, so every score is divided by $\sqrt{64} = 8$: the 20 that "love" gives itself becomes 2.5, and its row's softmax puts 0.67 on "love".
 
 5. **Multi-head attention.** Instead of one attention with full-size vectors, the model runs several smaller attention "heads" in parallel (8 in the original paper), each with its own projections. Different heads learn different relationships, such as syntax, coreference or position. Their outputs are concatenated and projected back.
 
 <AnimatedDiagram
   spec="animated/transformer/multi-head"
-  caption="Each of the 8 heads works on its own 64-wide slice, and Concat puts them back together at 512 wide. Adapted from Vaswani et al. (2017), Figure 2."
+  stepper
+  caption="Each of the 8 heads attends with its own 64-wide slice of the query, key and value; the head outputs are laid end to end at 512 wide and W_O mixes them."
 />
 
-**How to read it:** Each Linear is a stack because every head has its own projection, 512 in and 64 out. Concat lays the eight head outputs end to end and the last Linear mixes them.
+**How to read it:** Each projection is drawn as one 512-wide bar cut into eight numbered slices: slice i is head i's own 64-wide query, key or value, so the eight per-head projections together are one 512 × 512 matrix. The heads attend in parallel; their outputs are laid end to end and $W_O$ mixes them.
 
 **The numbers:** 8 × 64 = 512 after Concat. The four projections hold 4 × 512 × 512 = 1,048,576 weights per layer, with 8 heads or 1.
 
@@ -96,7 +98,7 @@ Below, the same network runs once for each of three tokens.
 
 <AnimatedDiagram
   spec="animated/transformer/feed-forward"
-  caption="The feed-forward network transforms each position on its own, with the same weights at every position. After Vaswani et al. (2017), §3.3."
+  caption="The feed-forward network transforms each position on its own, with the same weights at every position (Vaswani et al., 2017, §3.3)."
 />
 
 **How to read it:** Each column is one token, widened to 2,048 values and narrowed back to 512; the dashed links mean one set of weights serves all three. Empty cells are units ReLU zeroed (illustrative).
@@ -161,12 +163,12 @@ The last step turns one 512-value vector into a choice of next token.
 
 ## Architecture
 
-The figure below redraws the paper's architecture in colour, with the English sentence "I love tea" being translated to the German "Ich liebe Tee". Step through it from the bottom up.
+The figure below lays the whole model out as two lanes that read left to right: the encoder on top, the decoder underneath, and the output head running back along the bottom. It follows the English sentence "I love tea" being translated to the German "Ich liebe Tee". The facts follow the original paper ([Vaswani et al., 2017](https://arxiv.org/abs/1706.03762)); the layout is ours. Step through it in order.
 
 <AnimatedDiagram
   spec="animated/transformer/architecture"
   stepper
-  caption="The encoder reads the whole English sentence at once; the decoder reads it through cross-attention while predicting one German token at a time. Adapted from Vaswani et al. (2017), Figure 1."
+  caption="The encoder reads the whole English sentence at once; the decoder reads it through cross-attention while it predicts one German token at a time."
 />
 
 How a translation request flows through the original encoder-decoder design, matched to the figure's steps:
@@ -353,7 +355,7 @@ Self-attention does less work than a recurrent layer while n is below d (512 in 
 
 ## Further reading
 
-- [Attention Is All You Need (Vaswani et al., 2017)](https://arxiv.org/abs/1706.03762): Figure 1, §3, Tables 1 and 3, §5.
+- [Attention Is All You Need (Vaswani et al., 2017)](https://arxiv.org/abs/1706.03762): §3, Tables 1 and 3, §5.
 - [BERT: Pre-training of Deep Bidirectional Transformers (Devlin et al., 2018)](https://arxiv.org/abs/1810.04805)
 - [Language Models are Few-Shot Learners, GPT-3 (Brown et al., 2020)](https://arxiv.org/abs/2005.14165): Table 2.1.
 - [On Layer Normalization in the Transformer Architecture (Xiong et al., 2020)](https://arxiv.org/abs/2002.04745)

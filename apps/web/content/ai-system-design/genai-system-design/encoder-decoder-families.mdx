@@ -69,7 +69,7 @@ BERT trains one encoder on both objectives at once, then reuses it. For a task i
 <AnimatedDiagram
   spec="animated/transformer/bert-pretrain-finetune"
   stepper
-  caption="BERT pre-trains one encoder with two heads, masked-word prediction and next-sentence prediction, then fine-tunes all of its weights with a small new head on [CLS]. Adapted from Devlin et al. (2018), Figure 1."
+  caption="BERT pre-trains one encoder with two heads at once, masked-word prediction and next-sentence prediction, then fine-tunes all of its weights with a small new head on [CLS]."
 />
 
 <StepCards>
@@ -129,10 +129,11 @@ Fine-tuning keeps the input format and changes only the output layer.
 
 <AnimatedDiagram
   spec="animated/transformer/bert-input-embeddings"
-  caption="BERT adds three learned embeddings per token: what the token is, which sentence it belongs to, and where it sits. Adapted from Devlin et al. (2018), Figure 2."
+  stepper
+  caption="BERT builds each token's input from three table lookups added together: what the token is, which sentence it belongs to, and where it sits."
 />
 
-**How to read it:** Each column adds three vectors: token, segment, position. `[CLS]` and the first `[SEP]` belong to sentence A, the final `[SEP]` to B. In this second pair from the story, "scalding" splits into "scald" and "##ing", so 7 words and 3 special tokens fill positions 0 to 10.
+**How to read it:** The top row is the packed pair; follow "tea" down into three tables, one row from each, and add the rows. `[CLS]` and the first `[SEP]` belong to sentence A, the final `[SEP]` to B (Devlin et al., 2018, §3). In this second pair from the story, "scalding" splits into "scald" and "##ing", so 7 words and 3 special tokens fill positions 0 to 10.
 
 **The numbers:** the token table holds $30{,}000 \times 768 = 23{,}040{,}000$ values, about 21% of BERT-base; the position table $512 \times 768 = 393{,}216$; the segment table $2 \times 768 = 1{,}536$.
 

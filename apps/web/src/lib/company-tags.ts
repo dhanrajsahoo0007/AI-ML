@@ -32,7 +32,7 @@ const httpsUrl = z.string().refine((value) => {
 }, "must be an https URL");
 
 /** `reportedVia` on a YAML question or follow-up, or the `reportedVia` prop of `<InterviewQuestion>`. */
-export const reportedViaSchema = z
+const reportedViaSchema = z
   .array(z.strictObject({ title: z.string().trim().min(1, "title is required"), url: httpsUrl }))
   .min(1, "list at least one report, or leave reportedVia out");
 

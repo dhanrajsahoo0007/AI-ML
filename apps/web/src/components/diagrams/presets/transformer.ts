@@ -2,8 +2,10 @@
 // return layout shapes, so every figure keeps one colour legend and one set of proportions. Specs import from here
 // and never hard-code a tone for a component.
 //
-// The geometry of Figure 1 of "Attention Is All You Need" (Vaswani et al., 2017) lives in ARCH below: the hero spec
-// draws it at full size with labels, and miniMap() draws the same blocks small as a locator next to a zoomed panel.
+// The encoder-decoder overview is our own two-lane layout (LANES below): the encoder reads left to right on the top
+// lane, the decoder on the lane under it, and the output head runs back along the bottom. The hero spec
+// (transformer/architecture) draws it at full size with labels, and laneMap() draws the same boxes small as a
+// locator next to a zoomed panel.
 
 import type { LayoutShape, LayoutTone } from "../types";
 
@@ -11,7 +13,7 @@ type Point = [number, number];
 
 /** The fixed colour legend: a component keeps its tone in every Transformer diagram. */
 export const ROLE_TONE = {
-  // Components (Figure 1)
+  // Components
   embedding: "pink",
   position: "neutral",
   attention: "orange",
@@ -20,7 +22,7 @@ export const ROLE_TONE = {
   linear: "violet",
   softmax: "green",
   block: "neutral",
-  // Inside attention (Figure 2)
+  // Inside attention
   matmul: "violet",
   scale: "lime",
   mask: "pink",
@@ -211,43 +213,35 @@ export function residual(
   };
 }
 
-// ── Figure 1 geometry ─────────────────────────────────────────────────────────────────────────────────────────
+// ── The two-lane overview ─────────────────────────────────────────────────────────────────────────────────────
 
-/** Column centres and the bottom of both N× groups, in the hero's 780-wide viewBox. */
-export const ARCH = {
-  width: 780,
-  height: 844,
-  encX: 200,
-  decX: 575,
-  /** Bottom edge of both N× groups. */
-  groupBottom: 654,
-  /** y of the ⊕ that adds positional encoding, and of the embeddings below it. */
-  addY: 696,
-  embY: 736,
-  /** x of the vertical run of the residual lines: left of the encoder, right of the decoder. */
-  encResidualX: 90,
-  decResidualX: 668,
-  /** The encoder output runs up to bridgeTopY, across, down at bridgeX and into the decoder at crossY. */
-  bridgeX: 370,
-  bridgeTopY: 324,
-  crossY: 494,
-  encGroup: { x: 56, y: 362, w: 249 },
-  decGroup: { x: 430, y: 190, w: 250 },
+/** Canvas, lane rows and the shared box size of the overview (transformer/architecture). */
+export const LANES = {
+  width: 1000,
+  height: 470,
+  boxW: 96,
+  boxH: 50,
+  /** Top edge of the boxes in each lane. */
+  encY: 74,
+  decY: 254,
+  outY: 392,
+  /** y of the residual skips, under each lane's boxes. */
+  encSkipY: 136,
+  decSkipY: 316,
 } as const;
 
-/** Identifier of each part of Figure 1. */
-type ArchPart =
+/** Identifier of each box of the overview. */
+type LanePart =
   | "enc-emb"
-  | "enc-pe"
-  | "enc-add"
-  | "enc-mha"
+  | "enc-pos"
+  | "enc-attn"
   | "enc-norm1"
   | "enc-ffn"
   | "enc-norm2"
+  | "memory"
   | "dec-emb"
-  | "dec-pe"
-  | "dec-add"
-  | "dec-mmha"
+  | "dec-pos"
+  | "dec-attn"
   | "dec-norm1"
   | "dec-xattn"
   | "dec-norm2"
@@ -256,225 +250,219 @@ type ArchPart =
   | "linear"
   | "softmax";
 
-interface PartGeom {
-  id: ArchPart;
+interface LaneBox {
+  id: LanePart;
   role: Role;
-  /** Column centre; top edge; height. */
-  cx: number;
+  x: number;
   y: number;
-  h: number;
+  w?: number;
   label: string;
+  sub?: string;
 }
 
-const E = ARCH.encX;
-const D = ARCH.decX;
+/** Left edge of the n-th box in a lane (0 = the embedding). */
+const col = (n: number) => 120 + n * 106;
 
-/** Every block of Figure 1, bottom to top in reading order. */
-const PARTS: PartGeom[] = [
-  { id: "enc-emb", role: "embedding", cx: E, y: ARCH.embY, h: BLOCK_H, label: "Input\nEmbedding" },
-  { id: "enc-mha", role: "attention", cx: E, y: 572, h: BLOCK_H, label: "Multi-Head\nAttention" },
-  { id: "enc-norm1", role: "norm", cx: E, y: 512, h: THIN_H, label: "Add & Norm" },
-  { id: "enc-ffn", role: "ffn", cx: E, y: 438, h: BLOCK_H, label: "Feed\nForward" },
-  { id: "enc-norm2", role: "norm", cx: E, y: 386, h: THIN_H, label: "Add & Norm" },
-  { id: "dec-emb", role: "embedding", cx: D, y: ARCH.embY, h: BLOCK_H, label: "Output\nEmbedding" },
-  { id: "dec-mmha", role: "attention", cx: D, y: 568, h: 52, label: "Masked\nMulti-Head\nAttention" },
-  { id: "dec-norm1", role: "norm", cx: D, y: 512, h: THIN_H, label: "Add & Norm" },
-  { id: "dec-xattn", role: "attention", cx: D, y: 404, h: BLOCK_H, label: "Multi-Head\nAttention" },
-  { id: "dec-norm2", role: "norm", cx: D, y: 350, h: THIN_H, label: "Add & Norm" },
-  { id: "dec-ffn", role: "ffn", cx: D, y: 276, h: BLOCK_H, label: "Feed\nForward" },
-  { id: "dec-norm3", role: "norm", cx: D, y: 216, h: THIN_H, label: "Add & Norm" },
-  { id: "linear", role: "linear", cx: D, y: 128, h: THIN_H, label: "Linear" },
-  { id: "softmax", role: "softmax", cx: D, y: 76, h: THIN_H, label: "Softmax" },
+/** Every box, lane by lane, in reading order. */
+const LANE_BOXES: LaneBox[] = [
+  { id: "enc-emb", role: "embedding", x: col(0), y: LANES.encY, label: "Embedding" },
+  { id: "enc-pos", role: "position", x: col(1), y: LANES.encY, label: "+ position" },
+  { id: "enc-attn", role: "attention", x: col(2), y: LANES.encY, label: "Self-\nattention" },
+  { id: "enc-norm1", role: "norm", x: col(3), y: LANES.encY, label: "Add & Norm" },
+  { id: "enc-ffn", role: "ffn", x: col(4), y: LANES.encY, label: "Feed-\nforward" },
+  { id: "enc-norm2", role: "norm", x: col(5), y: LANES.encY, label: "Add & Norm" },
+  {
+    id: "memory",
+    role: "block",
+    x: col(6) + 20,
+    y: LANES.encY,
+    w: 124,
+    label: "Encoder output",
+    sub: "one vector a token",
+  },
+  { id: "dec-emb", role: "embedding", x: col(0), y: LANES.decY, label: "Embedding" },
+  { id: "dec-pos", role: "position", x: col(1), y: LANES.decY, label: "+ position" },
+  { id: "dec-attn", role: "attention", x: col(2), y: LANES.decY, label: "Masked self-\nattention" },
+  { id: "dec-norm1", role: "norm", x: col(3), y: LANES.decY, label: "Add & Norm" },
+  { id: "dec-xattn", role: "attention", x: col(4), y: LANES.decY, label: "Cross-\nattention" },
+  { id: "dec-norm2", role: "norm", x: col(5), y: LANES.decY, label: "Add & Norm" },
+  { id: "dec-ffn", role: "ffn", x: col(6), y: LANES.decY, label: "Feed-\nforward" },
+  { id: "dec-norm3", role: "norm", x: col(7), y: LANES.decY, label: "Add & Norm" },
+  { id: "linear", role: "linear", x: col(7), y: LANES.outY, label: "Linear" },
+  { id: "softmax", role: "softmax", x: col(6), y: LANES.outY, label: "Softmax" },
 ];
 
-const geom = (id: ArchPart) => PARTS.find((p) => p.id === id)!;
-const top = (id: ArchPart) => geom(id).y;
-const bottom = (id: ArchPart) => geom(id).y + geom(id).h;
-const middle = (id: ArchPart) => geom(id).y + geom(id).h / 2;
+const laneBox = (id: LanePart) => LANE_BOXES.find((b) => b.id === id)!;
+const boxRight = (id: LanePart) => laneBox(id).x + (laneBox(id).w ?? LANES.boxW);
+const boxCentreX = (id: LanePart) => laneBox(id).x + (laneBox(id).w ?? LANES.boxW) / 2;
+const boxMiddleY = (id: LanePart) => laneBox(id).y + LANES.boxH / 2;
 
-/** Where the input fans out into the three attention inputs (Q, K, V), below each self-attention block. */
-const FAN_Y = 642;
-const FAN_DX = 45;
-/** y where a residual leaves the main line below each N× group. */
-const TAP_Y = 668;
+/** Each lane's repeated layer, drawn as a dotted frame. */
+const LANE_GROUPS = {
+  encoder: { x: col(2) - 12, y: LANES.encY - 40, right: boxRight("enc-norm2") + 12, bottom: LANES.encSkipY + 14 },
+  decoder: { x: col(2) - 12, y: LANES.decY - 40, right: boxRight("dec-norm3") + 12, bottom: LANES.decSkipY + 14 },
+} as const;
 
 /**
- * The full Figure 1: blocks, the two ⊕ adders with their positional-encoding circles, the main data path, residual
- * lines, the encoder output that feeds the decoder's cross-attention, and the two N× groups. Step numbers come from
- * `steps` (by shape id; default 1). Text annotations (inputs, outputs, captions) are left to the spec.
+ * The overview: every box, the arrows along each lane, a residual skip under each sub-layer, the encoder output
+ * dropping into the decoder's cross-attention, the output head running back along the bottom lane, and the two
+ * repeated-layer frames. Step numbers come from `steps` (by shape id; default 1). Input and output text is left to
+ * the spec.
  */
-export function architectureShapes(steps: Partial<Record<string, number>> = {}) {
+export function laneShapes(steps: Partial<Record<string, number>> = {}) {
   const at = (s: LayoutShape): LayoutShape => (steps[s.id] ? { ...s, step: steps[s.id] } : s);
-  const blocks = PARTS.map((p) => block(p.id, p.role, p.cx - BLOCK_W / 2, p.y, { h: p.h, label: p.label }));
-  const byId = new Map(blocks.map((b) => [b.id, b]));
-  const circle = (id: string, x: number, symbol: "plus" | "sine", w: number): LayoutShape => ({
-    id,
-    type: "circle",
-    x,
-    y: ARCH.addY,
-    w,
-    symbol,
-    tone: "neutral",
-    label: symbol === "plus" ? "Add" : "Positional encoding",
-  });
-  const arrow = (id: string, from: string, to: string): LayoutShape => ({ id, type: "arrow", x: 0, y: 0, from, to });
-  /** A free arrow (or plain line) from (x, y) by (w, h), with an optional label pill at its middle. */
-  const free = (id: string, x: number, y: number, w: number, h: number, head = true, label?: string): LayoutShape => ({
-    id,
+  const boxes = LANE_BOXES.map((b) =>
+    block(b.id, b.role, b.x, b.y, { w: b.w ?? LANES.boxW, h: LANES.boxH, label: b.label, sub: b.sub })
+  );
+  const arrow = (from: LanePart, to: LanePart, label?: string): LayoutShape => ({
+    id: `${from}>${to}`,
     type: "arrow",
-    x,
-    y,
-    w,
-    h,
-    head: head ? undefined : false,
+    x: 0,
+    y: 0,
+    from,
+    to,
     label,
   });
-  /** The input to a self-attention block: up from the ⊕, then a fan of three arrows (queries, keys, values). */
-  const fan = (pre: string, cx: number, add: string, target: ArchPart): LayoutShape[] => {
-    const rise = bottom(target) + 4 - FAN_Y;
-    return [
-      { id: `${pre}-trunk`, type: "arrow", x: cx, y: FAN_Y, w: 0, h: 0, from: add, head: false },
-      free(`${pre}-q`, cx, FAN_Y, -FAN_DX, rise),
-      free(`${pre}-k`, cx, FAN_Y, 0, rise),
-      free(`${pre}-v`, cx, FAN_Y, FAN_DX, rise),
-    ];
-  };
-
-  const shapes: LayoutShape[] = [
-    ...blocks,
-    circle("enc-add", E, "plus", 22),
-    circle("enc-pe", E - 75, "sine", 28),
-    circle("dec-add", D, "plus", 22),
-    circle("dec-pe", D + 75, "sine", 28),
-    // Encoder: embedding + position, self-attention, Add & Norm, feed-forward, Add & Norm.
-    arrow("enc-emb>add", "enc-emb", "enc-add"),
-    arrow("enc-pe>add", "enc-pe", "enc-add"),
-    ...fan("enc-in", E, "enc-add", "enc-mha"),
-    residual("enc-res1", [E, TAP_Y], byId.get("enc-norm1")!, ARCH.encResidualX),
-    arrow("enc-mha>norm1", "enc-mha", "enc-norm1"),
-    arrow("enc-norm1>ffn", "enc-norm1", "enc-ffn"),
-    residual("enc-res2", [E, (top("enc-norm1") + bottom("enc-ffn")) / 2], byId.get("enc-norm2")!, ARCH.encResidualX),
-    arrow("enc-ffn>norm2", "enc-ffn", "enc-norm2"),
-    // The encoder's output goes up, across and down into the decoder's cross-attention as keys and values.
-    {
-      id: "enc-out",
-      type: "path",
-      x: 0,
-      y: 0,
-      points: [
-        [E, top("enc-norm2") - 4],
-        [E, ARCH.bridgeTopY],
-        [ARCH.bridgeX, ARCH.bridgeTopY],
-        [ARCH.bridgeX, ARCH.crossY],
+  /**
+   * A residual skip: it leaves the main line just before `sub` (the sub-layer), runs under the lane and comes up into
+   * the left part of `norm`, where the input is added back to the sub-layer's output.
+   */
+  const skip = (id: string, sub: LanePart, norm: LanePart, skipY: number): LayoutShape => {
+    const x0 = laneBox(sub).x - 5;
+    const x1 = laneBox(norm).x + 26;
+    return {
+      id,
+      type: "arrow",
+      x: x0,
+      y: boxMiddleY(sub),
+      w: x1 - x0,
+      h: laneBox(norm).y + LANES.boxH + 2 - boxMiddleY(sub),
+      via: [
+        [x0, skipY],
+        [x1, skipY],
       ],
+      tone: "neutral",
+      dashed: true,
+    };
+  };
+  const shapes: LayoutShape[] = [
+    ...boxes,
+    arrow("enc-emb", "enc-pos"),
+    arrow("enc-pos", "enc-attn"),
+    arrow("enc-attn", "enc-norm1"),
+    arrow("enc-norm1", "enc-ffn"),
+    arrow("enc-ffn", "enc-norm2"),
+    arrow("enc-norm2", "memory"),
+    skip("enc-skip1", "enc-attn", "enc-norm1", LANES.encSkipY),
+    skip("enc-skip2", "enc-ffn", "enc-norm2", LANES.encSkipY),
+    arrow("dec-emb", "dec-pos"),
+    arrow("dec-pos", "dec-attn"),
+    arrow("dec-attn", "dec-norm1"),
+    arrow("dec-norm1", "dec-xattn"),
+    arrow("dec-xattn", "dec-norm2"),
+    arrow("dec-norm2", "dec-ffn"),
+    arrow("dec-ffn", "dec-norm3"),
+    skip("dec-skip1", "dec-attn", "dec-norm1", LANES.decSkipY),
+    skip("dec-skip2", "dec-xattn", "dec-norm2", LANES.decSkipY),
+    skip("dec-skip3", "dec-ffn", "dec-norm3", LANES.decSkipY),
+    // The encoder output is read by the cross-attention of every decoder layer, as its keys and values.
+    {
+      id: "memory>dec-xattn",
+      type: "arrow",
+      x: boxCentreX("memory"),
+      y: LANES.encY + LANES.boxH,
+      to: "dec-xattn",
+      via: [
+        [boxCentreX("memory"), 190],
+        [boxCentreX("dec-xattn"), 190],
+      ],
+      label: "keys and values",
     },
-    free("enc-out-kv", ARCH.bridgeX, ARCH.crossY, D - 15 - ARCH.bridgeX, 0, false, "K, V"),
-    free("enc-out-k", D - FAN_DX, ARCH.crossY, 0, bottom("dec-xattn") + 4 - ARCH.crossY),
-    free("enc-out-v", D - 15, ARCH.crossY, 0, bottom("dec-xattn") + 4 - ARCH.crossY),
-    // Decoder: embedding + position, masked self-attention, Add & Norm, cross-attention, Add & Norm, FFN, Add & Norm.
-    arrow("dec-emb>add", "dec-emb", "dec-add"),
-    arrow("dec-pe>add", "dec-pe", "dec-add"),
-    ...fan("dec-in", D, "dec-add", "dec-mmha"),
-    residual("dec-res1", [D, TAP_Y], byId.get("dec-norm1")!, ARCH.decResidualX),
-    arrow("dec-mmha>norm1", "dec-mmha", "dec-norm1"),
-    // Queries come up from the decoder's own Add & Norm.
-    free("dec-q", D + FAN_DX, top("dec-norm1") - 4, 0, bottom("dec-xattn") + 8 - top("dec-norm1"), true, "Q"),
-    residual("dec-res2", [D + FAN_DX, top("dec-norm1") - 12], byId.get("dec-norm2")!, ARCH.decResidualX),
-    arrow("dec-xattn>norm2", "dec-xattn", "dec-norm2"),
-    arrow("dec-norm2>ffn", "dec-norm2", "dec-ffn"),
-    residual("dec-res3", [D, (top("dec-norm2") + bottom("dec-ffn")) / 2], byId.get("dec-norm3")!, ARCH.decResidualX),
-    arrow("dec-ffn>norm3", "dec-ffn", "dec-norm3"),
-    arrow("dec-norm3>linear", "dec-norm3", "linear"),
-    arrow("linear>softmax", "linear", "softmax"),
+    // The last decoder layer's output turns down into the head, which runs back to the left.
+    arrow("dec-norm3", "linear"),
+    arrow("linear", "softmax"),
   ];
+  const g = LANE_GROUPS;
   const groups = [
     {
       id: "encoder",
-      title: "Encoder × 6",
+      title: "Encoder layer, × 6",
       tone: ROLE_TONE.block,
-      ...ARCH.encGroup,
-      h: ARCH.groupBottom - ARCH.encGroup.y,
+      x: g.encoder.x,
+      y: g.encoder.y,
+      w: g.encoder.right - g.encoder.x,
+      h: g.encoder.bottom - g.encoder.y,
     },
     {
       id: "decoder",
-      title: "Decoder × 6",
+      title: "Decoder layer, × 6",
       tone: ROLE_TONE.block,
-      ...ARCH.decGroup,
-      h: ARCH.groupBottom - ARCH.decGroup.y,
+      x: g.decoder.x,
+      y: g.decoder.y,
+      w: g.decoder.right - g.decoder.x,
+      h: g.decoder.bottom - g.decoder.y,
     },
   ];
   return { shapes: shapes.map(at), groups };
 }
 
-/** Vertical middle of a Figure 1 part, for specs that place text beside it. */
-export const partMiddle = (id: ArchPart) => middle(id);
+/** Left edge, right edge and vertical middle of an overview box, for specs that place text beside it. */
+export const laneBoxEdges = (id: LanePart) => ({ left: laneBox(id).x, right: boxRight(id), middle: boxMiddleY(id) });
 
 /**
- * A small, unlabelled copy of Figure 1 with its top-left at (x, y) and the given width: the "you are here" locator
- * next to a zoomed panel. The parts in `ring` are drawn solid with a pulsing ring.
+ * A small, unlabelled copy of the two-lane overview with its top-left at (x, y) and the given width: the "you are
+ * here" locator next to a zoomed panel. The parts in `ring` are drawn solid with a pulsing ring.
  */
-export function miniMap(
+export function laneMap(
   id: string,
   x: number,
   y: number,
-  opts: { width?: number; ring?: ArchPart[]; step?: number } = {}
+  opts: { width?: number; ring?: LanePart[]; step?: number } = {}
 ): LayoutShape[] {
-  // Crop to the blocks: from the encoder group's left edge to the decoder's right, Softmax to the embeddings.
-  const cropX = ARCH.encGroup.x;
-  const cropY = top("softmax");
-  const s = (opts.width ?? 150) / (ARCH.decGroup.x + ARCH.decGroup.w - cropX);
-  const px = (v: number) => Math.round((x + (v - cropX) * s) * 10) / 10;
-  const py = (v: number) => Math.round((y + (v - cropY) * s) * 10) / 10;
-  const line = (name: string, points: Point[], dashed = false): LayoutShape => ({
+  // Crop to the boxes: from the embeddings to the right-most box, the top of the encoder lane to the head.
+  const cropX = col(0);
+  const cropY = LANES.encY;
+  const right = Math.max(...LANE_BOXES.map((b) => b.x + (b.w ?? LANES.boxW)));
+  const s = (opts.width ?? 150) / (right - cropX);
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  const px = (v: number) => r1(x + (v - cropX) * s);
+  const py = (v: number) => r1(y + (v - cropY) * s);
+  const line = (name: string, points: Point[]): LayoutShape => ({
     id: `${id}-${name}`,
     type: "path",
     x: 0,
     y: 0,
     points: points.map(([a, b]) => [px(a), py(b)]),
-    dashed: dashed || undefined,
     step: opts.step,
   });
-  const frame = (name: string, g: { x: number; y: number; w: number }): LayoutShape =>
-    line(
-      name,
-      [
-        [g.x, g.y],
-        [g.x + g.w, g.y],
-        [g.x + g.w, ARCH.groupBottom],
-        [g.x, ARCH.groupBottom],
-        [g.x, g.y],
-      ],
-      true
-    );
   const ring = new Set(opts.ring ?? []);
   return [
-    frame("enc-frame", ARCH.encGroup),
-    frame("dec-frame", ARCH.decGroup),
     line("enc-line", [
-      [E, middle("enc-emb")],
-      [E, middle("enc-norm2")],
+      [boxCentreX("enc-emb"), boxMiddleY("enc-emb")],
+      [boxCentreX("memory"), boxMiddleY("memory")],
     ]),
     line("dec-line", [
-      [D, middle("dec-emb")],
-      [D, middle("softmax")],
+      [boxCentreX("dec-emb"), boxMiddleY("dec-emb")],
+      [boxCentreX("dec-norm3"), boxMiddleY("dec-norm3")],
+      [boxCentreX("linear"), boxMiddleY("linear")],
+      [boxCentreX("softmax"), boxMiddleY("softmax")],
     ]),
-    line("bridge", [
-      [E, middle("enc-norm2")],
-      [E, ARCH.bridgeTopY],
-      [ARCH.bridgeX, ARCH.bridgeTopY],
-      [ARCH.bridgeX, ARCH.crossY],
-      [D, ARCH.crossY],
+    line("memory-line", [
+      [boxCentreX("memory"), boxMiddleY("memory")],
+      [boxCentreX("memory"), 190],
+      [boxCentreX("dec-xattn"), 190],
+      [boxCentreX("dec-xattn"), boxMiddleY("dec-xattn")],
     ]),
-    ...PARTS.map((p): LayoutShape => ({
-      id: `${id}-${p.id}`,
+    ...LANE_BOXES.map((b): LayoutShape => ({
+      id: `${id}-${b.id}`,
       type: "box",
-      x: px(p.cx - BLOCK_W / 2),
-      y: py(p.y),
-      w: Math.round(BLOCK_W * s * 10) / 10,
-      h: Math.round(p.h * s * 10) / 10,
-      tone: ROLE_TONE[p.role],
+      x: px(b.x),
+      y: py(b.y),
+      w: r1((b.w ?? LANES.boxW) * s),
+      h: r1(LANES.boxH * s),
+      tone: ROLE_TONE[b.role],
       fill: "pastel",
-      highlight: ring.has(p.id) || undefined,
+      highlight: ring.has(b.id) || undefined,
       step: opts.step,
     })),
   ];

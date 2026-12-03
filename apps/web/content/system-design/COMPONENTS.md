@@ -1097,9 +1097,11 @@ Arrow fields:
 group appears once any box, cell, circle or text inside it does.
 
 Transformer figures build their shapes with the helpers in `src/components/diagrams/presets/transformer.ts`
-(`block`, `vector`, `matrix`, `residual`, `architectureShapes`, `miniMap`) instead of writing coordinates and tones by
-hand, so every figure keeps the same legend and proportions. `assets/diagrams/animated/transformer/architecture.ts` is
-the reference spec.
+(`block`, `vector`, `matrix`, `residual`, `laneShapes`, `laneMap`) instead of writing coordinates and tones by
+hand, so every figure keeps the same legend and proportions. `laneShapes` draws our two-lane encoder-decoder overview
+(`assets/diagrams/animated/transformer/architecture.ts`, the reference spec) and `laneMap` its small locator. Lay
+figures out from our own teaching story: do not redraw a paper's figure layout, even in our colours; cite the paper
+in the page text instead.
 
 RAG figures (`assets/diagrams/animated/rag/`) build theirs with `src/components/diagrams/presets/rag.ts`: the legend
 `RAG_TONE`, the running example (the Brightpost help centre: `CORPUS`, `QUESTIONS`, `RESULTS`, `METRICS`, `TOP_K`,

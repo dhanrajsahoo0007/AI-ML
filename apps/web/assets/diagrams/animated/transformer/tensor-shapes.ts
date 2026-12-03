@@ -1,8 +1,8 @@
 import type { LayoutShape, LayoutSpec } from "@/components/diagrams/types";
 import { ROLE_TONE } from "@/components/diagrams/presets/transformer";
 
-// The tensor shapes of the worked example, stage by stage, from the bottom up like Figure 1 of "Attention Is All You
-// Need" (Vaswani et al., 2017). The decoder input is "<s> Ich liebe" (3 tokens), so every tensor has 3 rows, one per
+// The tensor shapes of the worked example, stage by stage, from the bottom up (the facts follow "Attention Is All You
+// Need", Vaswani et al., 2017). The decoder input is "<s> Ich liebe" (3 tokens), so every tensor has 3 rows, one per
 // position; only the width changes. Shown for one attention sub-layer and one feed-forward sub-layer of a decoder
 // layer; the decoder's cross-attention has the same shapes, and the layer repeats 6 times.
 //

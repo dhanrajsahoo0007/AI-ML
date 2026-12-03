@@ -1,17 +1,18 @@
 title: The Transformer, encoder and decoder
 alt: >-
-  The Transformer drawn as two columns that read from the bottom up. On the left, the encoder: the English inputs
-  "I love tea" pass through a pink input embedding, positional encoding is added at a plus sign, and the result
-  enters a block repeated six times that holds orange multi-head self-attention, a yellow-green Add and Norm, a blue
-  feed-forward layer and a second Add and Norm, with a residual line around each sub-layer. On the right, the
-  decoder: the target so far, "<s> Ich liebe", passes through a pink output embedding with positional encoding into a
-  block repeated six times that holds masked multi-head attention, Add and Norm, multi-head cross-attention, Add and
-  Norm, feed-forward and Add and Norm. The encoder's output runs across into the cross-attention as keys and values,
-  while the queries come from the decoder. Above the decoder, a lavender linear layer and a green softmax give the
-  output probabilities, with "Tee" as the next token.
+  The Transformer drawn as two lanes that read left to right, built in ten steps on the translation of "I love tea"
+  into German. Top lane, the encoder: the English words pass through a pink embedding and a grey "+ position" box into
+  a dotted frame marked "Encoder layer, × 6" that holds orange self-attention, yellow-green Add and Norm, blue feed-
+  forward and a second Add and Norm; a dashed skip line runs under each sub-layer into its Add and Norm. The lane ends
+  in a grey box, encoder output, one vector a token. Lower lane, the decoder: the German so far, "<s> Ich liebe",
+  passes through an embedding and "+ position" into a frame marked "Decoder layer, × 6" that holds masked self-
+  attention, Add and Norm, cross-attention, Add and Norm, feed-forward and Add and Norm, each with a dashed skip. An
+  arrow labelled "keys and values" drops from the encoder output into the cross-attention. From the last Add and Norm
+  the path turns down into a lavender Linear and runs back left to a green Softmax and the next token, "Tee", with
+  probability 0.62.
 caption: >-
-  The encoder reads the whole English sentence at once; the decoder reads it through cross-attention while predicting
-  one German token at a time. Adapted from Vaswani et al. (2017), Figure 1.
+  The encoder reads the whole English sentence at once; the decoder reads it through cross-attention while it predicts
+  one German token at a time.
 tags: [transformer, attention, encoder-decoder, genai]
-source: vaswani-2017-attention
+source: original
 created: 2026-11-15

@@ -1,14 +1,14 @@
 title: Multi-head attention
 alt: >-
-  Multi-head attention, read from the bottom up. Values V (lavender), keys K (teal) and queries Q (blue), each a
-  512-wide vector per token, enter three lavender Linear blocks. Each Linear is drawn as a stack of offset copies
-  because there is one projection per head; each copy maps 512 numbers to 64. The 64-wide queries, keys and values go
-  up into an orange Scaled Dot-Product Attention block, also drawn as a stack and marked "× 8 heads": the eight heads
-  attend in parallel. Their eight 64-wide outputs are joined in a yellow-green Concat block, 8 × 64 = 512, and a last
-  lavender Linear maps 512 to 512 to give the output, MultiHead(Q, K, V). Notes on the right repeat the sizes in words.
+  Multi-head attention for one token, "love", read left to right in four steps. Its 512-wide vector goes through three
+  lavender projections, W_Q, W_K and W_V, each 512 to 512. Each result is drawn as a bar of eight numbered 64-wide
+  slices: a blue query bar, a teal key bar and a lavender value bar. Arrows lead from the bars into an orange dotted
+  frame of eight heads, head 1 to head 8, each 64 to 64; a note says head 1 takes slice 1 of each bar, head 2 slice 2,
+  and so on. The eight head outputs are laid end to end in one bar of eight slices, 8 times 64 is 512, and a lavender
+  W_O, 512 to 512, mixes them into one 512-wide output.
 caption: >-
-  Each of the 8 heads works on its own 64-wide slice, and Concat puts them back together at 512 wide. Adapted from
-  Vaswani et al. (2017), Figure 2.
+  Each of the 8 heads attends with its own 64-wide slice of the query, key and value; the head outputs are laid end to
+  end at 512 wide and W_O mixes them.
 tags: [transformer, attention, multi-head, genai]
-source: vaswani-2017-attention
+source: original
 created: 2026-11-15
