@@ -76,6 +76,7 @@ const SYSTEM_ROUTES = new Set([
   "legal",
   "contact",
   "security",
+  "accessibility",
   "auth",
   "login",
 ]);

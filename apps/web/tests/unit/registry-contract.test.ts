@@ -19,6 +19,7 @@ const SYSTEM_ROUTES = new Set([
   "checkout",
   "contact",
   "security",
+  "accessibility",
   "legal",
   "api",
   "account",
