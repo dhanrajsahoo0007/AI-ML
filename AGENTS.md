@@ -167,7 +167,8 @@ only). Build outputs (src/generated/, .build-cache/, public/\_a/) are gitignored
 AGENTS.md · CLAUDE.md (@AGENTS.md) · README.md · knip.ts · .claude/skills/
 .github/workflows/      ci.yml (checks, two build profiles, E2E with Postgres, visual, a11y, leak, size,
                         Lighthouse, gitleaks, semgrep, osv), deploy.yml, preview.yml (unprivileged PR build) +
-                        preview-deploy.yml (trusted workflow_run upload), newsletter-send.yml (main only)
+                        preview-deploy.yml (trusted workflow_run upload), newsletter-send.yml (main only),
+                        migrate.yml, backup-nightly.yml, mirror-weekly.yml (manual / scheduled, main only)
 apps/web/
   content/              sections.yaml, features.yaml, one folder per section, question-bank, companies, pages
   assets/               asset library (brand, images, diagrams, logos, icons, og, downloads, LICENSES.yaml)
@@ -247,8 +248,30 @@ runs it.
 - **Neon outage:** content pages, middleware and the paywall gate keep working (no database). Sign-in, account,
   progress and newsletter APIs return 5xx; Pro readers keep access until their `tts_ent` expires (≤ 15 min) and
   then see previews until the refresh endpoint can read the database again. Watch Neon status; no action in code.
-- **Restore from backup:** Neon point-in-time restore into a new branch, verify with the smoke suite against it,
-  then point Hyperdrive at it (owner, in the Neon and Cloudflare consoles). Never restore over production in place.
+- **Restore from backup:** first choice, Neon point-in-time restore (or a `pre-migrate-*` snapshot branch) into a
+  new branch, verify with the smoke suite against it, then point Hyperdrive at it (owner, in the Neon and Cloudflare
+  consoles). If Neon itself is lost: restore the newest R2 dump into a new database with
+  `scripts/restore-drill.sh --key <age key file> --target <new database URL> --confirm-host <its host>`, then point
+  Hyperdrive at it. Never restore over production in place.
+- **Backups (owner setup, once):** `.github/workflows/backup-nightly.yml` dumps production nightly (pg_dump 17,
+  custom format), encrypts it with age and uploads it to R2: 30 daily and 12 monthly copies. Until it is set up it
+  skips with a notice. (1) `age-keygen -o tts-backup.key` on your own machine; keep the file offline (password
+  manager plus one paper or USB copy); its `age1…` public line goes into the variable `BACKUP_AGE_PUBLIC_KEY`.
+  (2) Create a private R2 bucket only for backups and an R2 API token with Object Read & Write on that bucket:
+  secrets `BACKUP_R2_ACCESS_KEY_ID`, `BACKUP_R2_SECRET_ACCESS_KEY`; variables `BACKUP_R2_BUCKET`,
+  `BACKUP_R2_ENDPOINT` (`https://<account id>.r2.cloudflarestorage.com`). (3) Give the `backup` role of
+  `apps/web/src/server/db/sql/roles.sql` a password and put its direct URL into the secret `BACKUP_DATABASE_URL`.
+  All six go into the `production` environment, or into an environment `backup` (main only, no reviewers) with the
+  repository variable `BACKUP_ENVIRONMENT=backup` if production has required reviewers. A failed night opens the
+  issue "Backup failed".
+- **Restore drill (quarterly, `governance/calendar.yaml`):** start an empty scratch Postgres 17 (local Docker is
+  fine), export the four `BACKUP_R2_*` values, run `scripts/restore-drill.sh --key tts-backup.key --target <scratch
+URL>`; it refuses a non-empty database or an unconfirmed remote host. Log the result in
+  `governance/incident-log.md` and set `lastDone` of `restore-drill`.
+- **Repository mirror:** `.github/workflows/mirror-weekly.yml` pushes every branch and tag to a second private
+  remote on another account or host. Owner: create the empty private repository, set the variable
+  `MIRROR_REPO_URL` (https, no credentials) and the secret `MIRROR_TOKEN` (push access to that repository only).
+  Skips with a notice until both exist.
 - **Secret rotation (`tts_ent`):** values are `<kid>:<base64url 32+ bytes>`. Put the current value into
   `ENTITLEMENT_SECRET_PREVIOUS`, a new kid and key into `ENTITLEMENT_SECRET`, wait ≥ 17 minutes (15 min lifetime +
   2 min skew), then delete `ENTITLEMENT_SECRET_PREVIOUS`. Nobody is signed out. Rotating `BETTER_AUTH_SECRET` signs
@@ -325,6 +348,6 @@ as data in `governance/` (registers such as `governance/vendors.yaml`, `governan
   fix the cause, replay from the provider dashboard, let reconciliation correct drift) and **Dodo outage** (existing
   Pro access is unaffected because `tts_ent` refresh reads our database; checkout shows "try again later"; `on_hold`
   subscriptions keep a 7-day grace; switch `BILLING_PRIMARY` to the standby once one exists).
-- `/admin` dashboards; nightly `pg_dump` backup workflow and restore drill; DSA stage C judge; newsletter Turnstile,
+- `/admin` dashboards; DSA stage C judge; newsletter Turnstile,
   Postgres store, bounce webhooks; `eslint-plugin-boundaries`; R2 + regional cache; creating
   the Hyperdrive configs and Analytics Engine datasets (owner; the code already reads both bindings when present).

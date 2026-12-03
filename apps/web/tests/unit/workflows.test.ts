@@ -120,6 +120,63 @@ describe("migrate: manual, confirmed, production only from main (T-050)", () => 
   });
 });
 
+describe("backup-nightly: encrypted dump, main only, skips until configured (T-051)", () => {
+  const file = "backup-nightly.yml";
+
+  it("runs on its schedule or by hand, from main only, in an environment", () => {
+    const wf = load(file) as Workflow & { permissions?: unknown };
+    expect(Object.keys(wf.on).sort()).toEqual(["schedule", "workflow_dispatch"]);
+    expect(wf.permissions).toEqual({ contents: "read" });
+    expect(wf.jobs.refuse?.if).toBe("github.ref != 'refs/heads/main'");
+    const job = wf.jobs.backup!;
+    expect(job.if).toBe("github.ref == 'refs/heads/main'");
+    expect(job.environment).toBe("${{ vars.BACKUP_ENVIRONMENT || 'production' }}");
+    // Only the failure reporter may write, and only issues.
+    expect(wf.jobs["report-failure"]?.permissions).toEqual({ issues: "write" });
+    expect(wf.jobs["report-failure"]?.environment).toBeUndefined();
+  });
+
+  it("dumps with the digest-pinned Postgres 17 image, encrypts with age to a public key, then uploads", () => {
+    const text = raw(file);
+    expect(text).toMatch(/PG_IMAGE: postgres:17-alpine@sha256:[0-9a-f]{64}/);
+    expect(text).toContain("pg_dump --format=custom");
+    expect(text).toContain('age --encrypt --recipient "$BACKUP_AGE_PUBLIC_KEY"');
+    expect(text).toContain("BACKUP_AGE_PUBLIC_KEY: ${{ vars.BACKUP_AGE_PUBLIC_KEY }}");
+    expect(text).not.toMatch(/secrets\.BACKUP_AGE/);
+    expect(text.indexOf("age --encrypt")).toBeLessThan(text.indexOf("s3 s3 cp"));
+    // The database URL never appears on a docker command line.
+    expect(text).toContain("docker run --rm -e BACKUP_DATABASE_URL ");
+    expect(text).toMatch(/KEEP_DAILY: "30"/);
+    expect(text).toMatch(/KEEP_MONTHLY: "12"/);
+  });
+
+  it("skips with a notice when nothing is set and fails when only part is", () => {
+    const check = load(file).jobs.backup!.steps![0]!.run!;
+    expect(check).toContain("::notice title=Backup skipped::");
+    expect(check).toContain("::error title=Backup misconfigured::");
+    for (const step of load(file).jobs.backup!.steps!.slice(1)) {
+      if (step.run?.includes("rm -rf")) continue;
+      expect((step as Step & { if?: string }).if).toBe("steps.config.outputs.ready == 'true'");
+    }
+  });
+});
+
+describe("mirror-weekly pushes to a second remote only when configured (T-051)", () => {
+  const file = "mirror-weekly.yml";
+
+  it("reads code only, runs from main, and keeps the token out of URLs", () => {
+    const wf = load(file) as Workflow & { permissions?: unknown };
+    expect(Object.keys(wf.on).sort()).toEqual(["schedule", "workflow_dispatch"]);
+    expect(wf.permissions).toEqual({ contents: "read" });
+    expect(wf.jobs.mirror?.if).toBe("github.ref == 'refs/heads/main'");
+    const text = raw(file);
+    expect(text).toContain("::notice title=Mirror skipped::");
+    expect(text).toContain("http.extraheader");
+    expect(text).not.toMatch(/https:\/\/[^\s"']*\$\{?[A-Z_]*TOKEN/);
+    expect(text).toContain("'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*'");
+  });
+});
+
 describe("governance-weekly writes one issue and nothing else", () => {
   const file = "governance-weekly.yml";
   const wf = () => load(file) as Workflow & { permissions?: unknown };

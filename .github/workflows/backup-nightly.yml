@@ -1,0 +1,213 @@
+name: Backup nightly
+
+# Nightly encrypted backup of the production database (governance plan T-051, finding A4):
+#
+#   pg_dump 17 (custom format, from the digest-pinned postgres image) → pg_restore --list sanity check → encrypt with
+#   age to BACKUP_AGE_PUBLIC_KEY → upload to R2 over the S3 API as daily/<YYYY-MM-DD>.dump.age (and
+#   monthly/<YYYY-MM>.dump.age, the first backup of each month) → keep the newest 30 daily and 12 monthly objects.
+#
+# Only the owner can decrypt: the age private key stays offline with the owner and never enters GitHub. Restore with
+# scripts/restore-drill.sh (quarterly drill, governance/calendar.yaml `restore-drill`).
+#
+# Skips with a notice while none of the settings below exist; fails when only some do, and on any error (a failed
+# run also opens or updates the issue "Backup failed"). Only from `main`: scheduled runs use the default branch.
+#
+# Settings (names only), in the GitHub environment named by the repository variable BACKUP_ENVIRONMENT, default
+# `production`. If `production` has required reviewers, every night would wait for an approval: then create an
+# environment `backup` (deployment branches: main, no reviewers), put these there and set BACKUP_ENVIRONMENT=backup.
+#   BACKUP_DATABASE_URL           secret    direct (unpooled) Neon URL of the read-only `backup` role
+#                                           (apps/web/src/server/db/sql/roles.sql), sslmode=require
+#   BACKUP_R2_ACCESS_KEY_ID       secret    R2 API token (Object Read & Write, this bucket only)
+#   BACKUP_R2_SECRET_ACCESS_KEY   secret
+#   BACKUP_R2_ENDPOINT            variable  https://<account id>.r2.cloudflarestorage.com
+#   BACKUP_R2_BUCKET              variable  the dedicated bucket (private, no public access, not the site's cache)
+#   BACKUP_AGE_PUBLIC_KEY         variable  the owner's age recipient, `age1…` (public, so a variable)
+
+on:
+  schedule:
+    # 02:41 UTC every day (off the hour, when scheduled runs queue less).
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup-nightly
+  cancel-in-progress: false
+
+env:
+  # pg_dump must be at least the server's major version (Neon Postgres 17). Same image as the CI services.
+  PG_IMAGE: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+  KEEP_DAILY: "30"
+  KEEP_MONTHLY: "12"
+
+jobs:
+  refuse:
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: |
+          echo "::error::Backups run only from main (this run is on ${GITHUB_REF})."
+          exit 1
+
+  backup:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: ${{ vars.BACKUP_ENVIRONMENT || 'production' }}
+    env:
+      BACKUP_R2_ENDPOINT: ${{ vars.BACKUP_R2_ENDPOINT }}
+      BACKUP_R2_BUCKET: ${{ vars.BACKUP_R2_BUCKET }}
+      BACKUP_AGE_PUBLIC_KEY: ${{ vars.BACKUP_AGE_PUBLIC_KEY }}
+      AWS_DEFAULT_REGION: auto
+      # R2 rejects the default checksum headers of recent AWS CLI versions on some operations.
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    steps:
+      - name: Check the backup settings
+        id: config
+        env:
+          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          BACKUP_R2_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          BACKUP_R2_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in BACKUP_DATABASE_URL BACKUP_R2_ACCESS_KEY_ID BACKUP_R2_SECRET_ACCESS_KEY \
+            BACKUP_R2_ENDPOINT BACKUP_R2_BUCKET BACKUP_AGE_PUBLIC_KEY; do
+            [ -n "${!name}" ] || missing+=("$name")
+          done
+          if [ "${#missing[@]}" = 6 ]; then
+            echo "::notice title=Backup skipped::No backup settings exist yet (BACKUP_DATABASE_URL, BACKUP_R2_*, BACKUP_AGE_PUBLIC_KEY; see the header of backup-nightly.yml). Nothing was backed up."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=Backup misconfigured::Missing: ${missing[*]}"
+            exit 1
+          fi
+          case "$BACKUP_AGE_PUBLIC_KEY" in
+            age1*) ;;
+            *) echo "::error::BACKUP_AGE_PUBLIC_KEY must be an age recipient (age1…), never a private key."; exit 1 ;;
+          esac
+          case "$BACKUP_R2_ENDPOINT" in
+            https://*.r2.cloudflarestorage.com) ;;
+            *) echo "::error::BACKUP_R2_ENDPOINT must be https://<account id>.r2.cloudflarestorage.com"; exit 1 ;;
+          esac
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install age
+        if: steps.config.outputs.ready == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age
+          age --version
+          aws --version
+
+      - name: Dump the database (pg_dump 17, custom format)
+        if: steps.config.outputs.ready == 'true'
+        env:
+          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/backup"
+          # The URL goes in through the environment, never on a command line.
+          docker run --rm -e BACKUP_DATABASE_URL -v "$RUNNER_TEMP/backup:/out" "$PG_IMAGE" \
+            sh -ec 'pg_dump --format=custom --compress=6 --no-password --file=/out/db.dump --dbname="$BACKUP_DATABASE_URL"
+                    pg_restore --list /out/db.dump > /out/toc.txt
+                    chmod 644 /out/db.dump /out/toc.txt'
+          tables=$(grep -c ' TABLE DATA ' "$RUNNER_TEMP/backup/toc.txt" || true)
+          size=$(stat -c %s "$RUNNER_TEMP/backup/db.dump")
+          echo "Dump: ${size} bytes, ${tables} table(s) with data"
+          if [ "$tables" -lt 1 ] || [ "$size" -lt 1024 ]; then
+            echo "::error::The dump looks empty (${size} bytes, ${tables} tables with data)."
+            exit 1
+          fi
+          grep -q '__drizzle_migrations' "$RUNNER_TEMP/backup/toc.txt" \
+            || echo "::warning::The dump has no drizzle.__drizzle_migrations: grant the backup role SELECT on the drizzle schema (re-run roles.sql)."
+
+      - name: Encrypt (age)
+        if: steps.config.outputs.ready == 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/backup"
+          age --encrypt --recipient "$BACKUP_AGE_PUBLIC_KEY" --output db.dump.age db.dump
+          shred -u db.dump 2>/dev/null || rm -f db.dump
+          [ -s db.dump.age ]
+
+      - name: Upload to R2 and prune
+        if: steps.config.outputs.ready == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          s3() { aws --endpoint-url "$BACKUP_R2_ENDPOINT" "$@"; }
+          file="$RUNNER_TEMP/backup/db.dump.age"
+          size=$(stat -c %s "$file")
+          day=$(date -u +%Y-%m-%d)
+          month=$(date -u +%Y-%m)
+          daily="daily/${day}.dump.age"
+          monthly="monthly/${month}.dump.age"
+
+          s3 s3 cp --only-show-errors "$file" "s3://${BACKUP_R2_BUCKET}/${daily}"
+          stored=$(s3 s3api head-object --bucket "$BACKUP_R2_BUCKET" --key "$daily" --query ContentLength --output text)
+          [ "$stored" = "$size" ] || { echo "::error::Uploaded ${daily} is ${stored} bytes, expected ${size}."; exit 1; }
+          echo "Uploaded ${daily} (${size} bytes)"
+
+          # The first successful backup of a month is also the monthly one.
+          if ! s3 s3api head-object --bucket "$BACKUP_R2_BUCKET" --key "$monthly" > /dev/null 2>&1; then
+            s3 s3 cp --only-show-errors "s3://${BACKUP_R2_BUCKET}/${daily}" "s3://${BACKUP_R2_BUCKET}/${monthly}"
+            echo "Copied to ${monthly}"
+          fi
+
+          # Prune: only keys this workflow writes (exact name patterns), newest kept. Names sort by date.
+          prune() {
+            local prefix="$1" pattern="$2" keep="$3"
+            s3 s3api list-objects-v2 --bucket "$BACKUP_R2_BUCKET" --prefix "$prefix" --query 'Contents[].Key' --output text \
+              | tr '\t' '\n' | grep -E "$pattern" | sort -r | tail -n "+$((keep + 1))" > "$RUNNER_TEMP/prune.txt" || true
+            while read -r key; do
+              [ -n "$key" ] || continue
+              s3 s3api delete-object --bucket "$BACKUP_R2_BUCKET" --key "$key" > /dev/null
+              echo "Pruned ${key}"
+            done < "$RUNNER_TEMP/prune.txt"
+          }
+          prune daily/ '^daily/[0-9]{4}-[0-9]{2}-[0-9]{2}\.dump\.age$' "$KEEP_DAILY"
+          prune monthly/ '^monthly/[0-9]{4}-[0-9]{2}\.dump\.age$' "$KEEP_MONTHLY"
+
+          {
+            echo "### Backup ${day}"
+            echo "- object: \`${daily}\` (${size} bytes, age-encrypted)"
+            echo "- kept: ${KEEP_DAILY} daily, ${KEEP_MONTHLY} monthly"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove local copies
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/backup"
+
+  # A failed backup must not go unnoticed: open (or comment on) the issue "Backup failed".
+  report-failure:
+    needs: backup
+    if: failure() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          body="The nightly database backup failed on $(date -u +%Y-%m-%d). Run: ${RUN_URL}"
+          number="$(gh issue list --state open --search 'in:title "Backup failed"' --json number,title \
+            --jq '[.[] | select(.title == "Backup failed")][0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "Backup failed" --body "$body"
+          fi
