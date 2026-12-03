@@ -10,6 +10,7 @@ const PAGES = [
   { name: "interviews index", url: "/interviews" },
   { name: "companies", url: "/companies" },
   { name: "article", url: "/ai-system-design/genai-system-design/advanced-rag" },
+  { name: "accessibility statement", url: "/accessibility" },
 ];
 
 // Known serious/critical violations, by URL and axe rule id. Keep empty when clean.
