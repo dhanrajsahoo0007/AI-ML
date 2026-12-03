@@ -105,25 +105,27 @@ export function furtherReadingLabel(refs: { url: string }[]) {
   return outcomeSchool ? "Further reading (Outcome School):" : "Further reading:";
 }
 
+/** The fields of a question that say which companies it is tagged with, and on what basis. */
+interface TaggedQuestion {
+  companies?: CompanyTag[];
+  source?: string;
+  reportedVia?: ReportLink[];
+  followUps?: FollowUpItem[];
+}
+
 /**
  * A question's own companies and those of its follow-ups, each once. With `basis` (a list of one basis, as on the
  * companies page), only the tags of that basis count, so "Reported at X" never lists a question for X when only a
  * representative follow-up is tagged with X.
  */
-function allCompanies(
-  q: Pick<InterviewQuestionProps, "companies" | "source" | "reportedVia" | "followUps">,
-  basis?: CompanyTagBasis
-) {
+function allCompanies(q: TaggedQuestion, basis?: CompanyTagBasis) {
   const bySlug = new Map<string, CompanyTag>();
   for (const c of companyTagsOf(q, basis)) bySlug.set(c.slug, c);
   return Array.from(bySlug.values());
 }
 
 /** Every company tag of a question and its follow-ups (of `basis` only, when given), repeats included. */
-function companyTagsOf(
-  q: Pick<InterviewQuestionProps, "companies" | "source" | "reportedVia" | "followUps">,
-  basis?: CompanyTagBasis
-): CompanyTag[] {
+function companyTagsOf(q: TaggedQuestion, basis?: CompanyTagBasis): CompanyTag[] {
   const tagged = [q, ...(q.followUps ?? [])].filter((x) => !basis || companyTagBasis(x) === basis);
   return tagged.flatMap((x) => x.companies ?? []);
 }
