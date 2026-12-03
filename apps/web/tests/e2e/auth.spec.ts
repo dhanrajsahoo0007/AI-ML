@@ -3,7 +3,7 @@ import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { dbE2E, loginAs, origin, reseed, SKIP_REASON, TEST_USERS } from "../fixtures/users";
 import { loadBuiltRoutes } from "./support/built-routes";
-import { builtAppEnv } from "./support/registry";
+import { builtAppEnv, buildSections, freeArticles } from "./support/registry";
 
 // @core sign-in (plan §8.3, §12.2, §12.3). The first two tests run against every build; the rest need the
 // database and the test-login provider (E2E_DB=1, see tests/fixtures/users.ts).
@@ -79,9 +79,13 @@ test.describe("test-login provider is absent from production @core", () => {
 
 test.describe("per-tab page completion and percentage progress @core", () => {
   test("marking a page complete updates X% progress for its tab while keeping other tabs at 0%", async ({ page }) => {
-    const target = "/ai-system-design/genai-system-design/anatomy-of-an-llm-application";
+    // A free article (the public preview of a premium one has no progress controls) and another `on` docs section.
+    const article = freeArticles().find((i) => i.status === "published") ?? freeArticles()[0];
+    const docs = buildSections().filter((s) => s.state === "on" && s.kind === "docs");
+    const section = docs.find((s) => s.key === article.section)!;
+    const other = docs.find((s) => s.key !== article.section)!;
 
-    await page.goto(target);
+    await page.goto(article.href);
     const actions = page.getByTestId("progress-actions");
     await expect(actions).toBeVisible();
     await expect(page.getByTestId("article-section-percent")).toContainText("0%");
@@ -90,15 +94,15 @@ test.describe("per-tab page completion and percentage progress @core", () => {
     await expect(actions.getByRole("button", { name: "Completed" })).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("article-completed-badge")).toBeVisible();
     await expect(page.getByTestId("article-section-percent")).not.toContainText("0% (0/");
-    await expect(page.getByTestId("sidebar-progress-ai-system-design")).toContainText("% completed");
+    await expect(page.getByTestId(`sidebar-progress-${section.key}`)).toContainText("% completed");
 
-    // Section index for ai-system-design shows the X% banner and Continue link.
-    await page.goto("/ai-system-design");
+    // The article's section index shows the X% banner and Continue link.
+    await page.goto(section.href);
     await expect(page.getByTestId("section-progress-banner")).toBeVisible();
     await expect(page.getByTestId("section-progress-percent")).toContainText("% completed");
 
-    // Another tab (genai-system-design) stays at 0% (isolated per tab).
-    await page.goto("/genai-system-design");
+    // Another tab stays at 0% (isolated per tab).
+    await page.goto(other.href);
     await expect(page.getByTestId("section-progress-percent")).toHaveText("0% completed");
   });
 });

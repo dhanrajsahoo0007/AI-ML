@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { freeArticles } from "./support/registry";
 import { TEMPLATE_PAGES } from "./support/templates";
 
 // Responsive & multi-display invariants (@core): verifies zero horizontal overflow, single-row desktop navigation,
@@ -131,7 +132,9 @@ test.describe("responsive layout invariants @core", () => {
 
   test("widening the desktop sidebar adapts the On-this-page rail cleanly", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto("/ai-system-design/genai-system-design/anatomy-of-an-llm-application");
+    // A free article: the public preview of a premium one (paywall on) has no On-this-page rail.
+    const article = freeArticles().find((i) => i.status === "published") ?? freeArticles()[0];
+    await page.goto(article.href);
 
     const desktopToc = page.locator("aside nav[aria-label='On this page']");
     await expect(desktopToc).toBeVisible();
