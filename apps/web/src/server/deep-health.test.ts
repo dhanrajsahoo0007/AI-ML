@@ -9,7 +9,7 @@ const request = (url: string, key?: string) =>
 afterEach(() => vi.unstubAllEnvs());
 
 describe("wantsDeepHealth (the smoke key gates the database ping)", () => {
-  const env = { APP_ENV: "production" as const, SMOKE_KEY: KEY };
+  const env = { SMOKE_KEY: KEY };
 
   it("needs ?deep=1 and the exact key", () => {
     expect(wantsDeepHealth(request("https://x.dev/api/health?deep=1", KEY), env)).toBe(true);
@@ -21,7 +21,7 @@ describe("wantsDeepHealth (the smoke key gates the database ping)", () => {
   });
 
   it("is off while SMOKE_KEY is unset or shorter than 32 characters", () => {
-    expect(wantsDeepHealth(request("https://x.dev/api/health?deep=1", ""), { APP_ENV: "production" })).toBe(false);
+    expect(wantsDeepHealth(request("https://x.dev/api/health?deep=1", ""), {})).toBe(false);
     const short = "s".repeat(31);
     expect(wantsDeepHealth(request("https://x.dev/api/health?deep=1", short), { ...env, SMOKE_KEY: short })).toBe(
       false

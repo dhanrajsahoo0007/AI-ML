@@ -25,7 +25,7 @@ function drill(args: string[], env: Record<string, string> = {}) {
   // which the refusals below must come before.
   const result = spawnSync("/bin/bash", [SCRIPT, ...args], {
     encoding: "utf8",
-    env: { PATH: bin, ...env },
+    env: { NODE_ENV: "test", PATH: bin, ...env },
   });
   return { status: result.status, stderr: result.stderr, stdout: result.stdout };
 }

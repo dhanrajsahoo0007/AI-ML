@@ -27,7 +27,7 @@ export function health(request: Request, env = readEdgeEnv()): Health {
 }
 
 /** Whether this request asked for the deep check and presented the smoke key. */
-export function wantsDeepHealth(request: Request, env = readEdgeEnv()): boolean {
+export function wantsDeepHealth(request: Request, env: { SMOKE_KEY?: string } = readEdgeEnv()): boolean {
   if (new URL(request.url).searchParams.get("deep") !== "1") return false;
   return smokeKeyMatches(env.SMOKE_KEY, request.headers.get(SMOKE_KEY_HEADER));
 }
