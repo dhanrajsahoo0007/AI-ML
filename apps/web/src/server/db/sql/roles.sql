@@ -10,7 +10,7 @@
 -- secrets.
 --
 --   app_rw    Hyperdrive / the Worker. SELECT, INSERT, UPDATE, DELETE on app tables. No DDL. audit_log is
---             append-only. Read-only on the drizzle migrations journal (deep health).
+--             append-only (rows older than 13 months are deleted through prune_audit_log()). Read-only on the drizzle migrations journal (deep health).
 --   migrator  CI only (DATABASE_URL_DIRECT). Owns the schema objects and runs `npm run db:migrate`.
 --   readonly  Admin dashboard. SELECT on views only.
 --   backup    Nightly pg_dump. Read-only access to every table.
@@ -51,6 +51,16 @@ GRANT USAGE ON SCHEMA public TO app_rw;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_rw;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_rw;
 REVOKE UPDATE, DELETE ON audit_log FROM app_rw;
+-- ... except rows older than 13 months, through prune_audit_log() (migration 0009, SECURITY DEFINER), which the
+-- retention job calls. Skipped until that migration has run; re-run this file afterwards.
+DO $$
+BEGIN
+  IF to_regprocedure('public.prune_audit_log()') IS NOT NULL THEN
+    REVOKE ALL ON FUNCTION public.prune_audit_log() FROM PUBLIC;
+    GRANT EXECUTE ON FUNCTION public.prune_audit_log() TO app_rw;
+  END IF;
+END
+$$;
 ALTER DEFAULT PRIVILEGES FOR ROLE migrator IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_rw;
 ALTER DEFAULT PRIVILEGES FOR ROLE migrator IN SCHEMA public

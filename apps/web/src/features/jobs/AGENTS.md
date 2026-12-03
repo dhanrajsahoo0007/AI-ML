@@ -15,7 +15,8 @@ to `SCHEDULE`. `apps/web/scripts/billing-jobs.ts` runs the same jobs by hand thr
   sessions and verifications, `session.ip_address` after 30 days, never-confirmed newsletter sign-ups after 30 days,
   `webhook_event` after 90 days, `newsletter_event` after 12 months, anonymised consent rows 3 years after the account
   was deleted, `refund_request` rows 3 years after they were closed (open requests are kept), `payment` rows and
-  `subscription` rows without a user (deleted account) 8 years after they last changed. **The privacy page §6 and `governance/data-inventory.yaml` state the same periods: change all three
+  `subscription` rows without a user (deleted account) 8 years after they last changed, `audit_log` rows after 13
+  months (through the `prune_audit_log()` database function, because the app role may only append to `audit_log`). **The privacy page §6 and `governance/data-inventory.yaml` state the same periods: change all three
   together.**
 - `handleScheduled(controller, env, ctx)`: the Worker handler. Database: `env.HYPERDRIVE` when bound, else the
   `DATABASE_URL` secret; billing provider only when `DODO_API_KEY` is set (provider jobs are skipped otherwise).

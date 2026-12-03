@@ -211,6 +211,16 @@ describe.skipIf(!available)("database schema", () => {
       expect(await check("app_rw", "public.subscription", "INSERT")).toBe(true);
       expect(await check("app_rw", "public.audit_log", "INSERT")).toBe(true);
       expect(await check("app_rw", "public.audit_log", "DELETE")).toBe(false);
+      // A3: the only way app_rw deletes audit rows is the 13-month prune function.
+      const fnPrivilege = async (role: string) =>
+        (
+          await client.query<{ ok: boolean }>(
+            "select has_function_privilege($1, 'public.prune_audit_log()', 'EXECUTE') as ok",
+            [role]
+          )
+        ).rows[0]!.ok;
+      expect(await fnPrivilege("app_rw")).toBe(true);
+      expect(await fnPrivilege("readonly")).toBe(false);
       expect(await check("app_rw", "public", "CREATE", "schema")).toBe(false);
       expect(await check("migrator", "public", "CREATE", "schema")).toBe(true);
       expect(await check("readonly", "public.current_entitlement", "SELECT")).toBe(true);

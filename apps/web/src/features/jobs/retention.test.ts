@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import {
+  auditLog,
   consentLog,
   newsletterEvent,
   newsletterSubscriber,
@@ -118,6 +119,12 @@ describe.skipIf(!available)("retention clean-up (integration)", () => {
     });
     await db.insert(payment).values([payRow("pay-old", billingAge + 1), payRow("pay-recent", billingAge - 1)]);
 
+    // audit_log (A3): 13 months, by the database clock.
+    await db.execute(sql`
+      insert into audit_log (id, actor, action, at) values
+        (${crypto.randomUUID()}, 'system:test', 'old', now() - interval '13 months' - interval '1 day'),
+        (${crypto.randomUUID()}, 'system:test', 'kept', now() - interval '13 months' + interval '1 day')`);
+
     expect(await runRetention(db, now)).toEqual({
       expiredSessions: 1,
       expiredVerifications: 1,
@@ -130,7 +137,9 @@ describe.skipIf(!available)("retention clean-up (integration)", () => {
       refundRequests: 1,
       payments: 1,
       orphanedSubscriptions: 1,
+      auditLogEntries: 1,
     });
+    expect((await db.select().from(auditLog)).map((a) => a.action)).toEqual(["kept"]);
     expect((await db.select().from(payment)).map((p) => p.providerPaymentId)).toEqual(["pay-recent"]);
     expect((await db.select().from(subscription)).map((x) => x.providerSubscriptionId).sort()).toEqual([
       "live-account-old",
@@ -170,6 +179,7 @@ describe.skipIf(!available)("retention clean-up (integration)", () => {
       consentAfterDeletionDays: 1095,
       refundRequestAfterCloseDays: 1095,
       billingRecordDays: 2922,
+      auditLogMonths: 13,
     });
   });
 });

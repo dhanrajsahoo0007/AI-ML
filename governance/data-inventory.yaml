@@ -212,9 +212,9 @@ tables:
   - name: audit_log
     purpose: "Admin and billing actions; the account deletion itself is logged without personal data"
     personalData: [actor user id]
-    retention: "Security and server logs: up to 30 days"
+    retention: "Records of account and billing actions: 13 months"
     onAccountDelete: keep
-    notes: "POLICY GAP: no foreign key and no purge job; entries are kept with no end date, longer than the 30 days stated for logs."
+    notes: "No foreign key. Append-only for app_rw; the daily retention job deletes rows older than 13 months through prune_audit_log() (migration 0009, SECURITY DEFINER, database clock). 13 months because billing rows are evidence in payment disputes and the renewal reminder reads its own rows to send once (governance review A3)."
   - name: bookmark
     purpose: "Saved pages"
     personalData: [user reference]

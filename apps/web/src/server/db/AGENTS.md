@@ -48,7 +48,7 @@ Route handlers don't create handles themselves: `route()` (`apps/web/src/server/
   `DATABASE_URL_DIRECT` and the `migrator` role). Never `drizzle-kit push`.
 - IDs are UUIDv7 generated in the app (Postgres 17 has none built in), so inserts stay index-friendly.
 - Payment card data never touches this DB (the MoR stores it); keep PII minimal (email, name, avatar URL).
-- `audit_log` is append-only for `app_rw`. The `current_entitlement` view is what entitlement reads use.
+- `audit_log` is append-only for `app_rw`; rows older than 13 months are deleted only through `prune_audit_log()` (migration 0009, run by the retention job). The `current_entitlement` view is what entitlement reads use.
 - Billing tables (`customer`, `subscription`, `entitlement`, `payment`, `fx_rate`, `webhook_event`) are written by
   `apps/web/src/features/billing/` (its `AGENTS.md`). `subscription.user_id` and `payment.user_id` are nullable: both
   outlive a deleted account as billing records.
