@@ -5,6 +5,7 @@ import {
   newsletterEvent,
   newsletterSubscriber,
   newsletterSync,
+  refundRequest,
   session,
   user,
   verification,
@@ -77,6 +78,14 @@ describe.skipIf(!available)("retention clean-up (integration)", () => {
       { kind: "terms", textVersion: "v1", userId: u.id, at: daysAgo(4000) },
     ]);
 
+    // Refund and withdrawal requests (T-044): closed more than 3 years ago → deleted; closed recently, or still
+    // open however old → kept.
+    await db.insert(refundRequest).values([
+      { kind: "guarantee", status: "refunded", guaranteeEligible: true, note: "old", closedAt: daysAgo(3 * 365 + 1) },
+      { kind: "other", status: "declined", guaranteeEligible: false, note: "recent", closedAt: daysAgo(3 * 365 - 1) },
+      { kind: "withdrawal", guaranteeEligible: false, note: "open", createdAt: daysAgo(4000) },
+    ]);
+
     expect(await runRetention(db, now)).toEqual({
       expiredSessions: 1,
       expiredVerifications: 1,
@@ -86,7 +95,9 @@ describe.skipIf(!available)("retention clean-up (integration)", () => {
       webhookEvents: 1,
       newsletterEvents: 1,
       consentRecords: 1,
+      refundRequests: 1,
     });
+    expect((await db.select().from(refundRequest)).map((r) => r.note).sort()).toEqual(["open", "recent"]);
 
     const sessions = await db.select().from(session);
     expect(sessions.map((x) => [x.token, x.ipAddress]).sort()).toEqual([
@@ -118,6 +129,7 @@ describe.skipIf(!available)("retention clean-up (integration)", () => {
       webhookEventDays: 90,
       newsletterEventDays: 365,
       consentAfterDeletionDays: 1095,
+      refundRequestAfterCloseDays: 1095,
     });
   });
 });

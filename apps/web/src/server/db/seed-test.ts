@@ -3,7 +3,17 @@ import { inArray, sql } from "drizzle-orm";
 import { createDb, type Db } from "./client";
 import { assertLocalDatabase } from "./config";
 import { CONSENT_VERSIONS } from "./consent";
-import { bookmark, consentLog, customer, entitlement, payment, progress, subscription, user } from "./schema";
+import {
+  bookmark,
+  consentLog,
+  customer,
+  entitlement,
+  payment,
+  progress,
+  refundRequest,
+  subscription,
+  user,
+} from "./schema";
 import { daysFromNow, TEST_USER_KEYS, TEST_USERS, testUserEmail, type TestUserKey } from "./test-users";
 
 // `npm run db:seed:test -w web`: creates the seeded test users with their subscription and entitlement rows, or
@@ -13,7 +23,7 @@ import { daysFromNow, TEST_USER_KEYS, TEST_USERS, testUserEmail, type TestUserKe
 // A reset keeps the `user` row (same id) and its sessions. Browser specs run in parallel and share these users:
 // deleting and re-inserting a user while another spec is signing in as them made that sign-in's session insert
 // fail its foreign key, and changed the id other specs had just read. Only what a test can change is reset:
-// billing rows, the entitlement, progress, bookmarks and consent.
+// billing rows (refund requests included), the entitlement, progress, bookmarks and consent.
 
 export async function seedTestUsers(
   db: Db,
@@ -40,6 +50,7 @@ export async function seedTestUsers(
     // Child rows a test can change, in dependency order (entitlement and payment reference subscription).
     await tx.delete(entitlement).where(inArray(entitlement.userId, userIds));
     await tx.delete(payment).where(inArray(payment.userId, userIds));
+    await tx.delete(refundRequest).where(inArray(refundRequest.userId, userIds));
     await tx.delete(subscription).where(inArray(subscription.userId, userIds));
     await tx.delete(customer).where(inArray(customer.userId, userIds));
     await tx.delete(progress).where(inArray(progress.userId, userIds));

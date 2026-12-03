@@ -4,7 +4,9 @@ import {
   CHECKOUT_CONSENT_KEYS,
   PLAN_IDS,
   checkoutConfigured,
+  checkoutSummary,
   primaryProvider,
+  regionCookieFrom,
   requestCountry,
   startCheckout,
   type Plan,
@@ -15,8 +17,10 @@ import { HttpError, notFound } from "@/server/http";
 
 // Starts a hosted checkout at the primary provider (plan §9.3). Signed-in users only, 5/min per user. The
 // body carries the plan and the consent text versions the buyer ticked on /checkout; both are re-checked here
-// and the consents are logged before the provider is called. Returns `{ url }` to redirect to. Each attempt that
-// reaches the provider step is one `checkout_start` Analytics Engine point (outcome `ok` or the error code).
+// and the consents are logged before the provider is called. The automatic-renewal box names the price estimate,
+// so it is recomputed here from the same request (the region cookie, then the IP country) as the page did. Returns
+// `{ url }` to redirect to. Each attempt that reaches the provider step is one `checkout_start` Analytics Engine
+// point (outcome `ok` or the error code).
 export const POST = route({
   auth: "user",
   rateLimit: { name: "checkout", by: "user" },
@@ -40,6 +44,10 @@ export const POST = route({
         user: { id: auth.user.id, email: auth.user.email, name: auth.user.name },
         plan: body.plan,
         consents: body.consents as Record<string, string>,
+        price: checkoutSummary(body.plan, {
+          regionCookie: regionCookieFrom(request.headers.get("cookie")),
+          country,
+        }).price,
         country,
         locale,
         returnUrl: `${authConfig().baseURL}/account/billing?status=success`,

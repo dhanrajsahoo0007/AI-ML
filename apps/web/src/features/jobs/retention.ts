@@ -4,6 +4,7 @@ import {
   consentLog,
   newsletterEvent,
   newsletterSubscriber,
+  refundRequest,
   session,
   verification,
   webhookEvent,
@@ -28,6 +29,8 @@ export const RETENTION = {
   newsletterEventDays: 365,
   /** Consent records, counted from the account's deletion. */
   consentAfterDeletionDays: 3 * 365,
+  /** Refund and withdrawal requests (T-044), counted from when the request was closed. Open requests are kept. */
+  refundRequestAfterCloseDays: 3 * 365,
 } as const;
 
 const ago = (now: Date, days: number) => new Date(now.getTime() - days * DAY);
@@ -41,6 +44,7 @@ interface RetentionReport {
   webhookEvents: number;
   newsletterEvents: number;
   consentRecords: number;
+  refundRequests: number;
 }
 
 export async function runRetention(db: Db, now: Date = new Date()): Promise<RetentionReport> {
@@ -97,6 +101,13 @@ export async function runRetention(db: Db, now: Date = new Date()): Promise<Rete
       .returning({ id: consentLog.id })
   );
 
+  const refundRequests = count(
+    await db
+      .delete(refundRequest)
+      .where(lt(refundRequest.closedAt, ago(now, RETENTION.refundRequestAfterCloseDays)))
+      .returning({ id: refundRequest.id })
+  );
+
   return {
     expiredSessions,
     expiredVerifications,
@@ -106,5 +117,6 @@ export async function runRetention(db: Db, now: Date = new Date()): Promise<Rete
     webhookEvents,
     newsletterEvents,
     consentRecords,
+    refundRequests,
   };
 }
