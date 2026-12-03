@@ -17,8 +17,8 @@ import {
   companyQuestionsNote,
   companyTagBasis,
   companyTagChipLabel,
-  reportedViaProblem,
 } from "../../../src/lib/company-tags";
+import { reportedViaProblem } from "../../../src/lib/report-links";
 import { extractInterviewQuestions } from "../../../src/lib/question-answer";
 import { escapeRegExp, finding, lineOf, type Check, type Finding } from "../types";
 
