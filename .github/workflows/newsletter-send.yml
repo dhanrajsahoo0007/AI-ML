@@ -136,6 +136,10 @@ jobs:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           RESEND_SEGMENT_ID: ${{ secrets.RESEND_SEGMENT_ID }}
           RESEND_PRO_SEGMENT_ID: ${{ secrets.RESEND_PRO_SEGMENT_ID }}
+          # The broadcast compares the Resend segment with the confirmed subscribers in the database and records
+          # the send there, so one issue can't go out twice (governance T-041). A runner connects directly, not
+          # through Hyperdrive. Without the secret the script refuses to send.
+          DATABASE_URL: ${{ secrets.DATABASE_URL_DIRECT }}
         run: |
           if [ -n "$SITE_URL_VAR" ]; then export NEXT_PUBLIC_SITE_URL="$SITE_URL_VAR"; fi
           npx tsx src/features/newsletter/send/send-issue.ts "$ISSUE_SLUG" --mode broadcast
