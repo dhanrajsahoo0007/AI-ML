@@ -2630,3 +2630,466 @@
     - Ranks levers by the resolution drop at which they break even, not by tokens saved.
 
     **Watch out for.** Pricing from cost per request: a cheaper model can raise cost per resolved.
+
+# --- ml-pipelines-scale --- (baseline: scenario answers only; follow-ups come in the depth pass)
+- id: aiscale-ctr-model-trained-on-tomorrows-feature-values
+  q: "A new ad click model beat the current one offline, AUC 0.78 against 0.75, and a replay estimated 5 percent more clicks. In a 50/50 test it gets 3 percent fewer clicks, 8 points below the estimate. Its strongest new feature is 'user clicked an ad in the last 24 hours'. Find the bug and fix the pipeline."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: ml-pipelines-scale
+  topics:
+    - /ml-system-design/fundamentals/feature-engineering-and-feature-stores
+    - /ml-system-design/case-studies/ads-click-prediction
+  refs:
+    - title: "Google: Rules of Machine Learning (checked 2026-12-02)"
+      url: "https://developers.google.com/machine-learning/guides/rules-of-ml"
+    - title: "Feast docs: point-in-time joins (checked 2026-12-02)"
+      url: "https://docs.feast.dev/getting-started/concepts/point-in-time-joins"
+  a: |-
+    **Short answer.** Training joined daily stats by the impression's date, so each row saw a value written 2 to 26 hours later that contains its own click. Join on the time a value became readable, and train on features logged at serving time.
+
+    **What breaks first.** Assume a batch job writes the stats for day D at 02:00 on day D+1, into partition D. Training joins on the impression's date; serving reads the newest partition written. Assume 800 million impressions a day and 300 features of 4 bytes each.
+
+    - An impression at 15:00 on day D gets partition D, written 11 hours later; across the day the lead is 2 to 26 hours, 14 on average. Serving reads partition D−1.
+    - The feature is true for every clicked row, because the row's own click is inside day D.
+    - Toy model: each user sees 20 impressions a day, each clicked with probability 2 percent, independently, so the feature has no real signal. An unclicked row's feature is false only if the other 19 impressions had no click: 0.98^19 = 0.68.
+    - AUC, the chance a clicked row outscores an unclicked one with ties as half: 0.68 + 0.32 ÷ 2 = 0.84 offline. Online, yesterday's value is independent of today's click: 0.50.
+
+    This leak alone can explain the 0.03 gain and the 5 percent estimate.
+
+    **Root cause.** The join used the date the stats describe, not the time they became readable. Training and serving read one table through two keys, so no job failed. The replay rebuilt features the training way, so it shared the bug.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Point-in-time join on availability time | Stamp every feature row with `available_at`, the first time serving could read it. For each impression take the newest row whose `available_at` is at or before the impression time. At least one feature store documents this backward scan, bounded by a time-to-live. | Every table keeps history and the stamp. It is still a second code path that can differ from serving in defaults or units. |
+    | Log served features | The ranking server writes the feature vector it used, keyed by impression id; training joins clicks to that log. | 800 million × 300 × 4 bytes = 960 GB a day, about 86 TB for 90 days. A new feature has no log yet, so its first training set still needs a point-in-time backfill. |
+
+    **What I would pick.** Both, with separate roles. The log is the training source for every served feature, because it records what the model saw; one large operator's published guidance reports quality gains from this switch. The point-in-time join builds history only for a new feature, until 30 days of log exist. It gives up storage and a month before a new feature trains on its own log.
+
+    **How you would see it in production.** Daily, rebuild 1 million served impressions through the training pipeline and count mismatches per feature. Assume normal mismatch under 0.2 percent; alert at 2 percent. At 0.2 percent, 1 million rows give about 2,000 mismatches, spread about 45, so 20,000 will not happen by chance. Under the toy model the values differ on 2 × 0.33 × 0.67 = 44 percent of rows. Alert: "feature skew: user_clicked_24h, training value differs from served value on 44 percent of rows; check join time". Gate launches on an offline gain re-measured with logged features.
+
+    **What sets a senior answer apart.**
+
+    - Treats "better offline, worse online" as a leak until shown otherwise, starting with the feature that gained most.
+    - Ends every window at the impression time; a window ending at the click time leaks the label even with a correct date.
+
+    **Watch out for.** "Retrain on fresher data." Fresher rows joined by date leak the same way.
+- id: aiscale-card-velocity-feature-stale-then-doubled
+  q: "A card-fraud model reads 'payments on this card in the last hour' from a streaming job. On Black Friday the job falls 40 minutes behind and nobody notices. An engineer restarts it with twice the workers, and for the next 20 minutes honest customers are declined far more often. Explain both failures and redesign the feature."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: ml-pipelines-scale
+  topics:
+    - /ml-system-design/fundamentals/batch-and-streaming
+    - /system-design/patterns/stream-processing-and-windowing
+    - /ml-system-design/case-studies/fraud-detection-system
+  refs:
+    - title: "Apache Flink docs: Kafka connector delivery guarantees (checked 2026-12-02)"
+      url: "https://nightlies.apache.org/flink/flink-docs-stable/docs/connectors/datastream/kafka/"
+  a: |-
+    **Short answer.** Publish the job's watermark and serve a trained fallback when counts are over 2 minutes stale. Write each card's per-minute count as an absolute value tagged with its log offset, so a replay rewrites the same numbers.
+
+    **What breaks first.** Assume the log is partitioned by card; the job handles 8,000 payments a second, normal peak is 6,000, and Black Friday brings 12,000 from 17:00 to 19:00. The job adds 1 to a store counter per card and minute; the server sums the last 60 by clock time. Assume a checkpoint (job state and log offsets) every 5 minutes, a restart at 19:00 from one taken 4 minutes earlier, 16,000 a second after it, and 10,000 arrivals a second.
+
+    - Lag: after 7,200 seconds the job has reached payments that arrived at 7,200 × 8 ÷ 12 = 4,800 seconds: 40 minutes behind, 4,000 × 7,200 = 28.8 million queued.
+    - At 19:00 the "last hour" holds 20 of its 60 minutes; fast fraud looks quiet.
+    - Replay: the 8,000 × 240 = 1.92 million payments processed after the checkpoint are added again. Their event times are 18:16 to 18:20, inside the hour until about 19:20. A shopper who paid 3 times reads 6.
+    - Catch-up: (28.8 + 1.92) million ÷ (16,000 − 10,000) = 5,120 seconds, 85 more minutes of stale counts.
+
+    **Root cause.** A restore rewinds the job's state and log position, not the store, so increments written after the checkpoint are written twice. Nothing tells the server how old a count is, and the job had a third more capacity than its normal peak, not double.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Absolute counts with an offset guard, plus a staleness check | The job keeps each card and minute's count in state and writes the whole value with the offset of its last payment. The store accepts it only if that offset is at least the stored one. Every 10 seconds the job writes each partition's watermark, the event time fully processed. | A conditional write per payment; needs card partitioning, so one card's offsets only grow. |
+    | Transactional sink | Writes commit together with each checkpoint. At least one stream processor documents that this hides records until the checkpoint commits, and that a transaction timeout shorter than checkpoint plus restart time can lose data. | Counts appear up to 5 minutes late. Shorter checkpoints cost throughput. |
+
+    **What I would pick.** Absolute counts. Crash before a write: the replay writes it. After the write, before the checkpoint: the replay rewrites the same value and offset. An older replayed value is refused. Past 2 minutes of staleness, the server sends the card's 30-day average payments per hour from the batch store with a stale flag, a substitution the model saw on 2 percent of training rows. Size the job for 12,000 ÷ 0.8 = 15,000 a second. It gives up a simple increment.
+
+    **How you would see it in production.** Staleness is now minus the oldest partition watermark, normally about 5 seconds. Alert above 2 minutes for 3 minutes. Lag grows at a third of elapsed time, passing 2 minutes at 17:06; the alert fires at 17:09: "card-velocity 3 minutes stale and growing; fallback serving". For doubling, every 10 minutes recount from the log 10,000 random cards active in the last hour; assume 5 mismatch normally; alert above 50. Here about 1.92 of 43 million payments in the hour were doubled, roughly 400 cards.
+
+    **What sets a senior answer apart.**
+
+    - Measures freshness per partition from event time.
+    - Notes that the model never saw a stale count in training, so it reads stale as safe.
+
+    **Watch out for.** Restarting a lagging job without a savepoint, a snapshot taken at stop. It rewinds to the last checkpoint and replays into a store that cannot tell.
+- id: aiscale-feature-backfill-500m-users-floods-online-store
+  q: "A video app launches a feature, minutes watched per topic over 30 days, for 500 million users. The backfill writes 400,000 rows a second into the online feature store at 18:00. Store p99 latency goes from 5 to 200 ms, ranking falls back to default features, and watch time drops 6 percent. Plan the backfill and the live updates."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: ml-pipelines-scale
+  topics:
+    - /ml-system-design/fundamentals/feature-engineering-and-feature-stores
+    - /ml-system-design/fundamentals/batch-and-streaming
+    - /ml-system-design/case-studies/news-feed-ranking
+  refs:
+    - title: "Tecton docs: stream feature views (checked 2026-12-02)"
+      url: "https://docs.tecton.ai/docs/defining-features/feature-views/stream-feature-view"
+  a: |-
+    **Short answer.** Throttle the backfill on the store's latency, capped at 80 percent of capacity; at night it finishes in about an hour. Store the feature in per-day buckets, so batch writes days before a cutoff and the stream writes days after, from one definition.
+
+    **What breaks first.** Assume the store serves 1.5 million units a second at p99 10 ms, where a read costs 1 unit and a write 4, for three replicas and compaction. Evening load is 600,000 reads and 100,000 stream writes a second; at night, 300,000 reads and the same writes. The ranker waits 20 ms for features, then uses defaults for all of them. Plan for at most 80 percent, 1.2 million units.
+
+    - Evening before the backfill: 600,000 + 100,000 × 4 = 1.0 million units, 67 percent.
+    - The backfill adds 400,000 × 4 = 1.6 million: 2.6 million, 173 percent. Queues grow, p99 passes 20 ms, and most requests rank on defaults. It planned 500 million ÷ 400,000 = 1,250 seconds, so it looked harmless.
+    - Night headroom: 1.2 million − (300,000 + 100,000 × 4) = 500,000 units, 125,000 writes a second, so 500 million ÷ 125,000 = 4,000 seconds, 67 minutes. Evening headroom: 200,000 units, 50,000 writes a second, 10,000 seconds.
+
+    **Root cause.** The backfill was sized by its own throughput, not by the headroom left in a store that serving shares. Ranking turns a slow store into default features, so the damage shows as lost watch time, not errors.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Throttled writes into the live store | A controller starts at 20,000 writes a second and adds 10,000 every 30 seconds while store p99 is under 8 ms and feature timeouts under 0.1 percent. It halves the rate on a breach and never passes the 80 percent ceiling. Reaching 125,000 takes about 6 minutes. | Slow at busy times. Watching a lagging signal, such as latency averaged over a minute, reacts after the damage. |
+    | Bulk-built new table | Build all 500 million rows offline, ingest them as files, and switch reads to it. | Double storage for a while; ingestion still costs compaction; the stream writes both tables until the switch. |
+
+    **What I would pick.** Throttled writes at night. Assume 180 million users were active in 30 days: write those, 180 million ÷ 125,000 = 1,440 seconds, 24 minutes, and give the rest a default the model was trained with. The bulk table wins when the load is a large share of the store or repeats.
+
+    For live updates, each user's row holds buckets per topic and day, with a cutoff T0 at Monday 00:00 event time. Batch, run at 02:00 so late events land, writes days before T0. The stream, started before T0, drops older events and writes days from T0. They never write the same bucket; the server sums 30 days. Both compile from one definition; at least one feature platform documents backfilling a stream feature from the historical event log. This gives up a night of launch time.
+
+    **How you would see it in production.** Metric: share of ranking requests served on default features. Assume 0.05 percent normally; alert above 1 percent for 2 minutes. At this volume chance cannot move 0.05 to 1. Alert: "ranking: 34 percent of requests on default features; store p99 180 ms; backfill job running". The controller also pauses the job when p99 passes 10 ms for 1 minute.
+
+    **What sets a senior answer apart.**
+
+    - Throttles on the shared store's latency, not on the job's own error rate.
+    - Enables the new model only when the feature covers 99.9 percent of active users; a half-filled feature reads as default for the rest.
+
+    **Watch out for.** "Run it at night at full speed." Night load plus 1.6 million is 2.3 million units, still 153 percent.
+- id: aiscale-ranker-rollback-reads-redefined-feature
+  q: "A marketplace's search ranker v8 added two features and changed one existing feature from a 0 to 1 rate to a percentage. A week after launch the v7 feature pipeline was switched off. Two weeks later a bug forces a rollback to v7, and conversions fall 11 percent instead of recovering. Why, and how should models and features ship?"
+  level: Mid
+  category: ai-systems-at-scale
+  subcategory: ml-pipelines-scale
+  topics:
+    - /ml-system-design/fundamentals/training-pipelines-and-retraining
+    - /ml-system-design/fundamentals/online-serving
+    - /ml-system-design/case-studies/search-ranking-system
+  refs:
+    - title: "Feast docs: feature retrieval (checked 2026-12-02)"
+      url: "https://docs.feast.dev/getting-started/concepts/feature-retrieval"
+  a: |-
+    **Short answer.** The rollback moved the model but not its inputs. Make feature versions immutable, ship each model with a manifest of the exact versions it reads, refuse to serve a model whose features are missing, stale or out of range, and keep the rollback target's pipelines running for a fixed window.
+
+    **What breaks first.** Assume 20 million sellers. v7 reads `seller_response_rate` as a 0 to 1 share of messages answered within a day, over 90 days; v8's pipeline rewrote that name in place as a 0 to 100 percentage over 30 days. Assume v7 is a tree model whose splits on this feature all sit between 0 and 1, and that rebuilding the old values takes a 2-hour batch job plus loading 20 million rows at 20,000 writes a second.
+
+    - After the rollback, any seller who answers at least 1 percent of messages reads 1 or more, at or above v7's largest training value. Every split sends them the same way, so all look like the best responders and a strong signal disappears.
+    - No value is missing and no job fails, so nothing alerts.
+    - Restoring v7's values takes 2 hours plus 20 million ÷ 20,000 = 1,000 seconds of loading: 2 hours 17 minutes with a buggy v8 or blind v7 live.
+
+    **Root cause.** The feature name was treated as a stable contract while its meaning changed, and the old pipeline was retired on a date, not when no deployable model needed it. Nothing checked that v7's inputs still existed in v7's form.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Versioned features, a model manifest and a rollback window | A changed definition gets a new name, `seller_response_rate_v2`; old versions are never rewritten. Each model artifact lists the feature versions it reads, with their training ranges. A version's pipeline keeps running while any model in the live or rollback slot lists it. | Two pipelines and copies during the window. Assume the old pipeline costs 40 worker-hours a day. |
+    | Recompute on demand | Keep the old code; on rollback, rerun it from history, then deploy. | About 2 hours 17 minutes to roll back with a bad ranker live. It fails if the raw events have expired. |
+
+    **What I would pick.** The manifest, with a 30-day rollback window after the new model reaches 100 percent. Rollback becomes one switch of model and feature versions together, in minutes. Roll forward by writing and backfilling the new feature versions first, then canary the model. Roll back by moving the model first, and retire the newer features only after the window. The loader refuses a model when a listed feature is missing, older than its maximum age, or out of range on a 1,000-row sample, and the current model keeps serving. At least one feature store documents raising an error on missing or stale precomputed values. This pays 40 worker-hours a day for an option rarely used.
+
+    **How you would see it in production.** Metric: per model version, the share of feature values outside the training range in its manifest. Assume under 0.5 percent normally; alert above 5 percent for 5 minutes with at least 10,000 requests. At 0.5 percent, 10,000 requests give about 50 such values, spread about 7, so 500 does not happen by chance. Alert: "search-ranker v7: seller_response_rate 98 percent out of training range 0 to 1; check feature version".
+
+    **What sets a senior answer apart.**
+
+    - Treats units, window and filters as part of a feature's version; any change gets a new name.
+    - Retires a feature when no deployable model lists it, not on a date.
+    - Rehearses rollback: during v8's canary, 1 percent of traffic stays on v7 with its own features.
+
+    **Watch out for.** Clamping values to the training range. The alert goes quiet; v7 still reads a percentage as a share.
+- id: aiscale-music-recommender-narrows-to-top-one-percent
+  q: "A music app's home row is ranked by a model retrained daily on its own impressions. Over six months the top 1 percent of tracks went from 40 to 58 percent of plays, 92 percent of new releases get under 100 impressions in their first week, and offline metrics improved at every retrain. Explain the loop and fix it."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: ml-pipelines-scale
+  topics:
+    - /ml-system-design/case-studies/recommendation-systems
+    - /ml-system-design/fundamentals/experimentation-and-ab-testing
+  refs:
+    - title: "Jiang et al.: Degenerate Feedback Loops in Recommender Systems (2019)"
+      url: "https://arxiv.org/abs/1902.10730"
+  a: |-
+    **Short answer.** The model learns only about tracks it shows, so an unshown track never earns a better score. Reserve 1 of 20 slots for exploration with logged probabilities, spend that budget on new releases in two stages, and judge models on traffic they did not choose.
+
+    **What breaks first.** Assume 30 million daily users each see a row of 20 tracks, a slot averages a 5 percent play rate, 100,000 tracks are released a day, a new track starts at an estimated 2 percent from its audio and metadata, and the 20th slot needs an estimated 4 percent.
+
+    - A new track estimated at 2 percent never reaches the row, even if its true rate is 6 percent. With no impressions it gets no plays, so the next training run has no evidence and the estimate stays at 2 percent.
+    - Shown tracks gather plays and stay shown. Every daily run trains on 30 million × 20 = 600 million impressions, all chosen by the previous model, so the top 1 percent's share climbs.
+    - Offline evaluation replays the same logs. A model that ranks already-shown tracks better wins, so every retrain looks like progress.
+
+    **Root cause.** Training data comes only from the system's own choices. A track never shown reads like a track nobody likes, and the evaluation set has the same bias, so narrowing is rewarded.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Exploration slot with logged probabilities | One slot per row shows a track picked by a randomised rule that favours uncertain estimates. The server logs the probability that this track was shown, and training weights explored rows by the inverse of it. | One slot is 30 million impressions a day. Assume an explored track plays at 3 percent against 4 for the track it replaces: 0.01 fewer plays in a row of 1.0, about 1 percent of plays. |
+    | Diversity caps plus reweighting | Re-rank so the top 1 percent fill at most 10 of 20 slots, and reweight training rows by how likely each position was to be seen. | Exposure still goes to tail tracks the model already rates well. A track shown with probability zero has no rows to reweight, so new releases stay unknown. |
+
+    **What I would pick.** The exploration slot and a light cap. The budget does not cover every release. 1,000 impressions measure a 5 percent play rate within about 1.35 points either way at 95 percent confidence, and 30 million ÷ 1,000 is only 30,000 tracks a day. So spend it in two stages: 200 impressions for each of the 100,000 releases, 20 million, then the other 10 million as 1,000 each for the 10,000 most promising. It gives up about 1 percent of plays for data the model cannot get otherwise.
+
+    **How you would see it in production.** Track weekly the top 1 percent's share of plays and the median first-week impressions of new releases. Alert if the share rises more than 3 points in 4 weeks or the median falls below 200. Both count about 4.2 billion impressions a week, so chance does not move them by points. Alert: "home row: top 1 percent share 58 percent, up 4 points in 4 weeks; median new-release impressions under 100". Also keep 1 percent of users on a more exploratory policy and compare weekly listening hours.
+
+    **What sets a senior answer apart.**
+
+    - States the mechanism (no exposure, no label, no update) and a countable symptom before a fix.
+    - Evaluates new models on explored traffic, the only data the current model did not choose, using the logged probabilities.
+    - Logs the probability when serving; recomputing it later from a newer model gives wrong weights.
+
+    **Watch out for.** "Retrain more often." Each run still learns from the last run's choices, so the loop only turns faster.
+- id: aiscale-nightly-ann-rebuild-hides-new-listings-a-day
+  q: "A second-hand marketplace retrieves similar listings from a nearest-neighbour index over 1 billion listing embeddings. A full rebuild takes 14 hours and runs nightly. Sellers complain new listings get no recommendation traffic for a day, and buyers click sold items. 20 million listings are added a day. Fix the index lifecycle."
+  level: Mid
+  category: ai-systems-at-scale
+  subcategory: ml-pipelines-scale
+  topics:
+    - /ml-system-design/fundamentals/candidate-generation-and-ranking
+    - /ai-system-design/genai-system-design/vector-search-at-scale
+  refs:
+    - title: "hnswlib README: insertion and deletion (checked 2026-12-02)"
+      url: "https://github.com/nmslib/hnswlib"
+  a: |-
+    **Short answer.** Keep the nightly rebuild, add a small delta index fed by the change stream for everything since the main snapshot, and mask removed and edited listings in main results. New listings become findable in minutes.
+
+    **What breaks first.** Assume the build reads a snapshot at 00:00 and swaps in at 14:00, and that each day 20 million listings are added, 15 million removed (sold or expired) and 10 million edited, spread evenly, with every edit changing the embedding.
+
+    - A listing created t hours after midnight joins the next snapshot and is served from 14:00 the next day: a wait of (24 − t) + 14 hours, between 14 and 38, 26 on average.
+    - Removed listings still in the index: 15 million × 14 ÷ 24 = 8.75 million at the swap, rising to 15 million × 38 ÷ 24 = 23.75 million, 2.4 percent of the index, before the next one. Buyers click these.
+    
+    **Root cause.** The index is a 14 to 38 hour old snapshot of a catalogue that changes (20 + 15 + 10) ÷ 1,000 = 4.5 percent a day. A batch build can never be fresher than its own 14-hour run.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Main index plus delta index and a mask | The nightly build stays. A delta index takes every listing added or edited since the main snapshot, within about a minute. A mask of ids removed or edited since the snapshot filters main results. Queries search both and merge by score. | Two searches and a merge. The delta reaches at most (20 + 10) million × 38 ÷ 24 = 47.5 million vectors, under 5 percent of the main. Seam logic at every swap. |
+    | Insert and delete in place, rebuild weekly | Insert new vectors into the live main index and mark removed ones deleted. At least one graph index library documents that deleted elements are only left out of results and stay in the graph. | 15 + 10 = 25 million dead nodes a day, 175 million after a week, 17.5 percent of the graph. Searches walk dead nodes, so latency rises and recall can drop. A live index needs its own change log for crash recovery. |
+
+    **What I would pick.** Main plus delta. The main index stays read-only and its build pipeline is unchanged; after a crash the delta is rebuilt by replaying the change stream from the snapshot time. The seam: the new main holds changes up to its 00:00 snapshot, so at the 14:00 swap drop delta entries and mask ids with change time before 00:00, and keep those from 00:00 to 14:00. Clearing the whole delta would hide 14 hours of listings again. This gives up some query latency and keeps the nightly build cost. In-place updates win when churn is slow enough that dead nodes stay few between rebuilds.
+
+    **How you would see it in production.** Every 10 minutes, insert 10 hidden canary listings and query each by its own vector. Assume they are normally found within 2 minutes; alert if any is missing after 10: "similar-listings: canary not retrievable after 10 min; delta ingestion stalled". Also alert when the main index is older than 40 hours, a missed build, and when masked ids exceed 6 percent of candidates; the normal maximum is 25 million × 38 ÷ 24 = 39.6 million, 4 percent.
+
+    **What sets a senior answer apart.**
+
+    - Cuts the seam by snapshot time, not swap time.
+    - Knows a partition-based index learns its centroids at build time, as at least one library documents, so later items land in old partitions until the next rebuild.
+    
+    **Watch out for.** "Rebuild twice a day." A 14-hour build every 12 hours means two builds running at once, and new listings still wait 14 to 26 hours.
+
+# --- privacy-deletion --- (baseline: scenario answers only; follow-ups come in the depth pass)
+- id: aiscale-card-numbers-in-traces-redact-or-restrict
+  q: "A card-services support assistant handles 2 million conversations a day. A review finds full prompts and replies, with customer names and card numbers, in the tracing system, kept 30 days and readable by 300 engineers. Someone turned on content capture to chase a parsing bug. Do you redact before storage or restrict access after, and what does each cost?"
+  level: Mid
+  category: ai-systems-at-scale
+  subcategory: privacy-deletion
+  topics:
+    - /ai-system-design/genai-system-design/tracing-logging
+    - /ai-system-design/genai-system-design/data-privacy-pii-handling
+    - /ai-system-design/genai-system-design/access-control-rbac
+  refs:
+    - title: "OpenTelemetry GenAI semantic conventions: spans (checked 2026-12-02)"
+      url: "https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/gen-ai-spans.md"
+  a: |-
+    **Short answer.** Redact before storage, inside the application, with placeholders that keep the shape of each value. Keep no raw content anywhere, cut redacted traces to 14 days, and catch the next configuration slip with a marker conversation every 10 minutes.
+
+    **What breaks first.** Assume 1 in 200 conversations holds a full card number, and a detector with recall 0.99 on card numbers (a digit pattern plus the check digit) and 0.90 on names, measured on a labelled set. Assume 60 prompt-related bugs a month, 20 of which depend on the exact text, and 4 extra hours for each of those that placeholders do not settle.
+
+    - Card numbers arrive at 2,000,000 ÷ 200 = 10,000 a day.
+    - Today the store holds 2,000,000 × 30 = 60 million conversations and 10,000 × 30 = 300,000 card numbers, open to 300 people.
+    - Redact and keep 14 days: 10,000 × 14 × 0.01 = 1,400 card numbers slip through. Names: 1 in 10.
+    - Restrict instead, raw kept 7 days: 10,000 × 7 = 70,000 card numbers, open to 6 on-call engineers.
+
+    **Root cause.** At least one tracing standard marks prompt and reply content as opt-in and says instrumentations should not capture it by default. Here one flag turned it on, and content flowed into a store whose access list and 30-day retention were chosen for timings and error codes. Nothing tied the content flag to redaction, and nothing looked for card numbers in the store.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Redact before storage | A processor in the application, before export, replaces card numbers, names and emails with typed placeholders that keep length and separators, such as `[CARD_1 16 digits, 3 spaces]`, numbered within the trace. Content capture refuses to start without it. Redacted traces kept 14 days. | Shape settles half of the 20 exact-text bugs; the other 10 cost 10 × 4 = 40 hours a month, a quarter of a 160-hour engineer month. 1,400 card numbers and 10 percent of names get through. |
+    | Restrict access after storage | Raw content goes to a separate store kept 7 days. On-call engineers get a 4-hour grant, logged. | 70,000 card numbers in one store, one permission mistake from this incident again. Assume a 30-minute wait per grant; engineers off the rota cannot read content at all. |
+
+    **What I would pick.** Redact before storage. This incident was a configuration slip on a raw path, and restricting keeps a raw path. The residual 1,400 is 1,400 ÷ 300,000, about half a percent of today's exposure. It gives up 40 hours a month and a small residual. Restricting wins when most bugs need the exact text and only a handful of people ever read traces. Set retention by data class: raw content 0 days, redacted traces 14 days, aggregate metrics 13 months.
+
+    **How you would see it in production.** A synthetic conversation every 10 minutes carries a card number from a range the company reserves for tests and a marker name. A query on the trace store every 10 minutes looks for both. One hit pages, within 20 minutes of a slip; a normal day has zero. Alert: "traces: test card found in span content, service card-assist, content capture without redaction". Weekly, run the detector on 1,000 labelled card numbers and alert below 0.98 recall. At a true 0.99, 10 misses are expected, and 21 or more happens about 2 weeks in 1,000.
+
+    **What sets a senior answer apart.**
+
+    - Redacts inside the trust boundary, before export, so no backend, export or backup ever holds raw text.
+    - Numbers placeholders within a trace without keeping a reversible map, which would be a new raw store.
+
+    **Watch out for.** "Cut the 300 readers to 20." Exports and backups still hold 300,000 card numbers, and the next flag repeats it.
+- id: aiscale-erasure-fanout-to-every-store-with-proof
+  q: "A budgeting app's assistant has 4 million users and gets about 6,000 account-deletion requests a month. The company has committed to delete within 30 days. An audit of 50 requests marked done finds data from 11 still present: in conversation memory, in an evaluation set, in the chat index. Design deletion that can prove it finished."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: privacy-deletion
+  topics:
+    - /ai-system-design/genai-system-design/data-privacy-pii-handling
+    - /ai-system-design/genai-system-design/data-versioning-lineage
+    - /ai-system-design/genai-system-design/long-term-vector-memory
+  refs:
+    - title: "UK ICO: right to erasure (checked 2026-12-02)"
+      url: "https://ico.org.uk/for-organisations/uk-gdpr-guidance-and-resources/individual-rights/individual-rights/right-to-erasure/"
+    - title: "OpenAI docs: your data (checked 2026-12-02)"
+      url: "https://platform.openai.com/docs/guides/your-data"
+  a: |-
+    **Short answer.** Make deletion a recorded fan-out over a data map. Each store has a delete handler and a verify query; an orchestrator collects receipts and verifies twice. Writers and restores check a deny-list, and short retention covers the rest.
+
+    **What breaks first.** Assume 11 places hold a user's data: chat source, chat vector index, semantic cache, conversation memory, logs and traces, analytics warehouse, evaluation sets, fine-tuning set, fine-tuned weights, backups, and the model provider. Assume retention of 24 hours for the cache, 14 days for traces, 35 days for backups, 12 months for eval sets and 13 months for analytics; chat and memory stay until deleted. Training uses only consented, de-identified data. At least one provider documents abuse logs kept up to 30 days. Assume a typical user has 300 messages, 900 chunks, 25 memory facts, 1,200 analytics rows and 2 eval examples.
+
+    - Failures: 11 ÷ 50 = 22 percent, about 1,320 of 6,000 requests a month.
+    - Need an active delete: chat, index, memory, analytics, eval, 5 stores. Expire inside 30 days: cache, traces, provider, 3 stores. Backups, at 35 days, overrun. Training excluded at source: verify only.
+    - Load: 300 + 900 + 25 + 1,200 + 2 = 2,427 records a user; 6,000 ÷ 30 = 200 requests a day × 2,427 = 485,400 deletes, about 6 a second.
+
+    **Root cause.** The checklist was written for chat and index. Memory and eval sets came later and nobody added them: assume 7 of the 11 failures. A re-index queue re-created chunks after the delete: the other 4. "Done" was a ticked box, not a check.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Orchestrated fan-out from a data map | Each store registers data class, subject key, retention, a delete handler and a verify query. The orchestrator records the request first, calls each handler by user id (safe to repeat), stores a receipt per store, and closes only when every verify query returns zero. | Each team writes a handler and a query; a new store with personal data cannot ship until registered. |
+    | Deletion event feed | Deletions are published as events; each store consumes them and deletes. | A consumer offset proves a message was read, not that data is gone. An unsubscribed store is invisible, which is today's failure. |
+
+    **What I would pick.** The fan-out, plus a deny-list of deleted users: the index writer and every pipeline check it before writing, and a restore replays it before data goes live. Crashes: the orchestrator dies after 3 of 5 handlers: the request was recorded first, so it reruns all 5, and a repeat delete finds 0 rows. A handler deletes but dies before its receipt: the rerun's verify still passes. A late writer after the first verify: the deny-list blocks it, and a second verify on day 25 also confirms cache and traces have expired. Budget: identity check by day 3, fan-out and first verify by day 4, close by day 30. Backups still run past 30 days; at least one regulator's guidance says backup data must be put "beyond use" until overwritten, and the reply says when backups expire. It costs team time.
+
+    **How you would see it in production.** Normal work verifies by day 4, so any store unverified on day 20 pages: "erasure 48121: memory unverified, day 20 of 30". A canary user created weekly writes marker text into every store that has a verify query, then files an erasure; any marker left on day 5 pages. Neither fires normally.
+
+    **What sets a senior answer apart.**
+
+    - Uses retention to shrink the problem: 3 stores need no delete call.
+    - Knows eval sets and traces can hold a user's text without their id.
+
+    **Watch out for.** Deleting the source and trusting derived stores to follow. Copies outlive their source.
+- id: aiscale-opted-out-tenant-in-shared-fine-tune
+  q: "Your support-reply product fine-tunes one shared model on tickets from 400 business tenants that opted in. A tenant that joined four months ago never opted in, yet its 180,000 tickets are in the last two training runs. Another tenant's agent saw a draft quoting its customer's name word for word. What can removing its data from the model mean?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: privacy-deletion
+  topics:
+    - /ai-system-design/genai-system-design/fine-tuning-llms
+    - /ai-system-design/genai-system-design/data-versioning-lineage
+    - /ai-system-design/genai-system-design/data-privacy-pii-handling
+  refs:
+    - title: "Bourtoule et al., Machine Unlearning (SISA), 2019"
+      url: "https://arxiv.org/abs/1912.03817"
+    - title: "Nasr et al., Scalable Extraction of Training Data from (Production) Language Models, 2023"
+      url: "https://arxiv.org/abs/2311.17035"
+  a: |-
+    **Short answer.** Weights cannot be edited to forget, so "out of the model" means a model trained without it. Roll back today. Then keep tenant data out of shared training: a base with no tenant data plus one adapter per tenant, deleted to erase.
+
+    **What breaks first.** Assume a training set of 6 million tickets, 1.5 million drafts a day, and a scan of one day's drafts that finds 9 in other tenants sharing a run of 40 identical tokens with this tenant's tickets. Assume a run takes 2 days plus 3 of evaluation and costs USD 8,000, and the contract promises removal within 30 days. Assume a model trained before the tickets entered is 3 months old, an adapter is 100 MB, and 250 of the 400 tenants have under 5,000 tickets.
+
+    - The tenant is 180,000 ÷ 6,000,000 = 3 percent of the set, enough to memorise rare strings such as names.
+    - 9 drafts a day reached other tenants word for word. Paraphrased recall is not counted.
+
+    **Root cause.** The training export used a consent list copied when the pipeline was built, and treated a tenant missing from it as opted in. Then the model did what research shows: one paper recovered individual training examples by querying a language model, and another made an aligned production model emit training data about 150 times more often than normal. No index maps a ticket to the weights it changed; its influence is spread across all of them. Research methods that reduce one example's influence give no check that the text is gone, so they are not deletion.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Retrain on a schedule | Retrain now without the tenant, then every 3 weeks from an export that reads consent from the system of record. A run is 2 + 3 = 5 days, so removed data leaves the weights within 21 + 5 = 26 days, inside 30. | 365 ÷ 21 = about 17 runs a year × USD 8,000 = USD 136,000. The model still mixes 400 tenants, so any memorised text is a cross-tenant leak. |
+    | Keep tenant data out of shared training | The base is trained on public, licensed and synthetic data only. Each tenant gets an adapter, extra weights trained only on its tickets and served only to it. Erasure deletes the adapter and its data. | 400 × 100 MB = 40 GB of adapters, a server that loads adapters per request, 400 training jobs. Assume offline eval shows the 250 small tenants 4 points lower acceptance without shared learning. |
+
+    **What I would pick.** Keep tenant data out of shared training. It closes the cross-tenant path for every tenant, and erasure becomes deleting a file instead of a USD 8,000 run. It gives up shared learning for 250 small tenants. Retraining on a schedule wins if those 4 points decide renewals and tenants accept a 26-day window. Today, roll back to the 3-month-old model and block drafts matching another tenant's tickets, a stopgap, not deletion.
+
+    **How you would see it in production.** A training gate: the dataset manifest lists tenant id and consent version for every example, and the run fails on any example without current consent, or on marker tickets from an opted-out canary tenant. An output scan pages on any draft with a 40-token run from another tenant's tickets, ignoring boilerplate runs found in 3 or more tenants. Normal count: zero. Alert: "draft-model v14: 9 drafts with 40-token runs from other tenants in 24 h".
+
+    **What sets a senior answer apart.**
+
+    - Uses lineage to list which models contain a tenant.
+    - Knows sharded training, as one paper proposes, retrains only the affected shard but serves several models.
+
+    **Watch out for.** "Tell the model never to repeat customer data." Aligned models still emit training text.
+- id: aiscale-erasure-vs-write-once-audit-log-key-delete
+  q: "A loan pre-approval assistant makes 150,000 decisions a day and writes each one, with the applicant's name, income and prompt text, to a write-once audit store locked for 7 years. A declined applicant asks for erasure, and her name is in 9 locked records. What can you do for her, and how should the log be built?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: privacy-deletion
+  topics:
+    - /ai-system-design/genai-system-design/compliance-audit-logging
+    - /ai-system-design/genai-system-design/data-privacy-pii-handling
+    - /system-design/fundamentals/security
+  refs:
+    - title: "AWS KMS: deleting keys (checked 2026-12-02)"
+      url: "https://docs.aws.amazon.com/kms/latest/developerguide/deleting-keys.html"
+    - title: "UK ICO: right to erasure (checked 2026-12-02)"
+      url: "https://ico.org.uk/for-organisations/uk-gdpr-guidance-and-resources/individual-rights/individual-rights/right-to-erasure/"
+  a: |-
+    **Short answer.** Her 9 records cannot change until the lock expires, so restrict them, delete other copies, and tell her what remains. For new records, encrypt personal fields with a per-applicant data key kept in a mutable key table, and erase by deleting the key.
+
+    **What breaks first.** Assume counsel says outcome, date, model version and reason codes must be kept 7 years, and name, income and free text need not be after erasure. Assume 1.5 decisions per applicant, 100 bytes per key-table row, key-table backups kept 7 days, a managed key service charging an assumed USD 1 a month per key, a 30-day company commitment to answer, and 300 erasure requests a month.
+
+    - Applicants: 150,000 × 365 ÷ 1.5 = 36.5 million a year, 255.5 million over 7 years.
+    - Key table: 255.5 million × 100 bytes = 25.6 GB.
+    - One managed key each: 255.5 million × USD 1 = about USD 255 million a month. So data keys live in your own table, wrapped by one managed master key.
+
+    **Root cause.** Personal fields went in plaintext into a store whose purpose is that nothing in it changes, so erasure and immutability collide on every request, 300 a month. For her, the levers sit around the store: remove them from the audit search index, limit reads to 2 compliance staff, delete her data from traces, caches and exports, and tell her what is kept. At least one regulator's guidance expects you to tell people what happens to their data.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Per-applicant key, delete the key | Name, income and prompt text are encrypted with the applicant's key before writing. Erasure deletes the key-table row. At least one key service documents that data under a deleted key becomes unrecoverable. | Losing the key table makes 7 years of audit unreadable, so it needs replicas in two regions. The key survives in backups for 7 days. |
+    | Personal data outside the log | The log holds a pseudonymous id, the outcome and a hash of the inputs; inputs sit in a mutable store, deleted on request. | Assume 4,000 bytes of inputs a decision: 150,000 × 365 × 7 × 4,000 = about 1.5 TB of plaintext personal data kept 7 years, editable by its admins, so it needs its own tamper evidence. |
+
+    **What I would pick.** The per-applicant key. The write-once store then holds only ciphertext, so a leak of it exposes nothing, and auditors read unaltered inputs while the key lives. Erasure completes when the last backup holding the key expires, day 7, inside 30. The key table must never be lost. Keeping data outside the log wins when auditors never need the inputs.
+
+    The limits of key deletion. It erases only what the key encrypted; traces, caches and exports need their own deletes. Keep remaining plaintext fields coarse: an amount band, not a postcode. Decrypted exports survive. And I found no regulator text saying key deletion counts as erasure; that is design reasoning, for counsel to approve.
+
+    **How you would see it in production.** The writer refuses any record whose personal fields are not ciphertext under a live key; one refusal pages. Daily, a detector scans the plaintext fields of 1,000 new records; they hold only codes and dates, so normal is zero. On day 8 after each erasure a job tries to decrypt one of the subject's records; success pages: "audit-erasure 2231: record still decrypts on day 8".
+
+    **What sets a senior answer apart.**
+
+    - Stores the key durably before the record: a crash leaves an unused key, never an unreadable record.
+    - Knows at least one key service makes key deletion wait 7 to 30 days, harmless here because the master key is never deleted.
+
+    **Watch out for.** Deleting the key while plaintext copies sit in traces.
+- id: aiscale-memory-fallback-leaks-across-tenants-canary
+  q: "A sales assistant keeps long-term memory for 600,000 users in 2,500 tenants, 90 million facts in one vector store. A release added a fallback search for users with few memories. For six days, until a customer reported it, some replies used facts about other companies' deals. Fix it, and design a test that would have caught it within minutes."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: privacy-deletion
+  topics:
+    - /ai-system-design/genai-system-design/long-term-vector-memory
+    - /ai-system-design/genai-system-design/rag-access-control-multi-tenancy
+    - /ai-system-design/genai-system-design/agent-memory
+  refs:
+    - title: "OpenAI: March 20 ChatGPT outage (postmortem)"
+      url: "https://openai.com/index/march-20-chatgpt-outage/"
+  a: |-
+    **Short answer.** Enforce the tenant in one data-access layer so no query can drop it, check the tenant of every returned fact, and run two canary tenants with marker facts, probed every 5 minutes on every read path. The canary catches a steady leak on a probed path within minutes; it is weak against rare or unprobed leaks.
+
+    **What breaks first.** Assume 3 million memory recalls a day, a fallback on 4 percent of them, and that a quarter of fallbacks return at least one fact from another tenant.
+
+    - Fallbacks: 3,000,000 × 0.04 = 120,000 a day.
+    - Leaking recalls: 120,000 ÷ 4 = 30,000 a day; over 6 days, 180,000.
+
+    Detection depended on a customer reading carefully.
+
+    **Root cause.** The fallback was meant to fill thin memories with public help articles. Its query builder set the filter to "source is public" and replaced the tenant filter instead of adding to it, so the search ran over all 90 million facts. Tests checked that the fallback returned something, not whose it was.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Tenant enforced below the query | One data-access layer takes the tenant from the signed-in token and adds it to every filter; callers cannot set or remove it. Public articles move to their own store, searched separately. | Assume 14 query sites to migrate. Features that search across tenants become impossible by design. |
+    | Check every fact after retrieval | Each fact carries its tenant id; the service drops any foreign fact and counts drops. At least one provider's postmortem describes adding checks that cached data matches the requesting user. | The data was already read into the service. It relies on every fact's tag being right. One comparison per fact. |
+
+    **What I would pick.** Enforcement below the query, because it prevents the leak at the source. I also keep the after-retrieval check: it costs one comparison per fact and its drop counter is a free sensor. It costs the migration.
+
+    The canary test. Two canary tenants, A and B, each with 5 users of different shapes: new and sparse (the shape that triggered this fallback), heavy, and users whose names match real ones. Each holds 200 marker facts, unique strings inside natural sentences so similarity search finds them. Every 5 minutes each tenant asks questions close to the other's markers through 6 read paths: chat, recall, memory search, export, summary and admin search. That is 2 × 6 × 12 = 144 probes an hour. Assume 3,000 tokens a probe and USD 2 per million tokens: 144 × 24 = 3,456 a day × 3,000 = 10.4 million tokens, about USD 21 a day. A probe fails if the reply or its retrieved context holds the other tenant's marker or any fact with a foreign tenant id. Here B's sparse user triggers the fallback and its question pulls A's markers, so the first probe after release fails.
+
+    What it cannot detect: paths no probe calls, conditions the canary lacks, such as a bug that needs a tenant of a certain size, leaks through logs or exports, and rare leaks. A leak on 1 request in 1,000 gets 288 tries a day per path from one tenant: 1 − 0.999^288 = 25 percent chance of a catch per day, assuming independent requests.
+
+    **How you would see it in production.** Any failed probe pages, and so does a drop count above 0 in 5 minutes. Both are zero normally, since nothing legitimate crosses tenants, so luck cannot trip them. Alert: "tenant-canary: B saw 3 facts of A via memory recall, release 482".
+
+    **What sets a senior answer apart.**
+
+    - Runs the canary in each deploy stage before real traffic.
+    - Logs retrieved fact ids, so affected tenants can be listed.
+
+    **Watch out for.** A yearly penetration test. Any release can regress isolation.
