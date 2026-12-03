@@ -680,6 +680,18 @@ jobs:
         env:
           GOVERNANCE_MODE: ${{ (github.ref_name == 'main' || github.base_ref == 'main') && 'release' || 'pr' }}
         run: npm run check:governance -- --mode "$GOVERNANCE_MODE"
+      # Software bill of materials (T-016): CycloneDX JSON of every package in the lockfile with its version,
+      # licence and hash, kept with the run. `npm sbom` refuses this tree (it ignores package.json overrides), so
+      # apps/web/scripts/governance/sbom.ts writes it from package-lock.json.
+      - name: SBOM (CycloneDX)
+        if: ${{ !cancelled() }}
+        run: npm run sbom -w web -- sbom.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: sbom-cyclonedx
+          path: apps/web/sbom.cdx.json
+          retention-days: 90
 
   # ── The one required check ────────────────────────────────────────────────────────────────────────────────────
   # Branch rulesets (.github/rulesets/) name only this job, so adding or renaming a job above never needs a change
