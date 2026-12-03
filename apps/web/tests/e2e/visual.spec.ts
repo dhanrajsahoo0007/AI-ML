@@ -22,6 +22,29 @@ async function settle(page: Page, url: string) {
   await page.goto(url);
   await page.waitForLoadState("networkidle");
   await page.evaluate(() => document.fonts.ready);
+  // The "Updated" date (src/components/article/updated-date.tsx) is masked, but the mask takes the label's width,
+  // and the label changes from the server's absolute date to a relative one after hydration, which can land after
+  // networkidle. Wait for the client label (same rules as the component) so the shot never depends on that race;
+  // before this, mobile baselines made on a slow machine had the server label and CI saw the client one.
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll("time[datetime]")].every((el) => {
+      if (!el.textContent?.startsWith("Updated ")) return true;
+      const then = new Date(el.getAttribute("datetime") ?? "");
+      if (Number.isNaN(then.getTime())) return true;
+      const now = new Date();
+      const startOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+      const days = Math.round((startOf(now) - startOf(then)) / 86_400_000);
+      const label =
+        days <= 0
+          ? "today"
+          : days === 1
+            ? "yesterday"
+            : days < 7
+              ? `${days} days ago`
+              : `on ${then.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}`;
+      return el.textContent.trim() === `Updated ${label}`;
+    })
+  );
 }
 
 for (const vp of VIEWPORTS) {
