@@ -8,6 +8,9 @@ import { z } from "zod";
 import { features, type FeatureFlag } from "@/config/features";
 import { allSections, isPathVisible, sectionOfKind } from "@/features/sections/registry";
 import { checkAnswerMdx, extractInterviewQuestions, hasInterviewQuestions } from "@/lib/question-answer";
+import { companyTagBasis, reportedViaProblem, type ReportLink } from "@/lib/company-tags";
+
+export { companyTagBasis };
 
 // The interview question library: every question has a category and subsection from
 // content/question-bank/taxonomy.yaml. Questions come from two places:
@@ -16,6 +19,8 @@ import { checkAnswerMdx, extractInterviewQuestions, hasInterviewQuestions } from
 // - practice questions inside articles, filed by content/question-bank/articles.yaml.
 // A YAML question can list `topics` (site pages it belongs to; it is shown on each of them) and `followUps` (the
 // questions an interviewer asks next). A follow-up is a question of its own with `parent` set.
+// Company tags are "reported" only with a basis in the data (`source: outcome-school`, or `reportedVia` links to
+// public reports); every other tag is "representative" (lib/company-tags.ts words the two differently).
 // Answers from both places are MDX with a restricted component set (lib/question-answer.ts); the library pages
 // compile them with components/mdx/question-answer.tsx.
 
@@ -42,8 +47,10 @@ export interface LibraryQuestion {
   level?: Level;
   category: string;
   subcategory: string;
-  /** Company slugs. */
+  /** Company slugs. What the tags claim depends on `companyTagBasis(question)` (lib/company-tags.ts). */
   companies: string[];
+  /** Public reports that the tagged companies asked this question (https links); empty for most questions. */
+  reportedVia: ReportLink[];
   related?: LinkRef;
   /** Site pages the question is tagged to, main topic first. The question is listed on each of them. */
   topics: LinkRef[];
@@ -233,10 +240,11 @@ export interface RawQuestion {
   topics?: unknown;
   followUps?: unknown;
   signals?: unknown;
+  reportedVia?: unknown;
 }
 
 // The fields a follow-up may have (anything else, a nested `followUps` included, is an error).
-const FOLLOW_UP_KEYS = new Set(Object.keys({ q: 0, a: 0, level: 0, companies: 0, topics: 0, refs: 0 }));
+const FOLLOW_UP_KEYS = new Set(Object.keys({ q: 0, a: 0, level: 0, companies: 0, topics: 0, refs: 0, reportedVia: 0 }));
 
 function loadYamlQuestions(
   categories: Map<string, Pick<Category, "track" | "subsections">>,
@@ -291,6 +299,13 @@ export function parseYamlQuestions(
     }
     const refs = Array.isArray(r.refs) ? (r.refs as QuestionRef[]) : [];
     for (const ref of refs) if (!ref?.title || !/^https:\/\//.test(ref?.url ?? "")) errors.push(`${where}: bad ref`);
+    let reportedVia: ReportLink[] = [];
+    if (r.reportedVia !== undefined) {
+      const problem = reportedViaProblem(r.reportedVia);
+      if (problem) errors.push(`${where}: ${problem}`);
+      else if (companies.length === 0) errors.push(`${where}: reportedVia without companies (it backs a company tag)`);
+      else reportedVia = r.reportedVia as ReportLink[];
+    }
     return {
       q: String(r.q).trim(),
       a: String(r.a).trim(),
@@ -298,6 +313,7 @@ export function parseYamlQuestions(
       companies,
       topics,
       refs,
+      reportedVia,
     };
   };
 
@@ -395,9 +411,17 @@ function loadArticleQuestions(
     const { data, content } = matter(fs.readFileSync(file, "utf8"));
     const related = { href, title: (data.title as string) ?? href };
     const rel = path.relative(CONTENT, file);
-    for (const { question: q, level, answer: a, companies: names = [] } of extractInterviewQuestions(content)) {
+    for (const found of extractInterviewQuestions(content)) {
+      const { question: q, level, answer: a, companies: names = [] } = found;
       const id = `${href}#${slugify(q)}`;
       for (const problem of checkAnswerMdx(a)) errors.push(`${rel} ${id}: ${problem}`);
+      let reportedVia: ReportLink[] = [];
+      if (found.reportedVia !== undefined) {
+        const problem = reportedViaProblem(found.reportedVia);
+        if (problem) errors.push(`${rel} ${id}: ${problem}`);
+        else if (names.length === 0) errors.push(`${rel} ${id}: reportedVia without companies`);
+        else reportedVia = found.reportedVia as ReportLink[];
+      }
       const companies: string[] = [];
       for (const name of names) {
         const slug = companySlugByName.get(name);
@@ -417,6 +441,7 @@ function loadArticleQuestions(
         topics: [],
         signals: [],
         refs: [],
+        reportedVia,
         source: "article",
         followUps: [],
       });
@@ -563,7 +588,7 @@ export function getQuestions({
 }
 
 /**
- * The library questions tagged to a page (`topics`), for the "Reported in interviews" list on that page. A follow-up
+ * The library questions tagged to a page (`topics`), for the practice question list on that page. A follow-up
  * tagged to the page is returned on its own unless its parent is tagged too (the parent then carries it).
  */
 export function getQuestionsForTopic(href: string) {

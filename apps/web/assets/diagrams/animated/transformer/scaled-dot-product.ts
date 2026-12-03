@@ -1,106 +1,206 @@
 import type { LayoutShape, LayoutSpec, LayoutTone } from "@/components/diagrams/types";
-import { ROLE_TONE, block, miniMap } from "@/components/diagrams/presets/transformer";
+import { ROLE_TONE, laneMap } from "@/components/diagrams/presets/transformer";
 
-// Figure 2 (left) of "Attention Is All You Need" (Vaswani et al., 2017), redrawn in the site's colour legend: scaled
-// dot-product attention, read from the bottom up. A locator on the left rings the encoder's self-attention block, the
-// block this panel zooms into (the same arithmetic runs inside every attention block of the model).
-//
-// Facts drawn here, checked against the paper (arXiv 1706.03762 v7):
-// - §3.2.1, Eq. 1: Attention(Q, K, V) = softmax(Q Kᵀ / √d_k) V. Queries and keys go into the first MatMul, the
-//   scores are divided by √d_k, then softmax, then a second MatMul with V.
-// - Figure 2 (left): the order is MatMul → Scale → Mask (opt.) → SoftMax → MatMul, with V entering the last MatMul.
-// - §3.2.3: the mask sets illegal positions to −∞ "inside of scaled dot-product attention"; it comes after the scale
-//   and before the softmax, and it is optional (used in the decoder's self-attention).
+// Scaled dot-product attention as a strip of matrices for one three-token sentence, "I love tea", read left to right:
+// Q and K make a 3 × 3 score table, the table is divided by √d_k, each row goes through softmax, and the weights mix
+// the values. Step 5 adds the decoder's case below: the same table masked above the diagonal before the softmax. The
+// composition and the worked numbers are ours; the facts follow Vaswani et al. (2017, arXiv 1706.03762 v7), cited in
+// the page text:
+// - §3.2.1, Eq. 1: Attention(Q, K, V) = softmax(Q Kᵀ / √d_k) V; one softmax per query row.
 // - §3.2.2: d_k = d_model / h = 512 / 8 = 64, so √d_k = 8.
-// - §3.2.1 (end): the scale exists because large dot products push the softmax into regions with tiny gradients.
+// - §3.2.3: in the decoder's self-attention, illegal (future) positions are set to −∞ before the softmax.
+//
+// Working (illustrative raw scores; 4 drawn columns stand for 64):
+//   Q Kᵀ = [[16, 4, 8], [4, 20, 12], [8, 12, 24]] → ÷ 8 = [[2.0, 0.5, 1.0], [0.5, 2.5, 1.5], [1.0, 1.5, 3.0]]
+//   softmax rows: e^[2, .5, 1] = [7.389, 1.649, 2.718], Σ 11.756 → [.63, .14, .23]
+//                 e^[.5, 2.5, 1.5] = [1.649, 12.182, 4.482], Σ 18.313 → [.09, .67, .24]
+//                 e^[1, 1.5, 3] = [2.718, 4.482, 20.086], Σ 27.286 → [.10, .16, .74]
+//   masked: row 1 keeps only "I" → [1, 0, 0]; row 2 e^[.5, 2.5] Σ 13.831 → [.12, .88, 0]; row 3 unchanged.
 
-const CX = 410; // centre of the zoomed column
-const BW = 150;
-const BX = CX - BW / 2;
-const VX = BX + BW + 50; // x of the line that carries V up the right side
-const NOTE_X = VX + 26;
-const NOTE_W = 196;
+const WORDS = ["I", "love", "tea"];
+const RAW = [
+  [16, 4, 8],
+  [4, 20, 12],
+  [8, 12, 24],
+];
+const SCALE = 8;
+const SCALED = RAW.map((row) => row.map((v) => v / SCALE));
+const softmax = (row: number[]) => {
+  const e = row.map((v) => (Number.isFinite(v) ? Math.exp(v) : 0));
+  const sum = e.reduce((a, b) => a + b, 0);
+  return e.map((v) => v / sum);
+};
+const WEIGHTS = SCALED.map(softmax);
+const MASKED = SCALED.map((row, r) => row.map((v, c) => (c > r ? -Infinity : v)));
+const MASKED_WEIGHTS = MASKED.map(softmax);
 
-// Bottom to top, as in the paper: top edges of each block.
-const Y = { out: 70, mm2: 112, softmax: 172, mask: 232, scale: 306, mm1: 380, inputs: 448 };
-const CELL = 32;
+const CELL = 30;
+const SMALL = 16;
+const TOP = 200;
+const LOW = 358;
 
-const text = (
+/** A cell's text: −∞ for a masked score; a weight of exactly 0 or 1 without decimals. */
+function fmt(v: number, digits: number) {
+  if (!Number.isFinite(v)) return "−∞";
+  if (digits === 2 && (v === 0 || v === 1)) return String(v);
+  return v.toFixed(digits).replace(/^0\./, ".");
+}
+
+/** A grid of labelled cells; `shade` maps a value to 0–1 for the cell's weight. */
+function grid(
   id: string,
   x: number,
   y: number,
-  w: number,
-  label: string,
-  h = 34,
-  tone: LayoutTone = ROLE_TONE.masked
-) => ({ id, type: "text", x, y, w, h, label, tone }) as LayoutShape;
-const up = (id: string, x: number, from: number, to: number, label?: string): LayoutShape => ({
+  values: number[][],
+  tone: LayoutTone,
+  opts: { digits: number; shade: (v: number) => number; step?: number }
+): LayoutShape[] {
+  return values.flatMap((row, r) =>
+    row.map((v, c): LayoutShape => ({
+      id: `${id}-${r}-${c}`,
+      type: "cell",
+      x: x + c * CELL,
+      y: y + r * CELL,
+      w: CELL,
+      h: CELL,
+      tone: Number.isFinite(v) ? tone : ROLE_TONE.masked,
+      weight: Number.isFinite(v) ? opts.shade(v) : undefined,
+      label: fmt(v, opts.digits),
+      quiet: true,
+      step: opts.step,
+    }))
+  );
+}
+
+/** A small unlabelled block standing for a 3 × 64 matrix (3 rows, 4 drawn columns). */
+function slab(id: string, x: number, y: number, tone: LayoutTone, step?: number): LayoutShape[] {
+  return Array.from({ length: 12 }, (_, i) => ({
+    id: `${id}-${i}`,
+    type: "cell" as const,
+    x: x + (i % 4) * SMALL,
+    y: y + Math.floor(i / 4) * SMALL,
+    w: SMALL,
+    h: SMALL,
+    tone,
+    fill: "pastel" as const,
+    quiet: true,
+    step,
+  }));
+}
+
+const text = (id: string, x: number, y: number, w: number, label: string, h = 34, step?: number, tone?: LayoutTone) =>
+  ({ id, type: "text", x, y, w, h, label, tone: tone ?? ROLE_TONE.masked, step }) as LayoutShape;
+const arrow = (id: string, x: number, y: number, w: number, h: number, label?: string, step?: number): LayoutShape => ({
   id,
   type: "arrow",
   x,
-  y: from,
-  w: 0,
-  h: to - from,
+  y,
+  w,
+  h,
   label,
+  step,
 });
-const input = (id: string, cx: number, label: string, tone: LayoutShape["tone"], word: string): LayoutShape[] => [
-  { id, type: "cell", x: cx - CELL / 2, y: Y.inputs, w: CELL, h: CELL, label, tone, fill: "pastel" },
-  text(`${id}-word`, cx - 40, Y.inputs + CELL + 4, 80, word, 18, tone),
-];
 
-const blocks: LayoutShape[] = [
-  block("mm2", "matmul", BX, Y.mm2, { h: 30, label: "MatMul" }),
-  block("softmax", "softmax", BX, Y.softmax, { h: 30, label: "SoftMax" }),
-  block("mask", "mask", BX, Y.mask, { label: "Mask", sub: "(optional)" }),
-  block("scale", "scale", BX, Y.scale, { label: "Scale\n÷ √d_k" }),
-  block("mm1", "matmul", BX, Y.mm1, { h: 30, label: "MatMul" }),
-];
+const X = { qk: 60, scores: 210, scaled: 420, weights: 630, out: 860 };
 
-const QX = CX - 40;
-const KX = CX + 40;
+const shapes: LayoutShape[] = [
+  // Locator: our overview in miniature, with every attention box ringed.
+  ...laneMap("map", 24, 26, { width: 150, ring: ["enc-attn", "dec-attn", "dec-xattn"] }),
+  text(
+    "here",
+    190,
+    34,
+    260,
+    "the same arithmetic runs in all three\nattention boxes, in every layer",
+    34,
+    1,
+    ROLE_TONE.attention
+  ),
 
-const flow: LayoutShape[] = [
-  ...input("q", QX, "Q", ROLE_TONE.query, "queries"),
-  ...input("k", KX, "K", ROLE_TONE.key, "keys"),
-  ...input("v", VX, "V", ROLE_TONE.value, "values"),
-  up("q>mm1", QX, Y.inputs - 4, Y.mm1 + 34),
-  up("k>mm1", KX, Y.inputs - 4, Y.mm1 + 34),
-  { id: "mm1>scale", type: "arrow", x: 0, y: 0, from: "mm1", to: "scale" },
-  { id: "scale>mask", type: "arrow", x: 0, y: 0, from: "scale", to: "mask" },
-  { id: "mask>softmax", type: "arrow", x: 0, y: 0, from: "mask", to: "softmax" },
-  { id: "softmax>mm2", type: "arrow", x: 0, y: 0, from: "softmax", to: "mm2" },
-  // V climbs the right side and enters the last MatMul from the side.
-  { id: "v>mm2", type: "arrow", x: 0, y: 0, from: "v", to: "mm2", via: [[VX, Y.mm2 + 15]] },
-  text("out", CX - 90, Y.out - 18, 180, "Attention(Q, K, V)", 20),
-  { id: "mm2>out", type: "arrow", x: 0, y: 0, from: "mm2", to: "out" },
-];
+  // Step 1: Q and K, one row per token.
+  text("q-label", X.qk - 30, TOP - 34, 124, "queries Q, 3 × 64", 22, 1, ROLE_TONE.query),
+  ...slab("q", X.qk, TOP, ROLE_TONE.query, 1),
+  text("k-label", X.qk - 30, TOP + 66, 124, "keys K, 3 × 64", 22, 1, ROLE_TONE.key),
+  ...slab("k", X.qk, TOP + 92, ROLE_TONE.key, 1),
+  ...WORDS.map((w, i) => text(`row-${i}`, X.qk - 44, TOP + i * SMALL - 2, 40, w, 20, 1)),
+  arrow("qk>scores", X.qk + 72, TOP + 40, X.scores - X.qk - 84, 0, "Q · Kᵀ", 1),
+  text("scores-label", X.scores - 10, TOP - 34, 110, "scores, 3 × 3", 22, 1, ROLE_TONE.score),
+  ...grid("scores", X.scores, TOP, RAW, ROLE_TONE.score, { digits: 0, shade: (v) => v / 24, step: 1 }),
+  ...WORDS.map((w, i) => text(`col-${i}`, X.scores + i * CELL - 5, TOP + 3 * CELL + 4, CELL + 10, w, 18, 1)),
 
-// Plain-words notes beside each block, right of the V line.
-const notes: LayoutShape[] = [
-  text("n-mm1", NOTE_X, Y.mm1 - 2, NOTE_W, "scores = Q Kᵀ:\nevery query · every key"),
-  text("n-scale", NOTE_X, Y.scale + 5, NOTE_W, "÷ √64 = ÷ 8, so the softmax\ndoes not saturate"),
-  text("n-mask", NOTE_X, Y.mask + 5, NOTE_W, "−∞ where a token\nmust not look"),
-  text("n-softmax", NOTE_X, Y.softmax - 2, NOTE_W, "each row becomes weights\nthat sum to 1"),
-  text("n-mm2", NOTE_X, Y.mm2 - 2, NOTE_W, "weights × V: a weighted\nsum of the values"),
-];
+  // Step 2: divide by √d_k.
+  arrow("scores>scaled", X.scores + 3 * CELL + 10, TOP + 45, X.scaled - X.scores - 3 * CELL - 20, 0, "÷ √64 = 8", 2),
+  text("scaled-label", X.scaled - 10, TOP - 34, 110, "scaled scores", 22, 2, ROLE_TONE.scale),
+  ...grid("scaled", X.scaled, TOP, SCALED, ROLE_TONE.scale, { digits: 1, shade: (v) => v / 3, step: 2 }),
 
-// Locator: Figure 1 in miniature, with the encoder's self-attention ringed.
-const MAP_X = 28;
-const MAP_Y = 160;
-const locator: LayoutShape[] = [
-  ...miniMap("map", MAP_X, MAP_Y, { width: 150, ring: ["enc-mha"] }),
-  text("here", MAP_X - 6, MAP_Y + 178, 162, "you are here:\nencoder self-attention", 34, ROLE_TONE.attention),
+  // Step 3: softmax, one row at a time.
+  arrow(
+    "scaled>weights",
+    X.scaled + 3 * CELL + 10,
+    TOP + 45,
+    X.weights - X.scaled - 3 * CELL - 20,
+    0,
+    "softmax per row",
+    3
+  ),
+  text("weights-label", X.weights - 20, TOP - 34, 130, "weights, rows sum to 1", 22, 3, ROLE_TONE.weight),
+  ...grid("weights", X.weights, TOP, WEIGHTS, ROLE_TONE.weight, { digits: 2, shade: (v) => v, step: 3 }),
+
+  // Step 4: the weights mix the values.
+  text("v-label", X.out - 30, TOP + 66, 124, "values V, 3 × 64", 22, 4, ROLE_TONE.value),
+  ...slab("v", X.out, TOP + 92, ROLE_TONE.value, 4),
+  arrow("weights>out", X.weights + 3 * CELL + 10, TOP + 24, X.out - X.weights - 3 * CELL - 20, 0, "× V", 4),
+  text("out-label", X.out - 30, TOP - 34, 124, "output, 3 × 64", 22, 4, ROLE_TONE.attention),
+  ...slab("out", X.out, TOP, ROLE_TONE.attention, 4),
+  { id: "v>out", type: "arrow", x: X.out + 32, y: TOP + 90, w: 0, h: -38, step: 4 },
+
+  // Step 5: the decoder masks the future before the softmax.
+  text(
+    "mask-label",
+    X.scaled - 210,
+    LOW + 20,
+    196,
+    "decoder self-attention:\n−∞ above the diagonal",
+    40,
+    5,
+    ROLE_TONE.mask
+  ),
+  arrow("scaled>masked", X.scaled + 45, TOP + 3 * CELL + 26, 0, LOW - TOP - 3 * CELL - 32, undefined, 5),
+  ...grid("masked", X.scaled, LOW, MASKED, ROLE_TONE.scale, { digits: 1, shade: (v) => v / 3, step: 5 }),
+  arrow(
+    "masked>weights",
+    X.scaled + 3 * CELL + 10,
+    LOW + 45,
+    X.weights - X.scaled - 3 * CELL - 20,
+    0,
+    "softmax per row",
+    5
+  ),
+  ...grid("mweights", X.weights, LOW, MASKED_WEIGHTS, ROLE_TONE.weight, { digits: 2, shade: (v) => v, step: 5 }),
+  text(
+    "mweights-note",
+    X.weights + 3 * CELL + 14,
+    LOW + 20,
+    150,
+    "no weight on a later\ntoken; rows still sum to 1",
+    40,
+    5
+  ),
 ];
 
 const spec: LayoutSpec = {
   kind: "layout",
   title: "Scaled dot-product attention",
-  width: 800,
-  height: 540,
-  groups: [
-    { id: "zoom", title: "Scaled Dot-Product Attention", tone: ROLE_TONE.attention, x: 226, y: 22, w: 556, h: 500 },
+  width: 980,
+  height: 470,
+  shapes,
+  steps: [
+    { title: "Every query meets every key" },
+    { title: "Divide by √d_k" },
+    { title: "Softmax turns each row into weights" },
+    { title: "The weights mix the values" },
+    { title: "In the decoder, mask the future first" },
   ],
-  shapes: [...locator, ...blocks, ...flow, ...notes],
 };
 
 export default spec;

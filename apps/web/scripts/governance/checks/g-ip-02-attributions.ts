@@ -1,9 +1,12 @@
-// G-IP-02: the attributions page (apps/web/content/pages/legal/attributions.mdx) credits every source in
-// apps/web/assets/LICENSES.yaml whose `attributionRequired` is true (by a link to its `url`, or its name), and
-// every source the page links to is still an entry of LICENSES.yaml (its `url` or `licenseUrl`). T-032 will
-// generate the page from LICENSES.yaml; until then, the hand-written page's extra credits are baselined.
+// G-IP-02: the attributions page matches apps/web/assets/LICENSES.yaml. The page is the hand-written intro in
+// apps/web/content/pages/legal/attributions.mdx followed by the list src/features/pages/attributions.ts generates
+// from the register at build time (T-032). Fails when the page loader no longer appends the generated list, a source
+// the register says needs attribution is not credited (a link to its `url`, or its name, and its attribution text),
+// a `licenseFile` is missing, or the page links a source that is not a `url`/`licenseUrl` in the register (a
+// hand-written credit for something we no longer use).
 import yaml from "js-yaml";
 import { licensesSchema } from "../../../src/lib/asset-schema";
+import { attributionsMarkdown } from "../../../src/features/pages/attributions";
 import { blankMarkdownCode, lineAt } from "../text";
 import { escapeRegExp, finding, lineOf, type Check, type Finding } from "../types";
 
@@ -23,7 +26,7 @@ const check: Check = {
   title: "The attributions page matches LICENSES.yaml",
   severity: "error",
   modes: ["pr", "release", "scheduled"],
-  baseline: true,
+  baseline: false,
   run(ctx) {
     const page = `${ctx.appDir}/content/pages/legal/attributions.mdx`;
     const licensesFile = `${ctx.appDir}/assets/LICENSES.yaml`;
@@ -44,22 +47,49 @@ const check: Check = {
       ];
     }
 
-    const text = blankMarkdownCode(source);
+    const findings: Finding[] = [];
+    // The page loader must append the generated list, or the register and the page drift apart again.
+    const loaderFile = `${ctx.appDir}/src/features/pages/page-doc.tsx`;
+    if (!/attributionsMarkdown\(/.test(ctx.read(loaderFile) ?? "")) {
+      findings.push(
+        finding(check, {
+          key: "page/not-generated",
+          file: loaderFile,
+          message: `${loaderFile} does not append the list generated from ${licensesFile}`,
+          fix: "Call attributionsMarkdown (src/features/pages/attributions.ts) for the attributions page in loadPageDoc",
+        })
+      );
+    }
+    for (const [key, entry] of Object.entries(licenses)) {
+      if (!entry.licenseFile || ctx.exists(`${ctx.appDir}/${entry.licenseFile}`)) continue;
+      findings.push(
+        finding(check, {
+          key: `license-file/${key}`,
+          file: licensesFile,
+          line: lineOf(licensesText, new RegExp(`^${escapeRegExp(key)}\\s*:`)),
+          message: `${licensesFile} names licenseFile ${entry.licenseFile} for "${entry.name}", but the file does not exist`,
+          fix: `Add the full licence text at ${ctx.appDir}/${entry.licenseFile}`,
+        })
+      );
+    }
+    const generated = attributionsMarkdown(licenses, (file) => ctx.read(`${ctx.appDir}/${file}`));
+    const text = `${blankMarkdownCode(source)}\n\n${blankMarkdownCode(generated)}`;
+    const flat = text.replace(/\\(.)/g, "$1").replace(/\s+/g, " ").toLowerCase();
     const links = [...text.matchAll(LINK)].map((m) => ({ label: m[1], url: m[2], line: lineAt(text, m.index!) }));
     const linked = new Set(links.map((l) => norm(l.url)));
-    const findings: Finding[] = [];
 
     for (const [key, entry] of Object.entries(licenses)) {
       if (!entry.attributionRequired) continue;
       // The name up to any parenthesis or comma, e.g. "Attention Is All You Need".
       const shortName = entry.name.split(/[(,]/)[0].trim();
-      if (linked.has(norm(entry.url)) || text.toLowerCase().includes(shortName.toLowerCase())) continue;
+      const credited = linked.has(norm(entry.url)) || flat.includes(shortName.toLowerCase());
+      if (credited && flat.includes(entry.attribution.replace(/\s+/g, " ").trim().toLowerCase())) continue;
       findings.push(
         finding(check, {
           key: `missing/${key}`,
           file: licensesFile,
           line: lineOf(licensesText, new RegExp(`^${escapeRegExp(key)}\\s*:`)),
-          message: `${licensesFile} says "${entry.name}" needs attribution, but ${page} does not credit it`,
+          message: `${licensesFile} says "${entry.name}" needs attribution, but /legal/attributions does not credit it with its attribution text`,
           fix: `Credit it on the attributions page with its attribution text and a link to ${entry.url}`,
         })
       );

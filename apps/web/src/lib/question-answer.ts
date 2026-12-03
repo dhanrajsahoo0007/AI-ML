@@ -50,6 +50,12 @@ interface ArticleQuestion {
   level?: string;
   /** Company names from `companies={["Meta", ...]}`; the caller resolves them against companies.yaml. */
   companies?: string[];
+  /**
+   * The objects of a `reportedVia={[{ title: "…", url: "https://…" }]}` attribute (public reports backing the company
+   * tags), unvalidated: the caller checks them with reportedViaSchema (lib/company-tags.ts). Undefined when absent;
+   * an attribute whose objects cannot be read gives `[null]`, so the check fails it.
+   */
+  reportedVia?: unknown[];
   /** The answer as MDX (see dedentAnswer). */
   answer: string;
 }
@@ -68,6 +74,25 @@ function companiesAttr(attrs: string): string[] | undefined {
   return list === undefined ? undefined : [...list.matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => m[1] ?? m[2]);
 }
 
+const REPORTED_VIA_RE = /\breportedVia=\{\[((?:[^\]"']|"[^"]*"|'[^']*')*)\]\}/;
+const OBJECT_RE = /\{((?:[^}"']|"[^"]*"|'[^']*')*)\}/g;
+const FIELD_RE = /(\w+)\s*:\s*(?:"([^"]*)"|'([^']*)')/g;
+
+/** The objects of a `reportedVia={[…]}` attribute: string fields only (`{ title: "…", url: "…" }`). */
+function reportedViaAttr(attrs: string): unknown[] | undefined {
+  if (!/\breportedVia=/.test(attrs)) return undefined;
+  const list = REPORTED_VIA_RE.exec(attrs)?.[1];
+  if (list === undefined) return [null];
+  const items: unknown[] = [];
+  for (const m of list.matchAll(OBJECT_RE)) {
+    const fields: Record<string, string> = {};
+    for (const f of m[1].matchAll(FIELD_RE)) fields[f[1]] = f[2] ?? f[3];
+    items.push(fields);
+  }
+  // Text outside the objects (a variable, an expression) cannot be checked.
+  return list.replace(OBJECT_RE, "").replace(/[\s,]/g, "") === "" ? items : [...items, null];
+}
+
 /**
  * Whether an article body holds at least one <InterviewQuestion> block. The tag may be followed by a space or
  * by a newline (attributes on their own lines); <InterviewQuestions>, the wrapper, does not count.
@@ -83,7 +108,14 @@ export function extractInterviewQuestions(mdx: string): ArticleQuestion[] {
     const question = attr(m[1], "question");
     if (!question) continue;
     const companies = companiesAttr(m[1]);
-    out.push({ question, level: attr(m[1], "level"), answer: dedentAnswer(m[2]), ...(companies && { companies }) });
+    const reportedVia = reportedViaAttr(m[1]);
+    out.push({
+      question,
+      level: attr(m[1], "level"),
+      answer: dedentAnswer(m[2]),
+      ...(companies && { companies }),
+      ...(reportedVia && { reportedVia }),
+    });
   }
   return out;
 }

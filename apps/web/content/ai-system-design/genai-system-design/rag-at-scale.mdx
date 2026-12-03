@@ -10,10 +10,10 @@ A RAG prototype on a thousand documents is five boxes: parse, chunk, embed, sear
 - Scale has **two axes**: corpus size stresses ingestion and the index; traffic stresses serving, caching and cost.
 - The running example grows from Brightpost's help centre (**1,200 articles, 3,600 chunks, 22 MB of vectors**) to its document archive: **10 million documents, 64 million chunks, 1 million users**.
 - Each hundredfold step breaks something new: exact search at 100,000 documents, one parser and one machine at 10 million, memory itself at 1 billion.
-- The replacement is **nine systems in three groups**: ingestion (parse, chunk, enrich), storage and retrieval (hybrid index, relational store, reranker), routing and safety (router, answer check with human approval, red teaming and evaluation).
+- Each break is fixed where it happens, and the fixes fall into three groups along the request path: ingestion (parse, chunk, enrich), storage and retrieval (hybrid index, relational store, reranker), routing and safety (router, answer check with human approval, red teaming and evaluation).
 - The estimate: **112.1 GB of index on 12 nodes**, a **3.5-day** OCR backfill, **57.9 questions a second** at peak.
 
-<KeyIdea>At ten million documents a RAG system stops being one pipeline and becomes nine systems: each one exists because a specific number (scanned pages, index bytes, questions a second) breaks the prototype in a specific place.</KeyIdea>
+<KeyIdea>At ten million documents a RAG system stops being one pipeline and becomes a set of separate systems: each one exists because a specific number (scanned pages, index bytes, questions a second) breaks the prototype in a specific place.</KeyIdea>
 
 ## Mental model
 
@@ -53,7 +53,7 @@ The ladder is the same pipeline at four sizes. Look at which column grows fastes
 - **Traffic** is how often someone asks: 1 million users, 1 million questions a day. It decides serving capacity, caching and cost per question.
 - The two grow apart. A legal archive can hold 10 million documents for 500 lawyers; a help bot can hold 1,200 articles for 1 million people. Say which axis you are sizing: sharding the index does nothing for 57.9 questions a second if the LLM is the bottleneck.
 
-### Ingestion: three systems
+### Ingestion: what the scans and formats break
 
 - **Parsing mixed formats.** The archive has PDFs (30% of contracts are scans with no text layer), office documents, spreadsheets, chat exports and email. A parser router sends each file to the cheapest parser that reads it and only scans to layout analysis and optical character recognition (OCR). Docling (MIT licence) and Apache Tika (Apache 2.0) are open-source examples. The number: **7.2 million scanned pages** of 42.6 million.
 - **Chunking by structure.** Cutting every 400 tokens splits tables, clauses and chat threads. At scale the chunker follows headings, table boundaries and one thread or ticket at a time. The number: **64 million chunks**, 17 for a contract, 2 for a chat export.
@@ -61,7 +61,7 @@ The ladder is the same pipeline at four sizes. Look at which column grows fastes
 
 [The Production RAG Stack](/ai-system-design/genai-system-design/rag-production-stack) names the real products for each system. Each has its own page: [Document Parsing & Layout Extraction](/ai-system-design/genai-system-design/document-parsing-and-layout), [Document Processing & Chunking Strategies](/ai-system-design/genai-system-design/document-processing-chunking) and [Metadata Extraction & Enrichment](/ai-system-design/genai-system-design/metadata-extraction-and-enrichment).
 
-### Storage and retrieval: three systems
+### Storage and retrieval: what 64 million chunks break
 
 At 64 million chunks retrieval is a funnel, each stage cheaper per chunk than the next. Follow one question down.
 
@@ -91,7 +91,7 @@ Three systems sit behind those stages:
   A filter applied after the search leaves users with narrow access few results or none, with no error: at 2% selectivity a top 100 from all 64 million chunks holds about 2 permitted ones. Fix: filter inside the search, or pre-filter in the relational store, and test with users who can read very little.
 </Callout>
 
-### Routing and safety: three systems
+### Routing and safety: what a million users break
 
 - **A router.** Greetings, follow-ups and arithmetic need no archive; multi-step requests go to a planner that calls tools (search, SQL) in order. The number: **30%** skip retrieval (illustrative), so peak retrievals fall from 57.9 to **40.5 a second**. See [Query Understanding & Rewriting](/ai-system-design/genai-system-design/query-understanding-and-rewriting) and [Agentic RAG](/ai-system-design/genai-system-design/agentic-rag).
 - **An answer check with human approval.** A check scores how well the chunks support the draft. Low confidence sends the question back to search with a rewrite; after a set number of tries the system says it does not know. Answers that trigger an irreversible action wait for a person, and every decision is logged. Corrective RAG (Yan et al., 2024) and Self-RAG (Asai et al., 2023) grade retrieval in this spirit. The number: each retry adds a search and a model call, so cap retries at one or two. See [Human-in-the-Loop & Approvals](/ai-system-design/genai-system-design/human-in-the-loop-and-approvals) and [Compliance & Audit Logging](/ai-system-design/genai-system-design/compliance-audit-logging).

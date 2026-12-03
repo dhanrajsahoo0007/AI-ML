@@ -30,7 +30,7 @@ Here is the same idea as one attention head on another sentence.
 
 <AnimatedDiagram
   spec="animated/transformer/attention-arcs-long-range"
-  caption="One head lets “it” reach straight back to “server”, five words away, in a single step; the weights are illustrative and sum to 1. After Vaswani et al. (2017), Figure 3."
+  caption="One head lets “it” reach straight back to “server”, five words away, in a single step; the weights are illustrative and sum to 1."
 />
 
 **How to read it:** "It" is the token asking; each arc's thickness is the weight it gives one word. The green row is one softmax row: "server" gets most, "request" (the other candidate noun) comes second. "Server" is five words back, yet it is one hop; a recurrent network would need five steps.
@@ -61,16 +61,17 @@ Here is the same idea as one attention head on another sentence.
 
 ## Architecture
 
-The formula is five operations in a fixed order; this is the paper's own diagram of them.
+The formula is a few operations in a fixed order (Vaswani et al., 2017, §3.2.1). Here they are as tables for one short sentence.
 
 <AnimatedDiagram
   spec="animated/transformer/scaled-dot-product"
-  caption="Queries are compared with keys, the scores are scaled, optionally masked and turned into weights, and the weights mix the values. Adapted from Vaswani et al. (2017), Figure 2."
+  stepper
+  caption="Every query meets every key in one table; the table is divided by √d_k, each row becomes weights that sum to 1, and the weights mix the values. The decoder masks the future before the softmax."
 />
 
-**How to read it:** Read bottom up. Q and K meet in the first MatMul, one score per query-key pair; V joins only at the last MatMul. The mask sits before the softmax, so the surviving weights still sum to one. The small model on the left marks where this block sits; every attention block runs the same arithmetic.
+**How to read it:** Left to right. Q and K meet in one score table, a row per query and a column per key; V joins only at the last step. The mask, used in the decoder, sets the scores above the diagonal to −∞ before the softmax, so the surviving weights still sum to one. The small map at the top marks the three attention boxes of the model; every one runs this arithmetic.
 
-**The numbers:** In the original Transformer, $d_k = 512 / 8 = 64$, so the Scale box divides every score by $\sqrt{64} = 8$.
+**The numbers:** In the original Transformer, $d_k = 512 / 8 = 64$, so every score is divided by $\sqrt{64} = 8$: 16 becomes 2.0, and the first row's softmax gives 0.63, 0.14 and 0.23.
 
 Step by step for one token:
 
@@ -166,10 +167,11 @@ One head gives each token one blend. Multi-head attention gives it several witho
 
 <AnimatedDiagram
   spec="animated/transformer/multi-head"
-  caption="Each of the 8 heads works on its own 64-wide slice, and Concat puts them back together at 512 wide. Adapted from Vaswani et al. (2017), Figure 2."
+  stepper
+  caption="Each of the 8 heads attends with its own 64-wide slice of the query, key and value; the head outputs are laid end to end at 512 wide and W_O mixes them."
 />
 
-**How to read it:** Each Linear is a stack because every head has its own projection, 512 wide in and 64 out. The eight heads attend in parallel, each with its own weights. Concat lays their outputs end to end and $W_O$ mixes them.
+**How to read it:** The query, key and value of one token are each a 512-wide bar cut into eight numbered slices; slice i belongs to head i, so each head has its own 64-wide projections. The eight heads attend in parallel. Their outputs are laid end to end and $W_O$ mixes them.
 
 **The numbers:** 512 / 8 = 64 per head; 8 × 64 = 512 after Concat. The weights total 4 × 512 × 512 = 1,048,576 per layer (no biases) for 8 heads or 1, hence a cost "similar to that of single-head attention with full dimensionality" (§3.2.2).
 
@@ -177,7 +179,7 @@ Because each head has its own projections, heads can learn different jobs on the
 
 <AnimatedDiagram
   spec="animated/transformer/attention-arcs-two-heads"
-  caption="Two heads in the same layer read the same sentence differently: one links the pronoun to its noun, the other looks one word back. Illustrative weights; after Vaswani et al. (2017), Figures 4 and 5."
+  caption="Two heads in the same layer read the same sentence differently: one links the pronoun to its noun, the other looks one word back. Illustrative weights."
 />
 
 **How to read it:** Head A (top) is the first figure's row: "it" reads mostly "server" (0.52). Head B (bottom) puts 0.72 to 0.86 of each word's weight on the word before it, carrying local order. One head has one softmax per token and could not do both.

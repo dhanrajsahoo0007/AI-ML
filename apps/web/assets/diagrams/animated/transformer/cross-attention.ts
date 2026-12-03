@@ -1,17 +1,17 @@
 import type { LayoutShape, LayoutSpec, LayoutTone } from "@/components/diagrams/types";
-import { ROLE_TONE, miniMap, vector } from "@/components/diagrams/presets/transformer";
+import { ROLE_TONE, laneMap, vector } from "@/components/diagrams/presets/transformer";
 
 // Cross-attention (encoder-decoder attention) on the worked example "I love tea" → "Ich liebe Tee". Two decoder
 // positions, "Ich" and "liebe", send queries (blue, from the decoder's own previous sub-layer); the encoder output for
 // "I", "love" and "tea" supplies keys (teal) and values (violet). The 2 × 3 weight matrix (green) says how much each
 // query reads from each source token, and each output (orange) is the weighted sum of the values. A locator on the
-// left rings the decoder's cross-attention block in Figure 1.
+// left rings the decoder's cross-attention box in our two-lane overview (transformer/architecture).
 //
 // Facts, checked against the paper (arXiv 1706.03762 v7):
 // - §3.2.3: in "encoder-decoder attention" layers the queries come from the previous decoder layer, and the memory
 //   keys and values come from the output of the encoder, so every decoder position can attend over all input
 //   positions. No causal mask here: the whole source sentence is known.
-// - §3.1, Figure 1: the output of the last encoder layer feeds the cross-attention of every one of the 6 decoder
+// - §3.1: the output of the last encoder layer feeds the cross-attention of every one of the 6 decoder
 //   layers.
 // - §3.2.1: weights = softmax(Q Kᵀ / √d_k), one softmax per query row, so each row sums to 1.
 //
@@ -148,12 +148,12 @@ const outputs: LayoutShape[] = [
   },
 ];
 
-// Locator: Figure 1 in miniature with the decoder's cross-attention ringed.
+// Locator: our two-lane overview in miniature, with the decoder's cross-attention ringed.
 const MAP_X = 18;
 const MAP_Y = 140;
 const locator: LayoutShape[] = [
-  ...miniMap("map", MAP_X, MAP_Y, { width: 150, ring: ["dec-xattn"] }),
-  text("here", MAP_X - 10, MAP_Y + 180, 170, "you are here:\ndecoder cross-attention", ROLE_TONE.attention, 34),
+  ...laneMap("map", MAP_X, MAP_Y, { width: 150, ring: ["dec-xattn"] }),
+  text("here", MAP_X - 10, MAP_Y + 84, 170, "you are here:\ndecoder cross-attention", ROLE_TONE.attention, 34),
 ];
 
 const spec: LayoutSpec = {

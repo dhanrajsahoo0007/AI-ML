@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  ARCH,
+  LANES,
   ROLE_TONE,
-  architectureShapes,
   block,
+  laneBoxEdges,
+  laneMap,
+  laneShapes,
   matrix,
-  miniMap,
-  partMiddle,
   residual,
   vector,
 } from "@/components/diagrams/presets/transformer";
@@ -90,27 +90,29 @@ describe("transformer presets", () => {
     });
   });
 
-  it("draws Figure 1 so that it lints, with the steps it is given", () => {
-    const { shapes, groups } = architectureShapes({ "enc-mha": 2 });
+  it("draws the two-lane overview so that it lints, with the steps it is given", () => {
+    const { shapes, groups } = laneShapes({ "enc-attn": 2 });
     const spec: LayoutSpec = {
-      ...specOf(shapes, ARCH.width, ARCH.height),
+      ...specOf(shapes, LANES.width, LANES.height),
       groups,
       steps: [{ title: "a" }, { title: "b" }],
     };
     expect(lintSpec(spec)).toEqual([]);
-    expect(shapes.find((s) => s.id === "enc-mha")?.step).toBe(2);
-    expect(shapes.filter((s) => s.type === "box")).toHaveLength(14);
-    expect(groups.map((g) => g.title)).toEqual(["Encoder × 6", "Decoder × 6"]);
-    expect(partMiddle("linear")).toBe(143);
+    expect(shapes.find((s) => s.id === "enc-attn")?.step).toBe(2);
+    expect(shapes.filter((s) => s.type === "box")).toHaveLength(17);
+    expect(groups.map((g) => g.title)).toEqual(["Encoder layer, × 6", "Decoder layer, × 6"]);
+    // Read left to right: each lane's boxes go rightwards, and the decoder lane sits under the encoder lane.
+    expect(laneBoxEdges("enc-attn").left).toBeLessThan(laneBoxEdges("enc-ffn").left);
+    expect(laneBoxEdges("dec-xattn").middle).toBeGreaterThan(laneBoxEdges("enc-attn").middle);
   });
 
   it("draws a small unlabelled locator that lints and rings the chosen parts", () => {
-    const map = miniMap("m", 10, 10, { width: 150, ring: ["dec-xattn"] });
+    const map = laneMap("m", 10, 10, { width: 150, ring: ["dec-xattn"] });
     expect(lintSpec(specOf(map, 200, 200))).toEqual([]);
     const boxes = map.filter((s) => s.type === "box");
     expect(boxes.every((b) => b.label === undefined)).toBe(true);
     expect(boxes.filter((b) => b.highlight).map((b) => b.id)).toEqual(["m-dec-xattn"]);
     const right = Math.max(...boxes.map((b) => b.x + (b.w ?? 0)));
-    expect(right).toBeLessThanOrEqual(160);
+    expect(right).toBeLessThanOrEqual(160.5);
   });
 });

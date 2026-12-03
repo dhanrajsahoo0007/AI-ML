@@ -12,14 +12,14 @@ const extraNav: { href: string; label: string; navGroup: PublicNavLink["navGroup
 export const siteConfig = {
   name: "TokensToScale",
   description:
-    "TokensToScale is a one-stop place to prepare for AI and system design interviews: deep-dives on LLMs, RAG, agents and production AI systems, classic system design case studies, and interview questions tagged with the companies where they were publicly reported.",
+    "TokensToScale is a one-stop place to prepare for AI and system design interviews: deep-dives on LLMs, RAG, agents and production AI systems, classic system design case studies, and interview questions tagged by company, each tag marked as reported by a public source or picked as practice.",
   nav,
   extraNav,
   hero: {
     badge: "One place for AI and system design interview prep",
     headline: ["From tokens", "to scale."],
     description:
-      "Deep-dives on **transformers**, **LLMs**, **RAG**, **agents** and **production AI systems**, plus **system design** case studies and interview questions publicly reported at top AI companies, so you can explain how ideas land in real systems.",
+      "Deep-dives on **transformers**, **LLMs**, **RAG**, **agents** and **production AI systems**, plus **system design** case studies and interview questions tagged by company, so you can explain how ideas land in real systems.",
     primaryCta: { label: "Explore GenAI & LLM Systems", href: "/ai-system-design" },
     secondaryCta: { label: "Explore Interview Practice", href: "/interviews" },
   },
@@ -78,13 +78,13 @@ export const siteConfig = {
         icon: "users",
         title: "Companies",
         description:
-          "See the questions publicly reported at top AI companies, with their interview loops and our answers.",
+          "Questions by company, split into those public sources report and our picks for each loop, with our answers.",
       },
     ],
   },
   cta: {
     headline: "Ready to master AI?",
-    description: "Start with the deep-dives, then practice the questions publicly reported at top AI companies.",
+    description: "Start with the deep-dives, then practice interview questions by topic and by company.",
     button: { label: "Explore GenAI & LLM Systems", href: "/ai-system-design" },
   },
 };

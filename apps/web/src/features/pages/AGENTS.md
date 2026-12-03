@@ -17,6 +17,9 @@ security, accessibility, pricing FAQ), fills in business placeholders, and rende
 - `storage-table.tsx`: `<StorageTable />`, the privacy page's cookie and browser-storage table, built at build time
   from `governance/data-inventory.yaml` (`storageRows()`; `devOnly` keys left out). `loadPageDoc` passes it to every
   page's MDX compile. Add a cookie or storage key to the register, never to `apps/web/content/pages/legal/privacy.mdx` (T-046).
+- `attributions.ts`: `attributionsMarkdown(licenses, readLicenseFile)`, the list `loadPageDoc` appends to the intro
+  of the attributions page (`apps/web/content/pages/legal/attributions.mdx`): every entry of `apps/web/assets/LICENSES.yaml` with link, licence, copyright,
+  attribution, trademarks, changes and the full `licenseFile` text. Check G-IP-02 fails if the loader stops calling it.
 - `billing-period.client.tsx`: `<BillingPeriod>`, the monthly/yearly switch on the pricing page (sets
   `data-period`; prices are server-rendered and shown with CSS variants).
 - `region-switcher.client.tsx`: `<RegionSwitcher countries>`, "Show prices for" on the pricing page: a select and

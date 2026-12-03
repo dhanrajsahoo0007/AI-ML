@@ -16,7 +16,7 @@ const check: Check = {
   title: "Adapted figures are not marked as original",
   severity: "error",
   modes: ["pr", "release", "scheduled"],
-  baseline: true,
+  baseline: false,
   run(ctx) {
     const assetsDir = `${ctx.appDir}/assets/`;
     const tracked = ctx.trackedFiles();

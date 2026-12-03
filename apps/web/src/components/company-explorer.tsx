@@ -7,6 +7,12 @@ import { CompanyLogo } from "@/components/company-logo";
 import { InterviewQuestions, type QuestionIcons } from "@/components/mdx/interview-qa";
 import { Eyebrow } from "@/components/ui/editorial";
 import { cn } from "@/lib/utils";
+import {
+  COMPANY_TAG_BASES,
+  companyQuestionsHeading,
+  companyQuestionsNote,
+  type CompanyTagBasis,
+} from "@/lib/company-tags";
 
 export interface ExplorerCompany {
   slug: string;
@@ -15,22 +21,28 @@ export interface ExplorerCompany {
   roles: string;
   loop: string;
   count: number;
+  /** Questions tagged with the company, by basis (lib/company-tags.ts). */
+  byBasis: Record<CompanyTagBasis, number>;
 }
 
-// Logo grid that filters the company-tagged question list; the choice is kept in ?company=.
+// Logo grid that filters the company-tagged question lists; the choice is kept in ?company=. Questions come in two
+// lists under their own headings: reported at the company (a public source says so) and selected for its
+// interviews (our own questions, chosen to fit its loop).
 export function CompanyExplorer({
   groups,
   companies,
   footer,
   icons,
-  children,
+  lists,
 }: {
   groups: string[];
   companies: ExplorerCompany[];
+  /** The source credit, shown under the reported list. */
   footer: React.ReactNode;
   /** Area and topic icons for the question list, rendered by the server page. */
   icons?: QuestionIcons;
-  children: React.ReactNode;
+  /** The question items of each basis, and how many questions each list holds. */
+  lists: Record<CompanyTagBasis, { count: number; items: React.ReactNode }>;
 }) {
   const [selected, setSelected] = useState("");
   const params = useSearchParams();
@@ -112,18 +124,28 @@ export function CompanyExplorer({
               <strong className="text-ink">Roles:</strong> {current.roles}
             </p>
             <p className="mt-3 text-[15px] leading-relaxed text-ink-2">
-              <strong className="text-ink">Interview loop (as publicly reported):</strong> {current.loop}
+              <strong className="text-ink">Interview loop (from public accounts):</strong> {current.loop}
             </p>
           </div>
         )}
-        <InterviewQuestions
-          title={current ? `Publicly reported ${current.name} questions` : "Questions tagged with a company"}
-          company={selected}
-          footer={footer}
-          icons={icons}
-        >
-          {children}
-        </InterviewQuestions>
+        {COMPANY_TAG_BASES.map((basis) => {
+          const count = current ? current.byBasis[basis] : lists[basis].count;
+          if (count === 0) return null;
+          return (
+            <div key={basis} data-company-list={basis}>
+              <InterviewQuestions
+                title={companyQuestionsHeading(basis, current?.name)}
+                note={companyQuestionsNote(basis)}
+                company={selected}
+                basis={basis}
+                footer={basis === "reported" ? footer : undefined}
+                icons={icons}
+              >
+                {lists[basis].items}
+              </InterviewQuestions>
+            </div>
+          );
+        })}
       </div>
     </>
   );

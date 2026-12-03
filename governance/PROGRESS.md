@@ -104,6 +104,59 @@ Owner tasks from the plan (sections 6 and 7.1). Agents never do these; they are 
   build existed to measure; calendar items `worker-size-budget` (tighten to 1.2 x the first measured size) and
   `spending-alerts` (Cloudflare, Neon, Resend). Not run on a real bundle yet.
 
+- **T-030 Honest company tags** (branch `feature/governance-content`, a2a2253d): a tag is "reported" only with a
+  basis in the data (`source: outcome-school`, or a new `reportedVia: [{ title, url }]` with https links on YAML
+  questions, follow-ups and the `<InterviewQuestion>` prop); everything else is "representative". One function,
+  `companyTagBasis` (`apps/web/src/lib/company-tags.ts`, re-exported by `question-bank.ts`), decides, and the same
+  module owns every label: chips "Reported at" / "Practice for"; company headings "Reported at <Company>" /
+  "Selected for <Company> interviews" with a one-line note each; `/companies` shows the two groups as separate lists.
+  Intros, meta descriptions, OG images, mock loop, DSA label, case-study prompt chips, taxonomy leads and the
+  `companies.yaml` header match. Counts: 420 reported (Outcome School) questions with tags; 474 representative (181
+  own questions, 269 follow-ups, 24 article questions); 0 `reportedVia` yet. G-IP-04 now fails on a bad or orphan
+  `reportedVia`, on a basis function that marks an unbacked question reported, on representative labels that say
+  "report" or "ask", and on hard-coded reported wording under `src/`; no baseline. e2e `claims.spec.ts` updated (not
+  run). Owner: approve the wording; add `reportedVia` only from public, non-NDA pages.
+- **T-032 Generated attributions page** (same branch, 5bdb8952): `/legal/attributions` = short MDX intro + the list
+  `attributionsMarkdown` (`apps/web/src/features/pages/attributions.ts`) builds from `LICENSES.yaml` at build time,
+  with full licence texts from `apps/web/licenses/`. Added Inter, JetBrains Mono, KaTeX (fonts MIT, verified on the
+  katex-fonts repository), Next.js, React, Motion, Base UI, Tailwind CSS, tw-animate-css, shadcn/ui, clsx,
+  tailwind-merge, web-vitals, PostHog JS, CodeMirror, Pyodide; removed the unused Excalidraw entry (Excalifont,
+  OFL-1.1, ships only inside exported Excalidraw diagrams and there are none) and Plus Jakarta Sans. G-IP-02 checks
+  the loader still generates the list and every `licenseFile` exists; no baseline. `attributions` version
+  `2026-12-draft-2`.
+- **T-031 Paper figures** (same branch, d295e055): redesigned as our own: the encoder-decoder overview (paper
+  Figure 1 two towers, bottom-up → two lanes read left to right, `laneShapes`/`laneMap` replace the Figure 1
+  geometry and its locator, also used by `cross-attention`), scaled dot-product (Figure 2 left block stack → strip of
+  score tables on "I love tea", mask as step 5), multi-head (Figure 2 right stacked projections → split, attend,
+  rejoin with eight-slice bars), BERT input (Figure 2 grid of three embedding rows → three table lookups for one
+  token), BERT recipe (Figure 1 two side-by-side bodies → three left-to-right rows sharing one encoder column).
+  Sidecars `source: original`; papers cited in text only; `vaswani-2017-attention` removed. Other "after Figure/Table"
+  wording reworded: attention arcs (our own layout), path length (data from Table 1, cited), feed-forward (§3.3
+  cited), Jamba block (our grid layout; "layer pattern as described by Lieber et al."). No "adapted from" remains on
+  a figure; the remaining uses are Outcome School text (licensed, NOTICE.md) and legal pages. G-IP-03 no baseline.
+  Visual baselines for these figures are stale (not regenerated: no Docker).
+- **T-034 Originality review** (same branch, see commit below):
+  - `genai-system-design/case-studies/design-interview-framework.mdx`: **changed.** Removed the timing quoted from
+    Educative's paid course ("deep dive at minute 17"); the step order no longer says it follows Chip Huyen's
+    write-up (reasoned in our own words, kept as a plain citation); the sentence naming Hello Interview and
+    ByteByteGo frameworks made generic; PracHub book-review link removed from Further reading. The ten steps, time
+    plan, examples and numbers are our own (ByteByteGo's is a seven-step model-centred framework); Hello Interview
+    and ByteByteGo stay as plain Further-reading citations.
+  - The RAG-at-scale pages planned from the video topic list ("RAG at 10 Million Documents", Code with Lucian):
+    `rag-at-scale.mdx` **changed**: the "nine systems in three groups" framing and the "three systems" headings
+    echoed the video's component map; reframed around what each number breaks (headings "what the scans and formats
+    break", "what 64 million chunks break", "what a million users break"); `scale-map` title and
+    `rag-fundamentals.mdx` pointer updated. Running example, numbers, figures and sources are our own. Not watched:
+    the review compared against the plan's topic list, not the video itself.
+    `document-parsing-and-layout`, `metadata-extraction-and-enrichment`, `vector-search-at-scale`,
+    `rag-security-and-red-teaming`, `rag-production-operations`: **original, no change.** Topics overlap the video
+    (tool names, hybrid search, red teaming) but structure follows the house template, the Brightpost example and
+    primary sources (papers, vendor docs).
+  - The six newest pages by git log (`rag-scenario-new-data-source`, `rag-online-evaluation-and-feedback`,
+    `rag-scenario-document-deletion`, `rag-scenario-vector-store-migration`, `rag-robustness-evaluation`,
+    `rag-scenario-llm-upgrade`): **original, no change**; none comes from the video; sources are vendor docs and
+    papers, cited in Further reading.
+
 ## Status on 2026-12-03 (work paused: weekly usage limit)
 
 Plan: `plans/governance-plan.md` in the SYSTEM-DESIGN repo. Card ids below are from that plan.
@@ -143,6 +196,12 @@ Plan: `plans/governance-plan.md` in the SYSTEM-DESIGN repo. Card ids below are f
 - Wave 2: T-030 (181 unsourced company tags), T-031 (paper figures), T-032 (generated attributions page; the
   hand-written page still names removed logo sources), T-033 exit work, T-034.
 - Wave 3: T-040 rest (only its newsletter part landed); T-041 to T-049 are done on feature branches (see below).
+- Wave 2: T-033 exit work. (T-030, T-031, T-032 and T-034 are done on `feature/governance-content`, not merged; see
+  Done.)
+- Wave 3: T-041 (newsletter list sync), T-042 (scheduled jobs), T-043 (refund cancels subscription), T-044
+  (checkout consent and price), T-045 (retention and deletion; six gaps are listed in `data-inventory.yaml`),
+  T-046 rest (generated cookie table), T-047 (terms at sign-up), T-048 rest (accessibility page, contrast),
+  T-049 (adult box at checkout).
 - Wave 4: T-050 to T-055. Wave 5: T-060 to T-063. Wave 6: T-070.
 
 ### Done on `feature/governance-billing` (2026-12-03, not pushed)
