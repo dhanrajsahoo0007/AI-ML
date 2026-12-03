@@ -12,12 +12,17 @@ interface Options {
   /** Exit status of the stubbed governance gate. */
   gate?: "pass" | "fail";
   branch?: string;
+  /** The current branch's upstream (default origin/<branch>). */
+  upstream?: string;
   prBase?: string;
   env?: Record<string, string>;
   stdin?: string;
 }
 
-function guard(command: string | null, { gate = "pass", branch = "feature/x", prBase, env = {}, stdin }: Options = {}) {
+function guard(
+  command: string | null,
+  { gate = "pass", branch = "feature/x", upstream, prBase, env = {}, stdin }: Options = {}
+) {
   const result = spawnSync("sh", command === null ? [SCRIPT] : [SCRIPT, command], {
     input: stdin ?? "",
     encoding: "utf8",
@@ -26,6 +31,7 @@ function guard(command: string | null, { gate = "pass", branch = "feature/x", pr
       PATH: process.env.PATH,
       GUARD_GOVERNANCE_CMD: gate === "pass" ? "true" : "false",
       GUARD_CURRENT_BRANCH: branch,
+      GUARD_CURRENT_UPSTREAM: upstream ?? `origin/${branch}`,
       ...(prBase ? { GUARD_PR_BASE: prBase } : {}),
       ...env,
     },
@@ -60,6 +66,14 @@ describe("guard-release.sh", () => {
       { command: "git merge feature/x", branch: "main" },
       { command: "git checkout main && git merge development" },
       { command: "gh pr merge 42 --squash", prBase: "main" },
+      // Governance review B7: forced refspecs, and a bare push to an upstream that is main.
+      { command: "git push origin +main" },
+      { command: "git push origin HEAD:+main" },
+      { command: "git push --force origin +HEAD:main" },
+      { command: "git push origin +refs/heads/main" },
+      { command: "git push", branch: "feature/x", upstream: "origin/main" },
+      { command: "git push -u origin", branch: "feature/x", upstream: "origin/main" },
+      { command: "git fetch && git push --force-with-lease", branch: "hotfix", upstream: "origin/main" },
     ];
     for (const { command, ...options } of toMain) {
       const refused = guard(command, { ...options, gate: "fail" });
@@ -70,6 +84,14 @@ describe("guard-release.sh", () => {
     // Not main: the gate is not consulted.
     expect(guard("gh pr merge 42 --squash", { prBase: "development", gate: "fail" }).code).toBe(0);
     expect(guard("git push origin feature/main-menu", { gate: "fail" }).code).toBe(0);
+    expect(guard("git push origin +feature/main-menu", { gate: "fail" }).code).toBe(0);
+    // A bare push whose upstream is not main, or an explicit other refspec from a branch tracking main.
+    expect(guard("git push", { branch: "feature/x", upstream: "origin/feature/x", gate: "fail" }).code).toBe(0);
+    expect(guard("git push", { branch: "feature/x", upstream: "none", gate: "fail" }).code).toBe(0);
+    expect(
+      guard("git push origin feature/x", { branch: "feature/x", upstream: "origin/main", gate: "fail" }).code
+    ).toBe(0);
+    expect(guard("git push --tags", { branch: "feature/x", upstream: "origin/main", gate: "fail" }).code).toBe(0);
   });
 
   it("(b) refuses wrangler against production or staging", () => {

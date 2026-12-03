@@ -7,9 +7,11 @@ import type { BillingEvent, Plan, SubscriptionSnapshot, SubscriptionStatus } fro
 //   a no-op and the final state doesn't depend on delivery order
 // - an event older than the newest one already applied to that subscription is stale and changes nothing
 // - cancelled, expired and failed are terminal: a late `active` can't bring a subscription back
-// - any refund or a lost dispute ends access (see revokesAccess) and cancels the subscription at the provider
-//   (T-043, ./cancellation.ts); a subscription whose access was revoked never grants Pro again, so the provider's
-//   own `cancelled` webhook (whose period end is still in the future) can't hand back what was refunded
+// - a full refund of the payment that pays for the current period, or a lost dispute, ends access (see
+//   accessAfterMoneyBack) and cancels the subscription at the provider (T-043, ./cancellation.ts); a partial refund,
+//   or a full refund of a duplicate charge or of an older period, keeps access and cancels nothing. A subscription
+//   whose access was revoked never grants Pro again, so the provider's own `cancelled` webhook (whose period end is
+//   still in the future) can't hand back what was refunded
 // - entitlement: active → Pro until the period end (plus a day for the renewal webhook unless it ends);
 //   on_hold → Pro for a 7-day grace period from when the hold began; cancelled → Pro until the paid period ends;
 //   expired / failed → free. Cancel, refund and dispute-lost bump the entitlement version (`tts_ent` `v`)
@@ -25,7 +27,8 @@ export const isLive = (status: SubscriptionStatus) => LIVE.has(status);
 
 export interface StoredSubscription {
   id: string;
-  userId: string;
+  /** Null once the account was deleted (the row is kept for the billing records). */
+  userId: string | null;
   status: SubscriptionStatus;
   plan: Plan;
   currentPeriodEnd: Date | null;
@@ -175,12 +178,66 @@ export function paymentStatusAfter(current: PaymentStatus | null, event: MoneyEv
   }
 }
 
-/**
- * Any refund (money-back guarantee, billing error, full or partial) or a lost dispute ends access at once
- * (refund policy, 2026-11-07).
- */
-export function revokesAccess(status: PaymentStatus): boolean {
+/** A status that gives money back to the buyer: a refund (full or partial) or a lost dispute. */
+export function isMoneyBack(status: PaymentStatus): boolean {
   return status === "refunded" || status === "partially_refunded" || status === "dispute_lost";
+}
+
+/** A payment that still pays for its period: succeeded, partly refunded (access kept) or a dispute we won. */
+function paysForPeriod(status: PaymentStatus): boolean {
+  return status === "succeeded" || status === "partially_refunded" || status === "dispute_won";
+}
+
+/**
+ * How close two charges of one subscription must be to pay for the same period. The payment row stores no billing
+ * period, so this is the proxy: the shortest period we sell is a month (28 days at least), so two charges less than
+ * 7 days apart can't be for different periods, while a renewal is never that close to the charge before it.
+ */
+export const SAME_PERIOD_WINDOW_DAYS = 7;
+const SAME_PERIOD_WINDOW_MS = SAME_PERIOD_WINDOW_DAYS * DAY_MS;
+
+interface PaymentFact {
+  status: PaymentStatus;
+  /** When we first stored the payment (`payment.created_at`). */
+  createdAt: Date;
+}
+
+/**
+ * Whether another payment of the same subscription still pays for the period of `refunded`: it is not refunded in
+ * full nor lost in a dispute, and it was charged no more than SAME_PERIOD_WINDOW_DAYS before `refunded` (a duplicate
+ * charge) or at any time after it (`refunded` was then for an older period, not the current one).
+ */
+export function coveredByAnotherPayment(refunded: PaymentFact, others: readonly PaymentFact[]): boolean {
+  const from = refunded.createdAt.getTime() - SAME_PERIOD_WINDOW_MS;
+  return others.some((o) => paysForPeriod(o.status) && o.createdAt.getTime() >= from);
+}
+
+type AccessAfterMoneyBack =
+  | { end: true; reason: "refunded" | "dispute_lost" }
+  | { end: false; reason: "partial_refund" | "covered_by_another_payment" };
+
+/**
+ * What a refund or a lost dispute does to access (refund policy, governance review A1b):
+ *
+ * - a lost dispute always ends access
+ * - a partial refund never does
+ * - a full refund ends access only when no other payment of the subscription pays for the same period
+ *   (coveredByAnotherPayment): refunding the payment for the current period ends Pro and cancels the subscription;
+ *   refunding a duplicate charge, or a payment for an earlier period, keeps both
+ *
+ * Null for a status that gives nothing back.
+ */
+export function accessAfterMoneyBack(status: PaymentStatus, covered: boolean): AccessAfterMoneyBack | null {
+  switch (status) {
+    case "dispute_lost":
+      return { end: true, reason: "dispute_lost" };
+    case "partially_refunded":
+      return { end: false, reason: "partial_refund" };
+    case "refunded":
+      return covered ? { end: false, reason: "covered_by_another_payment" } : { end: true, reason: "refunded" };
+    default:
+      return null;
+  }
 }
 
 /**

@@ -6,6 +6,7 @@ import { cancelRevokedSubscriptions } from "../billing/cancellation";
 import type { PaymentProvider } from "../billing/port";
 import { providerFor } from "../billing/provider";
 import { reconcile } from "../billing/reconcile";
+import { retryRefundRequestNotifications } from "../billing/refund-notify";
 import { sendRenewalReminders } from "../billing/reminders";
 import { contactsFor, emailSenderFor, type ContactsPort, type EmailQueueProducer, type EmailSender } from "../email";
 import {
@@ -21,8 +22,11 @@ import { runRetention } from "./retention";
 // handleScheduled(), which maps the Cron Trigger that fired (wrangler.jsonc `triggers.crons`, per environment) to
 // its jobs and runs each one:
 //
-//   - one at a time, each under a Postgres advisory lock named after the job, so an overlapping run (a slow job,
-//     Cloudflare firing twice) skips it instead of running it twice
+//   - one at a time, each under a lease named after the job (a `job_lease` row), so an overlapping run (a slow job,
+//     Cloudflare firing twice) skips it instead of running it twice. Not a session advisory lock: behind a
+//     transaction pooler (Hyperdrive, Neon `-pooler`) lock and unlock can reach different server connections and a
+//     lock can stick for ever; each lease statement stands alone, and a lease left behind expires after
+//     JOB_LEASE_MINUTES. Jobs don't hold a transaction across provider calls: they claim their work row by row
 //   - idempotent on its own: reminders remember each renewal in audit_log and pass a natural idempotency key to
 //     Resend, a done cancellation is never picked again, reconciliation converges, retention deletes by age
 //   - one job's failure doesn't stop the others; the run then throws, so Cloudflare marks the invocation failed
@@ -36,10 +40,10 @@ import { runRetention } from "./retention";
 
 /** The Cron Triggers, UTC. Keep in sync with `triggers.crons` in wrangler.jsonc (tests/unit/wrangler-config.test.ts). */
 export const CRON = {
-  /** Retries that shouldn't wait a day: cancellations at the provider after a refund (T-043), and the
-   *  newsletter list sync to Resend (T-041). */
+  /** Retries that shouldn't wait a day: cancellations at the provider after a refund (T-043), refund request
+   *  emails that failed (governance review B4), and the newsletter list sync to Resend (T-041). */
   hourly: "7 * * * *",
-  /** Renewal reminders (7 days ahead, so one run a day covers each renewal once), billing and newsletter
+  /** Renewal reminders (each renewal within 8 days not yet reminded, so a missed day is caught up), billing and newsletter
    *  reconciliation, and the retention clean-up (T-045). */
   daily: "30 4 * * *",
 } as const;
@@ -88,6 +92,11 @@ export const JOBS = {
     }
     return { checked: report.checked, corrected: report.corrected.length, driftRatio: report.driftRatio };
   },
+  "billing.refund-notifications": async ({ db, sender, queue, now, log }) => {
+    const report = await retryRefundRequestNotifications(db, { sender, queue }, { now });
+    if (report.givenUp > 0) log("warn", "refund request notifications given up", { given_up: report.givenUp });
+    return { ...report };
+  },
   "billing.renewal-reminders": async ({ db, sender, queue, siteUrl, now }) => ({
     ...(await sendRenewalReminders(db, sender(), { now, siteUrl, queue })),
   }),
@@ -109,7 +118,7 @@ export type JobName = keyof typeof JOBS;
 
 /** Which jobs each Cron Trigger runs, in order. */
 export const SCHEDULE: Record<(typeof CRON)[keyof typeof CRON], readonly JobName[]> = {
-  [CRON.hourly]: ["billing.cancellations", "newsletter.sync"],
+  [CRON.hourly]: ["billing.cancellations", "billing.refund-notifications", "newsletter.sync"],
   [CRON.daily]: [
     "billing.cancellations",
     "billing.reconcile",
@@ -132,15 +141,38 @@ interface JobOutcome {
 }
 
 /**
- * Runs `name` under a session advisory lock (the handle is a one-connection pool, so lock and unlock share a
- * session). Returns `locked` when another run holds it.
+ * How long a run's lease lasts. Longer than any job runs (a Cron Trigger gets at most 15 minutes of wall time), so a
+ * live run is never overlapped; a lease a crashed run left behind lets the next run in once it expires.
+ */
+export const JOB_LEASE_MINUTES = 30;
+
+/**
+ * Takes the job's lease if it is free or expired: one statement, atomic on the `job_lease` primary key, with the
+ * database clock. True when this run holds it now.
+ */
+async function acquireLease(db: Db, name: JobName, holder: string): Promise<boolean> {
+  const got = await db.execute<{ ok: boolean }>(sql`
+    insert into job_lease (name, holder, acquired_at, expires_at)
+    values (${name}, ${holder}, now(), now() + make_interval(mins => ${JOB_LEASE_MINUTES}))
+    on conflict (name) do update
+      set holder = excluded.holder, acquired_at = excluded.acquired_at, expires_at = excluded.expires_at
+      where job_lease.expires_at <= now()
+    returning true as ok`);
+  return Boolean(got.rows[0]?.ok);
+}
+
+/** Gives the lease back; only the run holding it can (a later run may have taken over an expired one). */
+async function releaseLease(db: Db, name: JobName, holder: string): Promise<void> {
+  await db.execute(sql`delete from job_lease where name = ${name} and holder = ${holder}`);
+}
+
+/**
+ * Runs `name` under its lease (see the header: safe behind a transaction pooler). Returns `locked` when another run
+ * holds it.
  */
 export async function runJob(name: JobName, ctx: JobContext, jobs: Record<JobName, Job> = JOBS): Promise<JobOutcome> {
-  const key = `job:${name}`;
-  const got = await ctx.db.execute<{ ok: boolean }>(
-    sql`select pg_try_advisory_lock(hashtextextended(${key}, 0)) as ok`
-  );
-  if (!got.rows[0]?.ok) {
+  const holder = crypto.randomUUID();
+  if (!(await acquireLease(ctx.db, name, holder))) {
     ctx.log("info", "scheduled job skipped: already running", { job: name });
     return { job: name, status: "locked" };
   }
@@ -154,7 +186,7 @@ export async function runJob(name: JobName, ctx: JobContext, jobs: Record<JobNam
     ctx.log("error", "scheduled job failed", { job: name, duration_ms: Date.now() - started, error });
     return { job: name, status: "failed", error };
   } finally {
-    await ctx.db.execute(sql`select pg_advisory_unlock(hashtextextended(${key}, 0))`);
+    await releaseLease(ctx.db, name, holder);
   }
 }
 

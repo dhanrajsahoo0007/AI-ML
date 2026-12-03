@@ -55,7 +55,8 @@ We share data only with service providers (processors) who help us run the Servi
 
 | Provider | What for | Location |
 |---|---|---|
-| **Cloudflare** | Hosting, content delivery, security, cookieless web analytics, file storage | Global network |
+| **Cloudflare** | Hosting, content delivery, security, cookieless web analytics, file storage, storage of our encrypted nightly database backups | Global network |
+| **GitHub** | Code hosting and automation; makes our nightly database backup and encrypts it before storing it | US |
 | **Neon** | Database (account, progress, subscription records) | {{NEON_REGION}} |
 | **Google** | Sign-in with Google | Global |
 | **Dodo Payments** | Merchant of record: checkout, payments, taxes, invoices, fraud screening. It's an independent controller of payment data under its own privacy policy | India/US/global |
@@ -76,15 +77,16 @@ We're based in India and our providers operate worldwide, so your data may be pr
 |---|---|
 | Account and learning activity | While your account exists; deleted within **30 days** of account deletion |
 | Sign-in sessions | Until the session expires (at most **30 days**); the IP address stored with a session is removed **30 days** after sign-in |
-| Subscription and transaction records | **8 years** after the transaction, for tax and accounting law |
+| Subscription and transaction records | Kept for tax and accounting law. Payment records: **8 years** after the payment record last changed. Subscription records: while your account exists, then **8 years** after the record last changed. If you delete your account, both are kept without your account; the link between your account and our reseller's customer record is deleted with your account |
 | Payment and email provider notifications (webhooks) | **90 days** |
 | Newsletter data | Until you unsubscribe; we then keep a suppression record of your email so we don't email you again. Sign-ups never confirmed are deleted after **30 days**. Delivery, open and click records are deleted after **12 months**. If you delete your account, a newsletter subscription linked to it ends, and its suppression record keeps only a keyed hash of your email instead of the address |
 | Support messages | 2 years after the conversation ends |
 | Security and server logs | Up to **30 days** (longer only if needed to investigate an incident) |
+| Records of account and billing actions (such as checkouts, payments, refunds, cancellations, renewal reminders and account deletion) | **13 months**, to answer payment disputes and to send each renewal reminder only once |
 | Error reports | 90 days |
 | Consent records | While your account exists, then **3 years** after the account is deleted, kept with a keyed hash of your email instead of your account |
-| Refund and withdrawal requests | While we handle them; deleted **3 years** after the request is closed. If you delete your account, we keep the request without your account or your note |
-| Backups | Our database provider keeps a short restore history (point-in-time restore) so we can recover from mistakes or outages; deleted data drops out of it when that period ends (at most **30 days**) |
+| Refund and withdrawal requests | While we handle them; deleted **3 years** after the request is closed. If you delete your account, we close any request that is still open and keep it without your account or your note |
+| Backups | Our database provider keeps a short restore history (point-in-time restore) so we can recover from mistakes or outages; deleted data drops out of it when that period ends (at most **30 days**). We also make an encrypted copy of the database every night and store it with Cloudflare; each copy is deleted after **30 days**, so deleted data leaves these copies within 30 days too |
 
 ## 7. Your rights
 

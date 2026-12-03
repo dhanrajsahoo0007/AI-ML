@@ -1,13 +1,26 @@
-import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/server/db/client";
-import { auditLog, customer, entitlement, fxRate, payment, subscription, user, webhookEvent } from "@/server/db/schema";
+import { queueSync } from "@/features/newsletter/list-sync";
+import {
+  auditLog,
+  customer,
+  entitlement,
+  fxRate,
+  newsletterSubscriber,
+  payment,
+  subscription,
+  user,
+  webhookEvent,
+} from "@/server/db/schema";
 import type { BillingEvent, Plan, ProviderId, SubscriptionSnapshot, SubscriptionStatus } from "./events";
 import { priceTierFor } from "./plans";
 import {
+  accessAfterMoneyBack,
+  coveredByAnotherPayment,
   isLive,
+  isMoneyBack,
   needsProviderCancel,
   paymentStatusAfter,
-  revokesAccess,
   subscriptionTransition,
   type PaymentStatus,
   type StoredEntitlementRow,
@@ -20,10 +33,13 @@ import {
 //   2. one transaction per event, serialised per subscription and per user with advisory locks
 //   3. upsert subscription on (provider, provider_subscription_id); a new live subscription first moves the
 //      user's previous live one to cancelled (the one-live-per-user partial unique index)
-//   4. upsert payment on (provider, provider_payment_id)
+//   4. upsert payment on (provider, provider_payment_id), keeping the provider's subscription id; a payment that
+//      arrives before its subscription is linked when the subscription snapshot arrives (back-fill), and both
+//      events take the subscription's advisory lock, so concurrent delivery can't leave the link empty
 //   5. upsert entitlement (tier, valid_until), bumping `version` on cancel / refund / dispute lost; a refund or
 //      lost dispute also marks the payment's subscription revoked and asks for it to be cancelled at the provider
-//      (`provider_cancel_requested_at`; the call itself is made after the commit by ./cancellation.ts)
+//      (`provider_cancel_requested_at`; the call itself is made after the commit by ./cancellation.ts). With no
+//      subscription known at all, the user's live subscriptions at that provider are revoked instead
 //   6. audit_log, actor `webhook:<provider>` (or the caller's actor for reconciliation)
 //   7. processed_at, or the error stored (outside the rolled-back transaction) and rethrown, so the route answers
 //      500 and the provider retries
@@ -75,12 +91,31 @@ async function loadEntitlement(tx: Exec, userId: string): Promise<StoredEntitlem
   return row ?? null;
 }
 
+/** Pro as the `current_entitlement` view would read it at `now`. */
+const effectivelyPro = (row: { tier: "free" | "pro"; validUntil: Date | null } | null, now: Date) =>
+  row?.tier === "pro" && (row.validUntil === null || row.validUntil > now);
+
+/**
+ * When the user's effective tier changes, queues their linked newsletter subscriptions for the list sync, so the
+ * Resend Pro segment follows (a Pro-audience broadcast aborts while the segment differs from the database). Same
+ * transaction; the hourly `newsletter.sync` job pushes it (governance review B9).
+ */
+async function queueProSegmentSync(tx: Exec, userId: string, now: Date) {
+  const linked = await tx
+    .select({ id: newsletterSubscriber.id })
+    .from(newsletterSubscriber)
+    .where(eq(newsletterSubscriber.userId, userId));
+  for (const sub of linked) await queueSync(tx, sub.id, now);
+}
+
 async function writeEntitlement(
   tx: Exec,
   userId: string,
   change: { tier: "free" | "pro"; validUntil: Date | null; subscriptionId?: string | null },
-  bump: boolean
+  bump: boolean,
+  now: Date
 ) {
+  const before = await loadEntitlement(tx, userId);
   const set = {
     tier: change.tier,
     validUntil: change.validUntil,
@@ -92,6 +127,7 @@ async function writeEntitlement(
     .insert(entitlement)
     .values({ userId, tier: change.tier, validUntil: change.validUntil, subscriptionId: change.subscriptionId ?? null })
     .onConflictDoUpdate({ target: entitlement.userId, set });
+  if (effectivelyPro(before, now) !== effectivelyPro(change, now)) await queueProSegmentSync(tx, userId, now);
 }
 
 /** occurredAt of the newest processed subscription event for this subscription (ordering guard). */
@@ -212,8 +248,9 @@ export async function applySubscriptionSnapshot(
   }
 
   if (t.entitlement) {
-    await writeEntitlement(tx, t.userId, { ...t.entitlement, subscriptionId: row.id }, t.bumpVersion);
+    await writeEntitlement(tx, t.userId, { ...t.entitlement, subscriptionId: row.id }, t.bumpVersion, ctx.now);
   }
+  await linkEarlyPayments(tx, ctx, snap.providerSubscriptionId, row.id, t.userId);
   await audit(tx, ctx.actor, `billing.subscription.${event.type}`, `subscription:${row.id}`, {
     event: event.id,
     from: current?.status ?? null,
@@ -250,24 +287,49 @@ async function usdMinor(tx: Exec, currency: string, amountMinor: number, on: Dat
   return rate ? Math.round(amountMinor * Number(rate.usdRate)) : null;
 }
 
+/** Where a refunded or charged-back payment belongs: our subscription row, else the provider's subscription id. */
+interface PaymentLink {
+  subscriptionId: string | null;
+  providerSubscriptionId: string | null;
+}
+
 /**
- * Ends access at once (refund or lost dispute) and, when the payment belongs to a subscription we still think is
- * live, marks it revoked and asks for it to be cancelled at the provider (T-043), so the customer isn't charged
- * again. The provider call can't run inside this transaction (and must never undo the revocation when it fails):
+ * Ends access at once (refund or lost dispute) and marks the payment's subscription revoked, asking for it to be
+ * cancelled at the provider while we still think it is live (T-043), so the customer isn't charged again. Which
+ * subscription:
+ *
+ *   - the payment's own (`subscription_id`)
+ *   - none yet, but the provider's subscription id is known: the subscription hasn't arrived; its snapshot links
+ *     the payment and revokes it then (linkEarlyPayments)
+ *   - nothing known (payments stored before `provider_subscription_id` existed): every live subscription of the user
+ *     at that provider, so a renewal can't grant Pro and charge again
+ *
+ * The provider call can't run inside this transaction (and must never undo the revocation when it fails):
  * ./cancellation.ts makes it after the commit, and the scheduled jobs retry it.
  */
-async function revoke(
-  tx: Exec,
-  ctx: ApplyContext,
-  userId: string,
-  reason: string,
-  target: string,
-  subscriptionId: string | null
-) {
+async function revoke(tx: Exec, ctx: ApplyContext, userId: string, reason: string, target: string, link: PaymentLink) {
   await lock(tx, `user:${userId}`);
-  await writeEntitlement(tx, userId, { tier: "free", validUntil: ctx.now }, true);
-  let cancel: "requested" | "not_live" | "no_subscription" = "no_subscription";
-  if (subscriptionId) {
+  await writeEntitlement(tx, userId, { tier: "free", validUntil: ctx.now }, true, ctx.now);
+  let ids: string[] = [];
+  let via: "payment" | "awaiting_subscription" | "user_live_subscriptions" = "payment";
+  if (link.subscriptionId) ids = [link.subscriptionId];
+  else if (link.providerSubscriptionId) via = "awaiting_subscription";
+  else {
+    via = "user_live_subscriptions";
+    const live = await tx
+      .select({ id: subscription.id })
+      .from(subscription)
+      .where(
+        and(
+          eq(subscription.userId, userId),
+          eq(subscription.provider, ctx.provider),
+          inArray(subscription.status, ["active", "on_hold"])
+        )
+      );
+    ids = live.map((r) => r.id);
+  }
+  const cancel: Record<string, "requested" | "not_live"> = {};
+  for (const id of ids) {
     const [sub] = await tx
       .select({
         status: subscription.status,
@@ -275,26 +337,132 @@ async function revoke(
         providerCancelRequestedAt: subscription.providerCancelRequestedAt,
       })
       .from(subscription)
-      .where(eq(subscription.id, subscriptionId))
+      .where(eq(subscription.id, id))
       .limit(1);
-    if (sub) {
-      const request = needsProviderCancel(sub);
-      await tx
-        .update(subscription)
-        .set({
-          accessRevokedAt: sql`coalesce(${subscription.accessRevokedAt}, ${ctx.now})`,
-          ...(request && !sub.providerCancelRequestedAt ? { providerCancelRequestedAt: ctx.now } : {}),
-          updatedAt: ctx.now,
-        })
-        .where(eq(subscription.id, subscriptionId));
-      cancel = request ? "requested" : "not_live";
-    }
+    if (!sub) continue;
+    const request = needsProviderCancel(sub);
+    await tx
+      .update(subscription)
+      .set({
+        accessRevokedAt: sql`coalesce(${subscription.accessRevokedAt}, ${ctx.now})`,
+        ...(request && !sub.providerCancelRequestedAt ? { providerCancelRequestedAt: ctx.now } : {}),
+        updatedAt: ctx.now,
+      })
+      .where(eq(subscription.id, id));
+    cancel[id] = request ? "requested" : "not_live";
   }
   await audit(tx, ctx.actor, "billing.access_revoked", `user:${userId}`, {
     reason,
     payment: target,
-    subscription: subscriptionId,
+    via,
+    subscriptions: ids,
     providerCancel: cancel,
+  });
+}
+
+/**
+ * The subscription snapshot links payments that arrived before it (`subscription_id` still empty, same provider
+ * subscription id). A linked payment that was already refunded or lost in a dispute revokes the subscription now,
+ * since its refund could not reach it earlier. Runs under the subscription's advisory lock, which payment events
+ * take too.
+ */
+async function linkEarlyPayments(
+  tx: Exec,
+  ctx: ApplyContext,
+  providerSubscriptionId: string,
+  subscriptionId: string,
+  userId: string
+) {
+  const linked = await tx
+    .update(payment)
+    .set({ subscriptionId, userId: sql`coalesce(${payment.userId}, ${userId})`, updatedAt: ctx.now })
+    .where(
+      and(
+        eq(payment.provider, ctx.provider),
+        eq(payment.providerSubscriptionId, providerSubscriptionId),
+        isNull(payment.subscriptionId)
+      )
+    )
+    .returning({ providerPaymentId: payment.providerPaymentId, status: payment.status, userId: payment.userId });
+  for (const p of linked) {
+    const target = `payment:${ctx.provider}:${p.providerPaymentId}`;
+    await audit(tx, ctx.actor, "billing.payment_linked", target, { subscription: subscriptionId });
+    if (p.userId && isMoneyBack(p.status as PaymentStatus)) {
+      await settleMoneyBack(tx, ctx, {
+        providerPaymentId: p.providerPaymentId,
+        status: p.status as PaymentStatus,
+        userId: p.userId,
+        link: { subscriptionId, providerSubscriptionId },
+      });
+    }
+  }
+}
+
+/**
+ * A refund or lost dispute was recorded for a payment of `userId`: end access and cancel the subscription, or keep
+ * both, by accessAfterMoneyBack (./state-machine.ts). Keeping access is written to audit_log with the reason.
+ */
+async function settleMoneyBack(
+  tx: Exec,
+  ctx: ApplyContext,
+  input: { providerPaymentId: string; status: PaymentStatus; userId: string; link: PaymentLink }
+) {
+  const { providerPaymentId, status, userId, link } = input;
+  const target = `payment:${ctx.provider}:${providerPaymentId}`;
+  const [row] = await tx
+    .select({ id: payment.id, createdAt: payment.createdAt })
+    .from(payment)
+    .where(and(eq(payment.provider, ctx.provider), eq(payment.providerPaymentId, providerPaymentId)))
+    .limit(1);
+  // The other payments of the same subscription (by our row, else the provider's id; with neither, the user's
+  // unlinked payments and those of the live subscriptions revoke() would cancel), to tell a duplicate or older
+  // charge from the one paying for the current period.
+  const scope = link.subscriptionId
+    ? eq(payment.subscriptionId, link.subscriptionId)
+    : link.providerSubscriptionId
+      ? eq(payment.providerSubscriptionId, link.providerSubscriptionId)
+      : and(
+          eq(payment.userId, userId),
+          or(
+            isNull(payment.subscriptionId),
+            inArray(
+              payment.subscriptionId,
+              tx
+                .select({ id: subscription.id })
+                .from(subscription)
+                .where(
+                  and(
+                    eq(subscription.userId, userId),
+                    eq(subscription.provider, ctx.provider),
+                    inArray(subscription.status, ["active", "on_hold"])
+                  )
+                )
+            )
+          )
+        );
+  const others =
+    status === "refunded"
+      ? await tx
+          .select({ status: payment.status, createdAt: payment.createdAt })
+          .from(payment)
+          .where(and(eq(payment.provider, ctx.provider), scope, ne(payment.id, row.id)))
+      : [];
+  const decision = accessAfterMoneyBack(
+    status,
+    coveredByAnotherPayment(
+      { status, createdAt: row.createdAt },
+      others.map((o) => ({ status: o.status as PaymentStatus, createdAt: o.createdAt }))
+    )
+  );
+  if (!decision) return;
+  if (decision.end) {
+    await revoke(tx, ctx, userId, decision.reason, target, link);
+    return;
+  }
+  await audit(tx, ctx.actor, "billing.refund_access_kept", `user:${userId}`, {
+    reason: decision.reason,
+    payment: target,
+    subscription: link.subscriptionId,
   });
 }
 
@@ -319,22 +487,28 @@ async function applyMoneyEvent(
 
   let userId = existing?.userId ?? null;
   let subscriptionId = existing?.subscriptionId ?? null;
-  if (event.kind === "payment") {
-    const p = event.payment;
-    if (p.providerSubscriptionId) {
+  const providerSubscriptionId =
+    (event.kind === "payment" ? event.payment.providerSubscriptionId : null) ??
+    existing?.providerSubscriptionId ??
+    null;
+  if (providerSubscriptionId) {
+    // The subscription snapshot takes this lock too: whichever commits second sees the other, so the payment is
+    // always linked (here, or by linkEarlyPayments when the snapshot comes later).
+    await lock(tx, `${ctx.provider}:subscription:${providerSubscriptionId}`);
+    if (!subscriptionId) {
       const [sub] = await tx
         .select({ id: subscription.id, userId: subscription.userId })
         .from(subscription)
         .where(
-          and(
-            eq(subscription.provider, ctx.provider),
-            eq(subscription.providerSubscriptionId, p.providerSubscriptionId)
-          )
+          and(eq(subscription.provider, ctx.provider), eq(subscription.providerSubscriptionId, providerSubscriptionId))
         )
         .limit(1);
-      subscriptionId = sub?.id ?? subscriptionId;
-      userId = sub?.userId ?? userId;
+      subscriptionId = sub?.id ?? null;
+      userId = userId ?? sub?.userId ?? null;
     }
+  }
+  if (event.kind === "payment") {
+    const p = event.payment;
     if (!userId && p.userId && (await userExists(tx, p.userId))) userId = p.userId;
     const money = {
       currency: p.currency,
@@ -346,19 +520,36 @@ async function applyMoneyEvent(
     };
     await tx
       .insert(payment)
-      .values({ provider: ctx.provider, providerPaymentId, userId, subscriptionId, status, ...money })
+      .values({
+        provider: ctx.provider,
+        providerPaymentId,
+        userId,
+        subscriptionId,
+        providerSubscriptionId,
+        status,
+        ...money,
+        createdAt: ctx.now,
+      })
       .onConflictDoUpdate({
         target: [payment.provider, payment.providerPaymentId],
-        set: { status, userId, subscriptionId, ...money, updatedAt: ctx.now },
+        set: { status, userId, subscriptionId, providerSubscriptionId, ...money, updatedAt: ctx.now },
       });
   } else if (existing) {
-    await tx.update(payment).set({ status, updatedAt: ctx.now }).where(eq(payment.id, existing.id));
+    await tx
+      .update(payment)
+      .set({ status, subscriptionId, userId, updatedAt: ctx.now })
+      .where(eq(payment.id, existing.id));
   } else {
     // The refund or dispute arrived before its payment: keep the status; the payment event fills the rest.
     const m = event.kind === "refund" ? event.refund : event.dispute;
-    await tx
-      .insert(payment)
-      .values({ provider: ctx.provider, providerPaymentId, status, currency: m.currency, amountMinor: m.amountMinor });
+    await tx.insert(payment).values({
+      provider: ctx.provider,
+      providerPaymentId,
+      status,
+      currency: m.currency,
+      amountMinor: m.amountMinor,
+      createdAt: ctx.now,
+    });
   }
 
   const target = `payment:${ctx.provider}:${providerPaymentId}`;
@@ -369,9 +560,17 @@ async function applyMoneyEvent(
         ? "billing.refund"
         : `billing.dispute.${event.type}`;
   await audit(tx, ctx.actor, action, target, { event: event.id, from: existing?.status ?? null, to: status });
-  const newlyFinal = revokesAccess(status) && !(existing && revokesAccess(existing.status as PaymentStatus));
-  if (userId && (newlyFinal || (revokesAccess(status) && event.kind === "payment" && !existing?.userId))) {
-    await revoke(tx, ctx, userId, status, target, subscriptionId);
+  // Decide once per change into a refund or dispute status, or when the payment event first tells us whose payment
+  // an earlier refund or dispute was for.
+  const changed = existing?.status !== status;
+  const userJustKnown = event.kind === "payment" && !existing?.userId;
+  if (userId && isMoneyBack(status) && (changed || userJustKnown)) {
+    await settleMoneyBack(tx, ctx, {
+      providerPaymentId,
+      status,
+      userId,
+      link: { subscriptionId, providerSubscriptionId },
+    });
   }
 }
 

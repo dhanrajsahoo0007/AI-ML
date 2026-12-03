@@ -220,13 +220,46 @@ describe.skipIf(!available)("account data (integration)", () => {
     });
     expect(blocked.status).toBe(409);
 
+    const db = env.tdb.db;
+    const userId = env.ids.on_hold;
+    const [sub] = await db.select().from(t.subscription).where(eq(t.subscription.userId, userId));
+    await db.insert(t.payment).values({
+      provider: "dodo",
+      providerPaymentId: "pay_deleted_account",
+      userId,
+      subscriptionId: sub.id,
+      status: "succeeded",
+      currency: "USD",
+      amountMinor: 900,
+    });
+    await db
+      .insert(t.customer)
+      .values({ userId, provider: "dodo", providerCustomerId: "cus_deleted_account" })
+      .onConflictDoNothing();
+    const [request] = await db
+      .insert(t.refundRequest)
+      .values({ userId, subscriptionId: sub.id, kind: "other", guaranteeEligible: false, note: "please call me" })
+      .returning();
+
     const cancelled: string[] = [];
-    setSubscriptionCanceller(async (sub) => {
-      cancelled.push(sub.providerSubscriptionId);
+    setSubscriptionCanceller(async (s) => {
+      cancelled.push(s.providerSubscriptionId);
     });
     const ok = await call(deleteRoute, "/api/account/delete", { method: "POST", body: { confirm: "DELETE" }, cookie });
     expect(ok.status).toBe(200);
     expect(cancelled).toEqual(["sub_test_on_hold"]);
+
+    // A2: the subscription and payment records stay (8 years) without the user; the customer mapping goes.
+    const [kept] = await db.select().from(t.subscription).where(eq(t.subscription.id, sub.id));
+    expect(kept).toMatchObject({ userId: null, status: "cancelled", providerCancelledAt: expect.any(Date) });
+    const [pay] = await db.select().from(t.payment).where(eq(t.payment.providerPaymentId, "pay_deleted_account"));
+    expect(pay).toMatchObject({ userId: null, subscriptionId: sub.id });
+    expect(await db.select().from(t.customer).where(eq(t.customer.providerCustomerId, "cus_deleted_account"))).toEqual(
+      []
+    );
+    // The open refund request is closed, so its 3-year retention applies, and loses its note.
+    const [closed] = await db.select().from(t.refundRequest).where(eq(t.refundRequest.id, request.id));
+    expect(closed).toMatchObject({ userId: null, status: "closed", closedAt: expect.any(Date), note: null });
   });
 
   it("signs out everywhere", async () => {

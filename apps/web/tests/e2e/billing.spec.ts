@@ -3,6 +3,7 @@ import { dbE2E, loginAs, origin, reseed, SKIP_REASON } from "../fixtures/users";
 import { dodoPayment, dodoRefund, dodoSubscription } from "../fixtures/billing/dodo";
 import { postWebhook, query, userId, webhookSecret } from "../fixtures/billing/e2e";
 import { FIXTURE_ROUTE, paywallBuilt, startDodoStub } from "../fixtures/paywall";
+import { LEGAL_VERSIONS } from "../../src/config/legal-versions";
 
 // @core billing journey (plan §9.8 exit criteria, §12.2), webhook-driven: no Dodo account exists, so the hosted
 // checkout is a local stub (DODO_API_BASE_URL) and the provider's side is played by signed fixture webhooks.
@@ -80,8 +81,8 @@ test.describe("billing journey @core", () => {
       "age_confirmation:checkout-adult-2026-12",
       "auto_renewal:auto-renewal-2026-12/pro_yearly/usd-90",
       "eu_withdrawal_waiver:withdrawal-waiver-2026-11",
-      "terms:checkout-terms-2026-11",
-      "terms:money-back-2026-11",
+      `terms:checkout-terms-2026-11/terms-${LEGAL_VERSIONS.terms}/privacy-${LEGAL_VERSIONS.privacy}`,
+      `terms:money-back-2026-11/refunds-${LEGAL_VERSIONS.refunds}`,
     ]);
 
     // The provider confirms the payment; the return page only asks the server.

@@ -15,7 +15,8 @@ handlers and the account pages. Code-owner review required (`.github/CODEOWNERS`
   `setConnectionStringSource()` (Hyperdrive hook), `databaseHost()`.
 - `schema/`: every table, enum and view (`schema/index.ts` re-exports `auth`, `billing`, `newsletter`,
   `account-data`, `views`); `schema/columns.ts` shared column helpers.
-- `consent.ts`: `CONSENT_VERSIONS` (sign-in age box, sign-up terms and privacy statement), `recordConsentOnce()`.
+- `consent.ts`: `CONSENT_VERSIONS` (sign-in age box, sign-up terms and privacy statement; the last two carry the
+  Terms and Privacy Policy versions from `apps/web/src/config/legal-versions.ts`), `recordConsentOnce()`.
   Checkout consent versions live in `apps/web/src/features/billing/consent.ts`. `uuid.ts`: `uuidv7()` (all primary keys).
 - `email-hash.ts`: `emailHash(email, secret)` (`h1:` + HMAC-SHA256 of the normalised address) and
   `privacyHashSecret()` (`PRIVACY_HASH_SECRET`; a dev value only for local, test and preview). Used for anonymised
@@ -48,9 +49,10 @@ Route handlers don't create handles themselves: `route()` (`apps/web/src/server/
   `DATABASE_URL_DIRECT` and the `migrator` role). Never `drizzle-kit push`.
 - IDs are UUIDv7 generated in the app (Postgres 17 has none built in), so inserts stay index-friendly.
 - Payment card data never touches this DB (the MoR stores it); keep PII minimal (email, name, avatar URL).
-- `audit_log` is append-only for `app_rw`. The `current_entitlement` view is what entitlement reads use.
-- Billing tables (`customer`, `subscription`, `entitlement`, `payment`, `fx_rate`, `webhook_event`) exist; the
-  logic that writes them is stream L's billing feature (not merged yet).
+- `audit_log` is append-only for `app_rw`; rows older than 13 months are deleted only through `prune_audit_log()` (migration 0009, run by the retention job). The `current_entitlement` view is what entitlement reads use.
+- Billing tables (`customer`, `subscription`, `entitlement`, `payment`, `fx_rate`, `webhook_event`) are written by
+  `apps/web/src/features/billing/` (its `AGENTS.md`). `subscription.user_id` and `payment.user_id` are nullable: both
+  outlive a deleted account as billing records.
 - **Connection string:** `client.ts` registers Hyperdrive as the source once per isolate; each request reads
   `env.HYPERDRIVE.connectionString` (bindings are per request) and falls back to `DATABASE_URL` when the binding is
   absent (`next dev`, `next start`, CI, and every Worker until the owner creates the Hyperdrive configs; the

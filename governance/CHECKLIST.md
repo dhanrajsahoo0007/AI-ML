@@ -59,7 +59,7 @@ For every changed file under a path in `.github/CODEOWNERS`: read every changed 
 ## 9. Legal text
 
 If a page under `apps/web/content/pages/legal/` changed: its version in `governance/legal-versions.yaml` is bumped
-and its effective date set. A material change to the Terms needs 30 days' notice to subscribers before it applies.
+and its effective date set. A material change to the Terms needs 14 days' notice to subscribers before it applies (Terms §15).
 
 ## 10. Release state
 

@@ -153,10 +153,62 @@ describe("backup-nightly: encrypted dump, main only, skips until configured (T-0
     expect(text).toMatch(/KEEP_MONTHLY: "0"/);
   });
 
+  it("prunes by age as well as by count, only keys it writes (B8)", () => {
+    const upload = load(file).jobs.backup!.steps!.find((st) => st.run?.includes("prune()"))!.run!;
+    expect(upload).toContain('tail -n "+$((keep + 1))"');
+    expect(upload).toContain('if [[ "$stamp" < "$cutoff" ]]; then echo "$key"; fi');
+    expect(upload).toContain('"$KEEP_DAILY" "$(date -u -d "-${KEEP_DAILY} days" +%Y-%m-%d)"');
+    expect(upload).toContain('"$KEEP_MONTHLY" "$(date -u -d "-${KEEP_MONTHLY} months" +%Y-%m)"');
+    expect(upload).toContain("'^daily/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.dump\\.age$'");
+  });
+
+  it("the age-and-count prune deletes exactly the old and the surplus copies", () => {
+    if (spawnSync("bash", ["--version"]).status !== 0) return;
+    const upload = load(file).jobs.backup!.steps!.find((st) => st.run?.includes("prune()"))!.run!;
+    const fn = /prune\(\) \{[\s\S]*?\n\}\n/.exec(upload)![0];
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "prune-"));
+    const keys = [
+      "daily/2026-10-01.dump.age",
+      "daily/2026-11-02.dump.age",
+      "daily/2026-11-03.dump.age",
+      "daily/2026-12-03.dump.age",
+      "daily/readme.txt",
+    ].join("\t");
+    const script = `set -euo pipefail
+RUNNER_TEMP=${tmp}; BACKUP_R2_BUCKET=b
+s3() { if [ "$2" = "list-objects-v2" ]; then printf '${keys}\\n'; else :; fi; }
+${fn}
+prune daily/ '^daily/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.dump\\.age$' "$1" "$2"`;
+    const run = (keep: string, cutoff: string) =>
+      spawnSync("bash", ["-c", script, "prune", keep, cutoff], { encoding: "utf8" });
+    // By age: everything before the cut-off goes, however few copies there are.
+    const byAge = run("30", "2026-11-03");
+    expect(byAge.stderr).toBe("");
+    expect(byAge.status).toBe(0);
+    expect(byAge.stdout.match(/^Pruned .*/gm)).toEqual([
+      "Pruned daily/2026-10-01.dump.age",
+      "Pruned daily/2026-11-02.dump.age",
+    ]);
+    // By count: only the newest two stay. Keys it didn't write are never touched.
+    const byCount = run("2", "2000-01-01");
+    expect(byCount.stdout).not.toContain("readme.txt");
+    expect(byCount.stdout.match(/^Pruned .*/gm)).toEqual([
+      "Pruned daily/2026-10-01.dump.age",
+      "Pruned daily/2026-11-02.dump.age",
+    ]);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
   it("skips with a notice when nothing is set and fails when only part is", () => {
     const check = load(file).jobs.backup!.steps![0]!.run!;
     expect(check).toContain("::notice title=Backup skipped::");
     expect(check).toContain("::error title=Backup misconfigured::");
+    // B8: BACKUP_REQUIRED=true turns "not configured" into a failure, checked before the notice.
+    expect(load(file).jobs.backup!.env?.BACKUP_REQUIRED).toBe("${{ vars.BACKUP_REQUIRED }}");
+    expect(check).toMatch(
+      /"\$\{BACKUP_REQUIRED:-\}" = "true"[\s\S]*::error title=Backup not configured::[\s\S]*exit 1/
+    );
+    expect(check.indexOf("Backup not configured")).toBeLessThan(check.indexOf("Backup skipped"));
     for (const step of load(file).jobs.backup!.steps!.slice(1)) {
       if (step.run?.includes("rm -rf")) continue;
       expect((step as Step & { if?: string }).if).toBe("steps.config.outputs.ready == 'true'");

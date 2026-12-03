@@ -4,8 +4,10 @@ import {
   consentLog,
   newsletterEvent,
   newsletterSubscriber,
+  payment,
   refundRequest,
   session,
+  subscription,
   verification,
   webhookEvent,
 } from "../../server/db/schema";
@@ -31,6 +33,17 @@ export const RETENTION = {
   consentAfterDeletionDays: 3 * 365,
   /** Refund and withdrawal requests (T-044), counted from when the request was closed. Open requests are kept. */
   refundRequestAfterCloseDays: 3 * 365,
+  /**
+   * Subscription and transaction records (tax and accounting law): a payment, and a subscription whose account was
+   * deleted, 8 years (with their two leap days) after the row last changed. A live account's subscriptions stay.
+   */
+  billingRecordDays: 8 * 365 + 2,
+  /**
+   * `audit_log` (governance review A3): billing audit rows are evidence in payment disputes and the renewal reminder
+   * reads its own rows to send once. Enforced by the database clock in prune_audit_log() (migration 0009), the only
+   * way the app role may delete audit rows; keep the two equal (retention.test.ts checks the function's cut-off).
+   */
+  auditLogMonths: 13,
 } as const;
 
 const ago = (now: Date, days: number) => new Date(now.getTime() - days * DAY);
@@ -45,6 +58,9 @@ interface RetentionReport {
   newsletterEvents: number;
   consentRecords: number;
   refundRequests: number;
+  payments: number;
+  orphanedSubscriptions: number;
+  auditLogEntries: number;
 }
 
 export async function runRetention(db: Db, now: Date = new Date()): Promise<RetentionReport> {
@@ -108,6 +124,20 @@ export async function runRetention(db: Db, now: Date = new Date()): Promise<Rete
       .returning({ id: refundRequest.id })
   );
 
+  const billingCutoff = ago(now, RETENTION.billingRecordDays);
+  const payments = count(
+    await db.delete(payment).where(lt(payment.updatedAt, billingCutoff)).returning({ id: payment.id })
+  );
+  const orphanedSubscriptions = count(
+    await db
+      .delete(subscription)
+      .where(and(isNull(subscription.userId), lt(subscription.updatedAt, billingCutoff)))
+      .returning({ id: subscription.id })
+  );
+
+  const pruned = await db.execute<{ deleted: number }>(sql`select prune_audit_log() as deleted`);
+  const auditLogEntries = Number(pruned.rows[0]?.deleted ?? 0);
+
   return {
     expiredSessions,
     expiredVerifications,
@@ -118,5 +148,8 @@ export async function runRetention(db: Db, now: Date = new Date()): Promise<Rete
     newsletterEvents,
     consentRecords,
     refundRequests,
+    payments,
+    orphanedSubscriptions,
+    auditLogEntries,
   };
 }

@@ -1,15 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { Db } from "@/server/db/client";
 import { createDb } from "@/server/db/connect";
-import { auditLog, subscription, user } from "@/server/db/schema";
+import { auditLog, jobLease, subscription, user } from "@/server/db/schema";
 import { createTestDatabase, testDatabaseAvailable, type TestDatabase } from "@/server/db/testing";
 import type { EmailMessage, EmailSender } from "@/features/email";
 import {
   CRON,
   JOBS,
+  JOB_LEASE_MINUTES,
   SCHEDULE,
   UnknownCronError,
   handleScheduled,
@@ -22,7 +23,7 @@ import {
 const quiet: JobLog = () => {};
 const DAY = 86_400_000;
 
-/** A database double whose advisory lock is always free (unit tests of the dispatch logic). */
+/** A database double whose job lease is always free (unit tests of the dispatch logic). */
 const lockFreeDb = { execute: async () => ({ rows: [{ ok: true }] }) } as unknown as Db;
 
 function fakeJobs() {
@@ -72,9 +73,12 @@ describe("runScheduled (dispatch)", () => {
   });
 
   it("skips provider jobs when no billing provider or Resend is configured", async () => {
-    const outcomes = await runScheduled(CRON.hourly, ctxFor(lockFreeDb));
+    // The refund-notification retry needs a real database (integration tests below).
+    const jobs = { ...JOBS, "billing.refund-notifications": async () => ({ db: true }) };
+    const outcomes = await runScheduled(CRON.hourly, ctxFor(lockFreeDb), jobs);
     expect(outcomes).toEqual([
       { job: "billing.cancellations", status: "ok", result: { skipped: "no_provider" } },
+      { job: "billing.refund-notifications", status: "ok", result: { db: true } },
       { job: "newsletter.sync", status: "ok", result: { skipped: "no_resend" } },
     ]);
   });
@@ -151,6 +155,84 @@ describe.skipIf(!available)("scheduled jobs (integration)", () => {
       // The lock is released: the next run gets it.
       expect((await runScheduled(CRON.hourly, ctxFor(other.db)))[0].status).toBe("ok");
     } finally {
+      await other.close();
+    }
+  });
+
+  // B1 (governance review): no session state, so a transaction pooler can't strand the lock.
+  it("holds the job with a lease row, not a session advisory lock, and gives it back", async () => {
+    let during: { leases: string[]; advisory: number } | undefined;
+    const probe = {
+      ...JOBS,
+      "billing.cancellations": async () => {
+        const leases = (await tdb.db.select().from(jobLease)).map((l) => l.name);
+        const advisory = await tdb.db.execute<{ n: number }>(
+          sql`select count(*)::int as n from pg_locks where locktype = 'advisory'`
+        );
+        during = { leases, advisory: advisory.rows[0]!.n };
+        return {};
+      },
+    };
+    await runScheduled(CRON.hourly, ctxFor(tdb.db), probe);
+    expect(during).toEqual({ leases: ["billing.cancellations"], advisory: 0 });
+    expect(await tdb.db.select().from(jobLease)).toEqual([]);
+  });
+
+  it("a lease left by a crashed run blocks the job until it expires, then the next run takes it over", async () => {
+    const crashed = "0190a3b4-0000-7000-8000-00000000c0de";
+    await tdb.db.insert(jobLease).values({
+      name: "billing.cancellations",
+      holder: crashed,
+      expiresAt: sql`now() + interval '5 minutes'`,
+    });
+    const blocked = await runScheduled(CRON.hourly, ctxFor(tdb.db));
+    expect(blocked[0]).toEqual({ job: "billing.cancellations", status: "locked" });
+    // The other job of the cron is not held up by it.
+    expect(blocked.slice(1).map((o) => o.status)).toEqual(["ok", "ok"]);
+
+    await tdb.db
+      .update(jobLease)
+      .set({ expiresAt: sql`now() - interval '1 second'` })
+      .where(eq(jobLease.name, "billing.cancellations"));
+    const resumed = await runScheduled(CRON.hourly, ctxFor(tdb.db));
+    expect(resumed[0]).toMatchObject({ job: "billing.cancellations", status: "ok" });
+    expect(await tdb.db.select().from(jobLease)).toEqual([]);
+  });
+
+  it("a run never releases a lease another run took over after its own expired", async () => {
+    const other = createDb({ connectionString: tdb.url, appEnv: "test" });
+    let finishSecond!: () => void;
+    const secondMayFinish = new Promise<void>((r) => (finishSecond = r));
+    let secondRun!: ReturnType<typeof runScheduled>;
+    try {
+      await runScheduled(CRON.hourly, ctxFor(tdb.db), {
+        ...JOBS,
+        "billing.cancellations": async () => {
+          // This run outlives its lease; a second run (another pooled connection) takes the job over.
+          await tdb.db.update(jobLease).set({ expiresAt: sql`now() - interval '1 second'` });
+          let entered!: () => void;
+          const secondEntered = new Promise<void>((r) => (entered = r));
+          secondRun = runScheduled(CRON.hourly, ctxFor(other.db), {
+            ...JOBS,
+            "billing.cancellations": async () => {
+              entered();
+              await secondMayFinish;
+              return {};
+            },
+          });
+          await secondEntered;
+          return {};
+        },
+      });
+      // The first run's release must leave the second run's lease alone.
+      expect((await tdb.db.select().from(jobLease)).map((l) => l.name)).toEqual(["billing.cancellations"]);
+      finishSecond();
+      expect((await secondRun)[0]).toMatchObject({ status: "ok" });
+      expect(await tdb.db.select().from(jobLease)).toEqual([]);
+      // Longer than a Cron Trigger may run (15 minutes), so a live run is never overlapped.
+      expect(JOB_LEASE_MINUTES).toBeGreaterThan(15);
+    } finally {
+      finishSecond();
       await other.close();
     }
   });

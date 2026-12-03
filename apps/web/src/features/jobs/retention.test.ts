@@ -1,12 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import {
+  auditLog,
   consentLog,
   newsletterEvent,
   newsletterSubscriber,
   newsletterSync,
+  payment,
   refundRequest,
   session,
+  subscription,
   user,
   verification,
   webhookEvent,
@@ -86,6 +89,42 @@ describe.skipIf(!available)("retention clean-up (integration)", () => {
       { kind: "withdrawal", guaranteeEligible: false, note: "open", createdAt: daysAgo(4000) },
     ]);
 
+    // Billing records (A2): payments 8 years after their last change; subscriptions only once the account is gone.
+    const billingAge = RETENTION.billingRecordDays;
+    const subRow = (providerSubscriptionId: string, userId: string | null, days: number) => ({
+      userId,
+      provider: "dodo" as const,
+      providerSubscriptionId,
+      plan: "pro_monthly" as const,
+      status: "cancelled" as const,
+      currency: "USD",
+      amountMinor: 900,
+      updatedAt: daysAgo(days),
+    });
+    await db
+      .insert(subscription)
+      .values([
+        subRow("orphan-old", null, billingAge + 1),
+        subRow("orphan-recent", null, billingAge - 1),
+        subRow("live-account-old", u.id, billingAge + 400),
+      ]);
+    const payRow = (providerPaymentId: string, days: number) => ({
+      provider: "dodo" as const,
+      providerPaymentId,
+      status: "succeeded" as const,
+      currency: "USD",
+      amountMinor: 900,
+      createdAt: daysAgo(days + 30),
+      updatedAt: daysAgo(days),
+    });
+    await db.insert(payment).values([payRow("pay-old", billingAge + 1), payRow("pay-recent", billingAge - 1)]);
+
+    // audit_log (A3): 13 months, by the database clock.
+    await db.execute(sql`
+      insert into audit_log (id, actor, action, at) values
+        (${crypto.randomUUID()}, 'system:test', 'old', now() - interval '13 months' - interval '1 day'),
+        (${crypto.randomUUID()}, 'system:test', 'kept', now() - interval '13 months' + interval '1 day')`);
+
     expect(await runRetention(db, now)).toEqual({
       expiredSessions: 1,
       expiredVerifications: 1,
@@ -96,7 +135,16 @@ describe.skipIf(!available)("retention clean-up (integration)", () => {
       newsletterEvents: 1,
       consentRecords: 1,
       refundRequests: 1,
+      payments: 1,
+      orphanedSubscriptions: 1,
+      auditLogEntries: 1,
     });
+    expect((await db.select().from(auditLog)).map((a) => a.action)).toEqual(["kept"]);
+    expect((await db.select().from(payment)).map((p) => p.providerPaymentId)).toEqual(["pay-recent"]);
+    expect((await db.select().from(subscription)).map((x) => x.providerSubscriptionId).sort()).toEqual([
+      "live-account-old",
+      "orphan-recent",
+    ]);
     expect((await db.select().from(refundRequest)).map((r) => r.note).sort()).toEqual(["open", "recent"]);
 
     const sessions = await db.select().from(session);
@@ -130,6 +178,8 @@ describe.skipIf(!available)("retention clean-up (integration)", () => {
       newsletterEventDays: 365,
       consentAfterDeletionDays: 1095,
       refundRequestAfterCloseDays: 1095,
+      billingRecordDays: 2922,
+      auditLogMonths: 13,
     });
   });
 });

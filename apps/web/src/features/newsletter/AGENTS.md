@@ -45,7 +45,8 @@ variant)` → SVG string, pure, runs in Node and the browser), `cover/social-car
   before Resend hears of it) and `describeDiff()` (the segment mismatch, addresses masked).
 - `list-sync.ts` (T-041, no `server-only`): keeps Resend's contacts and segments equal to the confirmed subscribers.
   `queueSync()` (a `newsletter_sync` row, written by `store-postgres.ts` in the same transaction as confirm,
-  signed-in subscribe or link, unsubscribe, bounce, complaint), `processNewsletterSync()` (pushes each queued
+  signed-in subscribe or link, unsubscribe, bounce, complaint; and by `apps/web/src/features/billing/apply.ts` when
+  the linked account's effective tier changes, so the Pro segment follows), `processNewsletterSync()` (pushes each queued
   subscriber's current state through the `ContactsPort` in `apps/web/src/features/email/contacts.ts`; failures keep
   the row with a backoff), `segmentDiff()` / `inSync()`, `reconcileSegments()` (daily: queues drifted subscribers,
   takes unknown contacts out of the segment), `segmentsFrom()`. `server.ts` `pushNewsletterSync()` is the best-effort

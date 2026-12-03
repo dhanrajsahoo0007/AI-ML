@@ -41,6 +41,8 @@ describe("G-PR-04 legal versions", () => {
       ["apps/web/content/pages/legal/terms.mdx/version", "governance/legal-versions.yaml", 1],
       ["apps/web/content/pages/legal/cookies.mdx/unlisted", "apps/web/content/pages/legal/cookies.mdx", undefined],
     ]);
+    // The notice period it quotes is the Terms' own (§15: 14 days).
+    expect(findings[0]!.fix).toContain("14 days' notice");
   });
 
   it("fails when there is no origin/main to compare with", async () => {

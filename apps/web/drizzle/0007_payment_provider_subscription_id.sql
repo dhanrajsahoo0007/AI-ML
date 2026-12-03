@@ -1,0 +1,2 @@
+ALTER TABLE "payment" ADD COLUMN "provider_subscription_id" text;--> statement-breakpoint
+CREATE INDEX "payment_unlinked_provider_subscription_idx" ON "payment" USING btree ("provider","provider_subscription_id") WHERE "payment"."subscription_id" is null and "payment"."provider_subscription_id" is not null;

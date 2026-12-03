@@ -19,6 +19,7 @@
 | G-PR-02 | any | all | See governance/README.md | registers |
 | G-PR-03 | any | all | See governance/README.md | registers |
 | G-PR-04 | any | all | See governance/README.md | registers |
+| G-PR-05 | any | all | See governance/README.md | registers |
 | G-SEC-01 | any | all | See governance/README.md | registers |
 | G-SEC-02 | any | all | See governance/README.md | registers |
 | G-SEC-03 | any | all | See governance/README.md | registers |

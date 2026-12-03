@@ -7,7 +7,10 @@ import {
   isLive,
   needsProviderCancel,
   paymentStatusAfter,
-  revokesAccess,
+  accessAfterMoneyBack,
+  coveredByAnotherPayment,
+  isMoneyBack,
+  SAME_PERIOD_WINDOW_DAYS,
   subscriptionTransition,
   targetStatus,
   type PaymentStatus,
@@ -338,12 +341,56 @@ describe("payments, refunds and disputes", () => {
     expect(paymentStatusAfter(current, event)).toBe(expected);
   });
 
-  it("revokes access on any refund or a lost dispute", () => {
-    expect(revokesAccess("refunded")).toBe(true);
-    expect(revokesAccess("partially_refunded")).toBe(true);
-    expect(revokesAccess("dispute_lost")).toBe(true);
-    for (const s of ["succeeded", "failed", "disputed", "dispute_won"] as const) {
-      expect(revokesAccess(s)).toBe(false);
+  it("counts refunds and lost disputes as money back, nothing else", () => {
+    for (const s of ["refunded", "partially_refunded", "dispute_lost"] as const) expect(isMoneyBack(s)).toBe(true);
+    for (const s of ["succeeded", "failed", "disputed", "dispute_won"] as const) expect(isMoneyBack(s)).toBe(false);
+  });
+});
+
+describe("refunds and access (governance review A1b)", () => {
+  const DAY = 86_400_000;
+  const t0 = new Date("2026-12-01T10:00:00Z");
+  const at = (days: number) => new Date(t0.getTime() + days * DAY);
+  const refunded = { status: "refunded" as const, createdAt: t0 };
+
+  it("a lost dispute always ends access; a partial refund never does", () => {
+    expect(accessAfterMoneyBack("dispute_lost", true)).toEqual({ end: true, reason: "dispute_lost" });
+    expect(accessAfterMoneyBack("dispute_lost", false)).toEqual({ end: true, reason: "dispute_lost" });
+    expect(accessAfterMoneyBack("partially_refunded", false)).toEqual({ end: false, reason: "partial_refund" });
+    expect(accessAfterMoneyBack("succeeded", false)).toBeNull();
+    expect(accessAfterMoneyBack("disputed", false)).toBeNull();
+  });
+
+  it("a full refund ends access only when no other payment covers the period", () => {
+    expect(accessAfterMoneyBack("refunded", false)).toEqual({ end: true, reason: "refunded" });
+    expect(accessAfterMoneyBack("refunded", true)).toEqual({ end: false, reason: "covered_by_another_payment" });
+  });
+
+  it("the only payment, or the newest after last period's charge, is not covered", () => {
+    expect(coveredByAnotherPayment(refunded, [])).toBe(false);
+    // Last month's and last year's charges are older than the window.
+    expect(coveredByAnotherPayment(refunded, [{ status: "succeeded", createdAt: at(-28) }])).toBe(false);
+    expect(coveredByAnotherPayment(refunded, [{ status: "succeeded", createdAt: at(-365) }])).toBe(false);
+    expect(
+      coveredByAnotherPayment(refunded, [{ status: "succeeded", createdAt: at(-SAME_PERIOD_WINDOW_DAYS - 0.01) }])
+    ).toBe(false);
+  });
+
+  it("a duplicate charge close by, or a later charge, covers the period", () => {
+    expect(coveredByAnotherPayment(refunded, [{ status: "succeeded", createdAt: at(-0.001) }])).toBe(true);
+    expect(coveredByAnotherPayment(refunded, [{ status: "succeeded", createdAt: at(0.001) }])).toBe(true);
+    expect(coveredByAnotherPayment(refunded, [{ status: "succeeded", createdAt: at(-SAME_PERIOD_WINDOW_DAYS) }])).toBe(
+      true
+    );
+    // Refund of last period's payment after this period's renewal.
+    expect(coveredByAnotherPayment(refunded, [{ status: "succeeded", createdAt: at(30) }])).toBe(true);
+    expect(coveredByAnotherPayment(refunded, [{ status: "partially_refunded", createdAt: at(0) }])).toBe(true);
+    expect(coveredByAnotherPayment(refunded, [{ status: "dispute_won", createdAt: at(0) }])).toBe(true);
+  });
+
+  it("a payment that was refunded, failed, disputed or lost covers nothing", () => {
+    for (const status of ["refunded", "failed", "disputed", "dispute_lost"] as const) {
+      expect(coveredByAnotherPayment(refunded, [{ status, createdAt: at(0) }])).toBe(false);
     }
   });
 });

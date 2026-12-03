@@ -16,6 +16,7 @@
 # Environment (for tests and special setups):
 #   GUARD_GOVERNANCE_CMD   the gate to run for (a); default: npm run --silent check:governance -- --mode release
 #   GUARD_CURRENT_BRANCH   the current branch; default: git rev-parse --abbrev-ref HEAD
+#   GUARD_CURRENT_UPSTREAM the current branch's upstream (e.g. origin/main); default: git rev-parse @{u}, "none"
 #   GUARD_PR_BASE          the base branch of a `gh pr merge`; default: asked from gh, "unknown" if that fails
 #   DATABASE_URL, DATABASE_URL_DIRECT   checked for (c) when the command sets no URL itself
 
@@ -64,6 +65,7 @@ has() {
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 current_branch="${GUARD_CURRENT_BRANCH:-$(git -C "$repo_root" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)}"
+current_upstream="${GUARD_CURRENT_UPSTREAM:-$(git -C "$repo_root" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || echo none)}"
 
 # ── (b) wrangler against production or staging ──
 if has '(^|[^[:alnum:]_-])wrangler([[:space:]]|$)' &&
@@ -101,13 +103,36 @@ if has '(db:migrate|drizzle-kit[[:space:]]+(migrate|push))'; then
 fi
 
 # ── (a) push or merge to main ──
+# A `git push` with no refspec (at most the remote): it pushes the current branch to its upstream.
+bare_push() {
+  printf '%s\n' "$flat" | tr ';&|' '\n\n\n' | awk '
+    {
+      n = split($0, w, /[ \t]+/); git = 0; push = 0; args = 0
+      for (i = 1; i <= n; i++) {
+        if (w[i] == "") continue
+        if (!git) { if (w[i] == "git") git = 1; continue }
+        if (!push) { if (w[i] == "push") push = 1; continue }
+        if (w[i] ~ /^-/) continue
+        args++
+      }
+      if (push && args <= 1) found = 1
+    }
+    END { exit found ? 0 : 1 }'
+}
 targets_main=false
 if has '\bgit[[:space:]]+([^;&|]*[[:space:]])?push\b'; then
-  # An explicit main refspec (main, HEAD:main, x:refs/heads/main), or a bare push from the main branch.
-  if has '\bpush\b[^;&|]*([[:space:]]|:|refs/heads/)main([[:space:];&|]|$)'; then
+  # An explicit main refspec (main, +main, HEAD:main, HEAD:+main, x:refs/heads/main), or a bare push from the main
+  # branch or from a branch whose upstream is main.
+  if has '\bpush\b[^;&|]*([[:space:]]|:|refs/heads/)\+?main([[:space:];&|]|$)'; then
     targets_main=true
-  elif [ "$current_branch" = "main" ] && ! has '\bpush\b[^;&|]*[[:space:]](--tags|--delete|-d)\b'; then
-    targets_main=true
+  elif ! has '\bpush\b[^;&|]*[[:space:]](--tags|--delete|-d)\b'; then
+    if [ "$current_branch" = "main" ]; then
+      targets_main=true
+    else
+      case "$current_upstream" in
+        main | */main) bare_push && targets_main=true ;;
+      esac
+    fi
   fi
 fi
 if has '\bgit[[:space:]]+([^;&|]*[[:space:]])?merge\b' && ! has '\bmerge[[:space:]]+--abort\b'; then

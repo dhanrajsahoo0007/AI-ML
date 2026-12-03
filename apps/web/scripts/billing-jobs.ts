@@ -1,5 +1,5 @@
 // The scheduled jobs, run by hand (T-042). On Cloudflare the Worker's Cron Triggers run them
-// (src/features/jobs/scheduled.ts); this runs the same job functions through the same runJob() (advisory lock,
+// (src/features/jobs/scheduled.ts); this runs the same job functions through the same runJob() (job lease,
 // logging), for a one-off run, a backfill or a machine without the Worker:
 //
 //   npx tsx --import ./scripts/ts-hooks.mjs scripts/billing-jobs.ts reconcile       # cancellations + drift fix

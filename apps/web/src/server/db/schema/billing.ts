@@ -67,13 +67,14 @@ export const customer = pgTable(
   ]
 );
 
+// Subscriptions are billing records (privacy page §6: kept 8 years): account deletion sets `user_id` to NULL instead
+// of deleting the row (governance review A2), and the retention job deletes such orphaned rows 8 years after their
+// last change (features/jobs/retention.ts). Every reader must accept a NULL user.
 export const subscription = pgTable(
   "subscription",
   {
     id: id(),
-    userId: uuid("user_id")
-      .notNull()
-      .references(() => user.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => user.id, { onDelete: "set null" }),
     provider: billingProvider("provider").notNull(),
     providerSubscriptionId: text("provider_subscription_id").notNull(),
     plan: plan("plan").notNull(),
@@ -133,7 +134,8 @@ export const entitlement = pgTable(
 );
 
 // Payments keep revenue reporting intact after an account is deleted: `user_id` is set to NULL (anonymised)
-// instead of deleting the row. Invoices themselves live with the merchant of record.
+// instead of deleting the row; the retention job deletes a payment 8 years after its last change. Invoices
+// themselves live with the merchant of record.
 export const payment = pgTable(
   "payment",
   {
@@ -142,6 +144,10 @@ export const payment = pgTable(
     providerPaymentId: text("provider_payment_id").notNull(),
     userId: uuid("user_id").references(() => user.id, { onDelete: "set null" }),
     subscriptionId: uuid("subscription_id").references(() => subscription.id, { onDelete: "set null" }),
+    // The provider's subscription id from the payment event. Dodo can send `payment.succeeded` before (or at the
+    // same time as) `subscription.active`, so `subscription_id` may still be unknown when the payment is stored;
+    // the subscription snapshot back-fills it from this column (features/billing/apply.ts).
+    providerSubscriptionId: text("provider_subscription_id"),
     status: paymentStatus("status").notNull(),
     currency: char("currency", { length: 3 }).notNull(),
     amountMinor: bigint("amount_minor", { mode: "number" }).notNull(),
@@ -156,6 +162,9 @@ export const payment = pgTable(
     uniqueIndex("payment_provider_payment_key").on(t.provider, t.providerPaymentId),
     index("payment_user_id_idx").on(t.userId),
     index("payment_subscription_id_idx").on(t.subscriptionId),
+    index("payment_unlinked_provider_subscription_idx")
+      .on(t.provider, t.providerSubscriptionId)
+      .where(sql`${t.subscriptionId} is null and ${t.providerSubscriptionId} is not null`),
     index("payment_created_at_idx").on(t.createdAt),
     check("payment_currency_check", currencyCheck("currency")),
     check("payment_country_check", countryCheck("country")),
@@ -220,6 +229,9 @@ export const refundRequest = pgTable(
     guaranteeEligible: boolean("guarantee_eligible").notNull(),
     /** When the billing address was emailed; null if that failed (the row is the record either way). */
     notifiedAt: tz("notified_at"),
+    /** Retries of a failed notification by the hourly job (features/billing/refund-notify.ts, governance review B4). */
+    notifyAttempts: integer("notify_attempts").notNull().default(0),
+    notifyAttemptedAt: tz("notify_attempted_at"),
     createdAt: createdAt(),
     closedAt: tz("closed_at"),
   },
@@ -228,6 +240,9 @@ export const refundRequest = pgTable(
     uniqueIndex("refund_request_one_open_per_subscription")
       .on(t.subscriptionId)
       .where(sql`${t.status} = 'open'`),
+    index("refund_request_unnotified_idx")
+      .on(t.createdAt)
+      .where(sql`${t.notifiedAt} is null and ${t.status} = 'open'`),
     index("refund_request_closed_at_idx")
       .on(t.closedAt)
       .where(sql`${t.closedAt} is not null`),

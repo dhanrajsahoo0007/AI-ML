@@ -148,7 +148,7 @@ describe.skipIf(!available)("database schema", () => {
     expect(tierOf(lapsed.id)).toBe("free");
   });
 
-  it("deleting a user cascades to their rows, anonymises payments and keeps anonymised consent", async () => {
+  it("deleting a user cascades to their rows, keeps payments and subscriptions anonymised and keeps anonymised consent", async () => {
     const u = await newUser();
     const [s] = await tdb.db.insert(t.subscription).values(sub(u.id)).returning();
     await tdb.db.insert(t.entitlement).values({ userId: u.id, tier: "pro", subscriptionId: s!.id });
@@ -177,7 +177,7 @@ describe.skipIf(!available)("database schema", () => {
       .where(eq(t.consentLog.id, consent!.id));
     await tdb.db.delete(t.user).where(eq(t.user.id, u.id));
 
-    for (const table of [t.subscription, t.entitlement, t.customer, t.bookmark, t.consentLog]) {
+    for (const table of [t.entitlement, t.customer, t.bookmark, t.consentLog]) {
       expect(await tdb.db.select().from(table).where(eq(table.userId, u.id))).toEqual([]);
     }
     // The consent row stays, without the user.
@@ -187,7 +187,10 @@ describe.skipIf(!available)("database schema", () => {
       .select()
       .from(t.payment)
       .where(eq(t.payment.providerPaymentId, `pay_${u.id}`));
-    expect(p).toMatchObject({ userId: null, subscriptionId: null, amountMinor: 900 });
+    expect(p).toMatchObject({ userId: null, subscriptionId: s!.id, amountMinor: 900 });
+    // Governance review A2: the subscription is a billing record (8 years) and stays without the user.
+    const [keptSub] = await tdb.db.select().from(t.subscription).where(eq(t.subscription.id, s!.id));
+    expect(keptSub).toMatchObject({ userId: null });
   });
 
   it("roles.sql gives app_rw data access only and keeps audit_log append-only", async () => {
@@ -208,6 +211,16 @@ describe.skipIf(!available)("database schema", () => {
       expect(await check("app_rw", "public.subscription", "INSERT")).toBe(true);
       expect(await check("app_rw", "public.audit_log", "INSERT")).toBe(true);
       expect(await check("app_rw", "public.audit_log", "DELETE")).toBe(false);
+      // A3: the only way app_rw deletes audit rows is the 13-month prune function.
+      const fnPrivilege = async (role: string) =>
+        (
+          await client.query<{ ok: boolean }>(
+            "select has_function_privilege($1, 'public.prune_audit_log()', 'EXECUTE') as ok",
+            [role]
+          )
+        ).rows[0]!.ok;
+      expect(await fnPrivilege("app_rw")).toBe(true);
+      expect(await fnPrivilege("readonly")).toBe(false);
       expect(await check("app_rw", "public", "CREATE", "schema")).toBe(false);
       expect(await check("migrator", "public", "CREATE", "schema")).toBe(true);
       expect(await check("readonly", "public.current_entitlement", "SELECT")).toBe(true);
