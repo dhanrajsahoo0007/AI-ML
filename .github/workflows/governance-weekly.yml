@@ -1,0 +1,103 @@
+name: Governance weekly
+
+# The governance gate in `scheduled` mode (governance/README.md): the checks that only matter over time (calendar
+# duties, exceptions and certificates about to expire) plus everything the PR gate checks, against the default
+# branch. The findings go into ONE issue titled "Governance weekly", created the first time and updated after.
+on:
+  schedule:
+    # Mondays 04:23 UTC (off the hour, when scheduled runs queue less).
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+# Read the code, write the one issue. Nothing else.
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: governance-weekly
+  cancel-in-progress: false
+
+env:
+  NEXT_TELEMETRY_DISABLED: "1"
+
+jobs:
+  governance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Some checks compare with origin/main.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm install --global --ignore-scripts npm@11.6.2 && npm ci
+      # The run's exit code is kept, not thrown: the issue must be written even when the gate fails.
+      - name: Governance checks (scheduled mode)
+        id: check
+        run: |
+          set +e
+          npm run check:governance -- --mode scheduled --json "$RUNNER_TEMP/governance.json"
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+      - name: Create or update the "Governance weekly" issue
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXIT_CODE: ${{ steps.check.outputs.exit }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          report="$RUNNER_TEMP/governance.json"
+          body="$RUNNER_TEMP/issue.md"
+          if [ -s "$report" ]; then
+            jq -r --arg run "$RUN_URL" --arg exit "$EXIT_CODE" '
+              def cell: tostring | gsub("\\|"; "\\|") | gsub("\n"; " ");
+              def where: if .file then .file + (if .line then ":" + (.line | tostring) else "" end) else .key end;
+              [
+                "Weekly governance run of \(.today) (`scheduled` mode): **\(if .passed then "PASS" else "FAIL" end)**. [Run](\($run)).",
+                "",
+                "\(.totals.errors) error(s), \(.totals.warnings) warning(s), \(.totals.baselined) baselined, \(.totals.suppressed) suppressed. How to act on a finding: governance/README.md.",
+                "",
+                "| Area | Checks | Errors | Warnings | Baselined | Suppressed |",
+                "| --- | --- | --- | --- | --- | --- |",
+                (.areas[] | "| \(.area) | \(.checks) | \(.errors) | \(.warnings) | \(.baselined) | \(.suppressed) |"),
+                "",
+                "### Findings to act on",
+                "",
+                (if any(.findings[]; .status == "new") then
+                  "| Check | Severity | Where | What is wrong | Fix |",
+                  "| --- | --- | --- | --- | --- |",
+                  (.findings[] | select(.status == "new") | "| \(.check) | \(.severity) | \(where | cell) | \(.message | cell) | \(.fix | cell) |")
+                else "None." end),
+                "",
+                "### Baselined (may only shrink)",
+                "",
+                ([.findings[] | select(.status == "baselined") | .check] | group_by(.) | map("- \(.[0]): \(length)") | if length == 0 then ["None."] else . end | .[]),
+                "",
+                (if any(.findings[]; .status == "suppressed") then
+                  "### Suppressed with governance-allow", "",
+                  (.findings[] | select(.status == "suppressed") | "- \(.check) \(where): \(.reason // "")")
+                else empty end)
+              ] | .[]' "$report" | head -c 60000 > "$body"
+          else
+            printf 'The weekly governance run produced no report (exit code %s). [Run](%s).\n' "$EXIT_CODE" "$RUN_URL" > "$body"
+          fi
+          cat "$body" >> "$GITHUB_STEP_SUMMARY"
+          number="$(gh issue list --state open --search 'in:title "Governance weekly"' --json number,title \
+            --jq '[.[] | select(.title == "Governance weekly")][0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body-file "$body"
+          else
+            gh issue create --title "Governance weekly" --body-file "$body"
+          fi
+      - name: Fail when the gate failed
+        if: ${{ steps.check.outputs.exit != '0' }}
+        env:
+          EXIT_CODE: ${{ steps.check.outputs.exit }}
+        run: |
+          echo "check:governance exited with $EXIT_CODE; the issue lists the findings."
+          exit 1
