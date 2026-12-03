@@ -3,13 +3,14 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Container, PageHeader } from "@/components/ui/editorial";
 import { withPageSession } from "@/features/auth";
-import { business } from "@/config/business";
 import { GRACE_PERIOD_DAYS, GUARANTEE_DAYS, PLANS, billingOverview, formatMoney } from "@/features/billing";
 import { CheckoutReturn } from "@/features/billing/billing-status.client";
+import { RefundRequestForm } from "@/features/billing/refund-request-form.client";
 
 // Account → Billing (plan §9.3): plan, the price in the currency paid, the renewal or end date, a manage button
-// (the provider's portal: payment method, invoices, cancel), recent payments, and the on-hold banner during the
-// 7-day grace period. Dynamic and per user, like the rest of /account (never cached or indexed).
+// (the provider's portal: payment method, invoices, cancel), recent payments, the on-hold banner during the
+// 7-day grace period, and "Request a refund or withdraw from the contract" (T-044: whether the guarantee still
+// applies, then the request form or the open request). Dynamic and per user, like the rest of /account (never cached or indexed).
 
 export const metadata: Metadata = { title: "Billing" };
 
@@ -51,9 +52,7 @@ export default async function BillingPage({ searchParams }: { searchParams: Sear
   const success = (await searchParams).status === "success";
   const data = await withPageSession(async (auth, db) => billingOverview(db, auth.user.id));
   if (!data) redirect("/sign-in?callbackURL=%2Faccount%2Fbilling");
-  const { subscription: sub, tier, validUntil, payments, guarantee } = data;
-  // The refund itself is issued by the owner at the merchant of record; this only starts the request.
-  const refundHref = `mailto:${business.BILLING_EMAIL}?subject=${encodeURIComponent("Refund request (7-day money-back guarantee)")}`;
+  const { subscription: sub, tier, validUntil, payments, guarantee, refundRequest } = data;
   const pro = tier === "pro";
   const live = sub && (sub.status === "active" || sub.status === "on_hold");
 
@@ -133,16 +132,6 @@ export default async function BillingPage({ searchParams }: { searchParams: Sear
             <PortalButton className="text-sm text-ink underline underline-offset-2">Invoices and receipts</PortalButton>
           )}
         </div>
-        {guarantee.eligible && (
-          <p className="mt-5 text-[15px] text-ink" data-testid="refund-request">
-            Not what you expected? Your {guarantee.kind === "yearly_renewal" ? "yearly renewal" : "first payment"} is
-            covered by our {GUARANTEE_DAYS}-day money-back guarantee until {date(guarantee.until)}.{" "}
-            <a href={refundHref} className="underline underline-offset-2">
-              Request a refund
-            </a>
-            . Pro ends when the refund is issued.
-          </p>
-        )}
         <p className="mt-4 text-[13px] text-muted-foreground">
           Payment method, invoices and cancellation are handled by our reseller, Dodo Payments. Cancelling stops future
           renewals; you keep Pro until the end of the period you&apos;ve paid for. 7-day money-back guarantee on your
@@ -153,6 +142,51 @@ export default async function BillingPage({ searchParams }: { searchParams: Sear
           ).
         </p>
       </section>
+
+      {sub && (
+        <section
+          aria-labelledby="refunds-heading"
+          className="rounded-2xl border border-hairline bg-paper p-6 sm:p-8"
+          data-testid="refund-section"
+        >
+          <h2 id="refunds-heading" className="font-display text-2xl tracking-tight">
+            Request a refund or withdraw from the contract
+          </h2>
+          <p
+            className="mt-4 text-[15px] text-ink"
+            data-testid="refund-guarantee"
+            data-eligible={guarantee.eligible ? "true" : "false"}
+          >
+            {guarantee.eligible ? (
+              <>
+                Your {guarantee.kind === "yearly_renewal" ? "yearly renewal" : "first payment"} is covered by our{" "}
+                {GUARANTEE_DAYS}-day money-back guarantee until {date(guarantee.until)}.
+              </>
+            ) : (
+              <>
+                The {GUARANTEE_DAYS}-day money-back guarantee doesn&apos;t apply to your latest payment. You can still
+                send a request, for example about a billing error; the refund policy says when we always refund.
+              </>
+            )}
+          </p>
+          {refundRequest ? (
+            <p role="status" className="mt-4 text-[15px] text-ink" data-testid="refund-request-open">
+              We received your request on {date(refundRequest.createdAt)} and will reply by email.
+            </p>
+          ) : (
+            <RefundRequestForm defaultKind={guarantee.eligible ? "guarantee" : "other"} />
+          )}
+          <p className="mt-4 text-[13px] text-muted-foreground">
+            Sending a request doesn&apos;t cancel your subscription or issue a refund by itself; we decide it and any
+            refund is paid by Dodo Payments to your original payment method. To stop future renewals, use Manage
+            subscription. See the{" "}
+            <Link href="/legal/refunds" className="underline underline-offset-2">
+              refund policy
+            </Link>
+            .
+          </p>
+        </section>
+      )}
 
       {payments.length > 0 && (
         <section aria-label="Payments" className="rounded-2xl border border-hairline bg-paper p-6 sm:p-8">

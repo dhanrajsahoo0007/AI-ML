@@ -1,4 +1,4 @@
-import { TIER_SLUGS, normalizeCountry, tierForCountry, type PriceTier } from "@/config/pricing-tiers";
+import { TIER_SLUGS, visitorTier, type PriceTier } from "@/config/pricing-tiers";
 import { pricingRewrite } from "./paywall-gate";
 import { normalizePath } from "./sections-gate";
 
@@ -40,12 +40,6 @@ interface PricingDecision {
   headers: Record<string, string>;
 }
 
-/** The visitor's tier: a valid override cookie wins, then the IP country, then A. */
-function pricingTier(input: { regionCookie?: string | null; country?: string | null }): PriceTier {
-  const override = normalizeCountry(input.regionCookie);
-  return tierForCountry(override ?? input.country);
-}
-
 /** The pricing decision for a request, or null when the path isn't a pricing page. */
 export function decidePricing(input: {
   pathname: string;
@@ -59,7 +53,7 @@ export function decidePricing(input: {
   if (VARIANT_PATHS.has(path)) return { tier: null, rewrite: null, headers: { "X-Robots-Tag": NOINDEX } };
   if (path !== PRICING_PATH) return null;
 
-  const tier = pricingTier(input);
+  const tier = visitorTier(input);
   const base = pricingRewrite(path, input) ?? PRICING_PATH;
   const to = tier === "A" ? base : `${base}/${TIER_SLUGS[tier]}`;
   return {

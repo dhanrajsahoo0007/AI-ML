@@ -39,6 +39,7 @@ interface CloudflareEnv {
   RL_EMAIL_LINK?: WorkersRateLimitBinding;
   RL_CSP?: WorkersRateLimitBinding;
   RL_VITALS?: WorkersRateLimitBinding;
+  RL_REFUND?: WorkersRateLimitBinding;
   /** Secret: Resend API key; the email queue consumer reads it from the Worker env (src/features/email/). */
   RESEND_API_KEY?: string;
   /** Vars: the Resend segments Broadcasts go to; the newsletter list sync (scheduled jobs) keeps them filled. */

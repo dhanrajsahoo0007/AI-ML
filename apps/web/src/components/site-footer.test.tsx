@@ -29,6 +29,12 @@ describe("SiteFooter", () => {
     expect(text).not.toMatch(/job-ready|guarantee[ds]? (a |an )?(job|offer|interview)/i);
   });
 
+  it("links the accessibility statement (T-048) and the legal pages", () => {
+    for (const href of ["/accessibility", "/legal/terms", "/legal/privacy", "/legal/refunds"]) {
+      expect(html).toContain(`href="${href}"`);
+    }
+  });
+
   it("keeps the copyright line and the merchant-of-record notice", () => {
     expect(text).toContain(`${business.BRAND}. All rights reserved.`);
     expect(text).toContain("Merchant of Record");

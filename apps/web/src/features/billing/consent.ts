@@ -1,9 +1,23 @@
-// The pre-checkout consent texts (plan §9.7; refund policy 2026-11-07: 7-day money-back guarantee). Shown on
-// /checkout, required for every purchase (simpler and safer than detecting EU/UK buyers, whose withdrawal waiver
-// is mandatory; the guarantee applies on top of it), and logged in consent_log with their text version on every
-// checkout start. Change the wording → bump the version.
+import type { Plan } from "./events";
+import { PLANS } from "./plans";
 
-export const CHECKOUT_CONSENTS = {
+// The pre-checkout consent texts (plan §9.7; refund policy 2026-11-07: 7-day money-back guarantee; T-044, T-049).
+// Shown on /checkout as unticked, required boxes for every purchase (simpler and safer than detecting EU/UK buyers,
+// whose withdrawal waiver is mandatory; the guarantee applies on top of it), and logged in consent_log with their
+// text version on every checkout start. Change the wording → bump the version.
+//
+// The automatic-renewal box (T-044) names the price and the interval, so its text depends on the plan and on the
+// visitor's price estimate (checkout-summary.ts); its version records both, e.g.
+// `auto-renewal-2026-12/pro_monthly/usd-9`, or `…/unpriced` while prices aren't announced. The server recomputes it
+// from the same request and refuses a mismatch.
+
+const CHECKOUT_CONSENTS = {
+  // T-049: purchases are for adults (Terms §2). Its own text version; the sign-in box keeps `age-2026-11`.
+  adult: {
+    kind: "age_confirmation",
+    version: "checkout-adult-2026-12",
+    text: "I am 18 or older.",
+  },
   terms: {
     kind: "terms",
     version: "checkout-terms-2026-11",
@@ -21,5 +35,48 @@ export const CHECKOUT_CONSENTS = {
   },
 } as const;
 
-type CheckoutConsentKey = keyof typeof CHECKOUT_CONSENTS;
-export const CHECKOUT_CONSENT_KEYS = Object.keys(CHECKOUT_CONSENTS) as CheckoutConsentKey[];
+export const AUTO_RENEWAL_VERSION = "auto-renewal-2026-12";
+
+type ConsentKind = "age_confirmation" | "terms" | "eu_withdrawal_waiver" | "auto_renewal";
+
+interface CheckoutConsent {
+  key: CheckoutConsentKey;
+  kind: ConsentKind;
+  version: string;
+  text: string;
+}
+
+/** Every box on /checkout, in the order shown. */
+export const CHECKOUT_CONSENT_KEYS = [
+  "adult",
+  "terms",
+  "autoRenewal",
+  "immediateAccess",
+  "moneyBackGuarantee",
+] as const;
+type CheckoutConsentKey = (typeof CHECKOUT_CONSENT_KEYS)[number];
+
+/** "$9" → "usd-9", "$1,200.50" → "usd-1200.50": the price as it goes into a text version. */
+function priceKey(price: string): string {
+  return `usd-${price.replace(/[^0-9.]/g, "")}`;
+}
+
+/** The automatic-renewal box for a plan and the displayed price (null: prices not announced yet). */
+export function autoRenewalConsent(plan: Plan, price: string | null): CheckoutConsent {
+  const interval = PLANS[plan].interval;
+  return {
+    key: "autoRenewal",
+    kind: "auto_renewal",
+    version: `${AUTO_RENEWAL_VERSION}/${plan}/${price ? priceKey(price) : "unpriced"}`,
+    text: price
+      ? `I agree to be charged ${price} every ${interval} until I cancel (the estimated price for my region, plus applicable taxes; the payment page shows the exact amount before I pay).`
+      : `I agree that Pro renews automatically and that I'll be charged every ${interval}, at the price shown on the payment page before I pay, until I cancel.`,
+  };
+}
+
+/** The boxes for one checkout, in display order. */
+export function checkoutConsents(plan: Plan, price: string | null): CheckoutConsent[] {
+  return CHECKOUT_CONSENT_KEYS.map((key) =>
+    key === "autoRenewal" ? autoRenewalConsent(plan, price) : { key, ...CHECKOUT_CONSENTS[key] }
+  );
+}

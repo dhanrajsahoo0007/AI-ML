@@ -4,48 +4,18 @@ import { Check } from "lucide-react";
 import { ButtonLink, Container, Eyebrow, PageHeader } from "@/components/ui/editorial";
 import { business, MOR_NOTICE } from "@/config/business";
 import { siteConfig } from "@/config/site";
-import {
-  LISTED_COUNTRIES,
-  TIER_PERCENT,
-  formatUsd,
-  parseUsd,
-  tierPriceUsd,
-  TIER_SLUGS,
-  type PriceTier,
-} from "@/config/pricing-tiers";
+import { resolveBasePrices, tierPrices } from "@/config/price-estimate";
+import { LISTED_COUNTRIES, TIER_PERCENT, TIER_SLUGS, type PriceTier } from "@/config/pricing-tiers";
 import { BillingPeriod } from "@/features/pages/billing-period.client";
 import { loadPageDoc } from "@/features/pages";
 import { visibleSections } from "@/features/sections";
 import { RegionSwitcher } from "@/features/pages/region-switcher.client";
 import { planFeatures, type PlanFeature } from "./plan-features";
 
-// Base (tier A) prices in USD. Until the real prices are set in config/business.ts, local and preview builds show
-// sample prices (the same ones the local payments sandbox charges, scripts/dev-payments.ts) so the paid flow can be
-// tried end to end. Staging and production never show a sample: they say "Price announced at launch" instead.
-const SAMPLE_PRICES = process.env.APP_ENV === "local" || process.env.APP_ENV === "preview";
+// The estimate per tier comes from config/price-estimate.ts (shared with the checkout step): sample prices on local
+// and preview builds until the real ones are set, "Price announced at launch" on staging and production. Resolved
+// at module load, so a malformed price fails the build.
 const basePrices = resolveBasePrices();
-
-function resolveBasePrices(): { monthly: number; yearly: number; sample: boolean } | null {
-  const set = !business.PRICE_MONTHLY_USD.includes("TODO") && !business.PRICE_YEARLY_USD.includes("TODO");
-  if (!set) return SAMPLE_PRICES ? { monthly: 9, yearly: 90, sample: true } : null;
-  const monthly = parseUsd(business.PRICE_MONTHLY_USD);
-  const yearly = parseUsd(business.PRICE_YEARLY_USD);
-  // Fails the build rather than showing a price nobody set.
-  if (monthly === null || yearly === null) {
-    throw new Error('config/business.ts: PRICE_MONTHLY_USD and PRICE_YEARLY_USD must be USD amounts such as "$9"');
-  }
-  return { monthly, yearly, sample: false };
-}
-
-/** The tier's estimated prices, formatted; null when prices aren't announced. */
-function pricesFor(tier: PriceTier) {
-  if (!basePrices) return null;
-  return {
-    monthly: formatUsd(tierPriceUsd(basePrices.monthly, tier)),
-    yearly: formatUsd(tierPriceUsd(basePrices.yearly, tier)),
-    sample: basePrices.sample,
-  };
-}
 
 /** The region switcher's countries, named in English at build time (no country list in the client bundle). */
 function switcherCountries() {
@@ -131,7 +101,7 @@ function GoPro({ live }: { live: boolean }) {
 // (server/edge/pricing-variant.ts). Every variant's canonical URL is /pricing.
 export async function PricingView({ live = false, tier = "A" }: { live?: boolean; tier?: PriceTier }) {
   const faq = await loadPageDoc("pricing-faq");
-  const prices = pricesFor(tier);
+  const prices = tierPrices(tier, basePrices);
   const regional = tier !== "A";
   const startHref = siteConfig.nav[0]?.href ?? "/";
   // The bullets name only sections that are `on` in this build's environment (see ./plan-features.ts).
@@ -194,8 +164,8 @@ export async function PricingView({ live = false, tier = "A" }: { live?: boolean
                 {prices ? (
                   <p className="mt-2 text-[13px] text-muted-foreground" data-testid="price-estimate">
                     {regional
-                      ? `Estimated regional price (about ${TIER_PERCENT[tier]}% of the standard price); the final price is confirmed at checkout.`
-                      : "Estimated price; the final price is confirmed at checkout."}
+                      ? `Estimated regional price (about ${TIER_PERCENT[tier]}% of the standard price), plus applicable taxes, shown at checkout.`
+                      : "Estimated price, plus applicable taxes, shown at checkout."}
                   </p>
                 ) : (
                   regional && (

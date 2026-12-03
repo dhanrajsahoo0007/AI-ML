@@ -8,9 +8,14 @@ import remarkGfm from "remark-gfm";
 import { rehypeHeadingIds, type DocHeading } from "@/lib/doc-headings";
 import { business } from "@/config/business";
 import { resolvePlaceholders } from "./placeholders";
+import { StorageTable } from "./storage-table";
 
 // Loads a simple site page (legal, contact, security) from content/pages/<slug>.mdx. Same compile approach
-// as the article loader in lib/mdx-doc.tsx, minus the article components, plus placeholder resolution.
+// as the article loader in lib/mdx-doc.tsx, minus the article components, plus placeholder resolution and the
+// generated blocks below (built from the governance registers at build time).
+
+/** Components a site page may use. `<StorageTable />`: the privacy page's cookie and storage table (T-046). */
+const PAGE_COMPONENTS = { StorageTable };
 
 export interface PageDoc {
   title: string;
@@ -26,6 +31,7 @@ export const loadPageDoc = cache(async function loadPageDoc(slug: string): Promi
   const headings: DocHeading[] = [];
   const { content: body } = await compileMDX({
     source: resolvePlaceholders(content, business),
+    components: PAGE_COMPONENTS,
     options: {
       parseFrontmatter: false,
       mdxOptions: {

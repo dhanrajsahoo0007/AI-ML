@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { refundRequestNoticeEmail, refundRequestReceiptEmail } from "../billing/emails/refund-request";
 import { renewalReminderEmail } from "../billing/emails/renewal-reminder";
 import { confirmationEmail, welcomeEmail } from "../newsletter/emails";
 import type { EmailMessage } from "./sender";
@@ -41,6 +42,18 @@ const job = <K extends string, D extends z.ZodRawShape>(kind: K, data: D) =>
     data: z.object(data),
   });
 
+const refundRequestData = {
+  requestId: z.uuid(),
+  kind: z.enum(["guarantee", "withdrawal", "other"]),
+  note: z.string().max(500).nullable(),
+  receivedAt: z.string().min(1).max(100),
+  plan: z.string().min(1).max(100),
+  guarantee: z.string().min(1).max(200),
+  customerEmail: recipient,
+  customerName: z.string().max(200),
+  providerSubscriptionId: z.string().min(1).max(200),
+};
+
 export const emailJobSchema = z.discriminatedUnion("kind", [
   // Double opt-in (features/newsletter/service.ts subscribe()).
   job("newsletter.confirm", { confirmUrl: link, unsubscribeUrl: link }),
@@ -53,6 +66,10 @@ export const emailJobSchema = z.discriminatedUnion("kind", [
     price: z.string().min(1).max(50),
     manageUrl: link,
   }),
+  // T-044: a refund or withdrawal request from Account → Billing (features/billing/refund-request.ts): the notice to
+  // the billing address and the receipt to the buyer carry the same data.
+  job("billing.refund-request", refundRequestData),
+  job("billing.refund-request-receipt", refundRequestData),
 ]);
 
 export type EmailJob = z.infer<typeof emailJobSchema>;
@@ -70,6 +87,10 @@ function messageFor(job: EmailJob): Promise<EmailMessage> {
       return welcomeEmail(job.to, job.data);
     case "billing.renewal-reminder":
       return renewalReminderEmail(job.to, job.data);
+    case "billing.refund-request":
+      return refundRequestNoticeEmail(job.to, job.data);
+    case "billing.refund-request-receipt":
+      return refundRequestReceiptEmail(job.to, job.data);
   }
 }
 

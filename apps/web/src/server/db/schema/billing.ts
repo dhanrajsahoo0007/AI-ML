@@ -197,3 +197,41 @@ export const webhookEvent = pgTable(
       .where(sql`${t.processedAt} is null`),
   ]
 );
+
+// T-044: "Request a refund or withdraw from the contract" on Account → Billing (also the EU online withdrawal
+// function). Records the request only: the owner decides it and issues any refund at the merchant of record, then
+// closes the row (`status` other than `open`, `closed_at` set). One open request per subscription. Account deletion
+// keeps the row without the user reference and without the note (features/account/data.ts), like `payment`; the
+// retention job deletes it 3 years after it was closed (features/jobs/retention.ts).
+export const refundRequestKind = pgEnum("refund_request_kind", ["guarantee", "withdrawal", "other"]);
+export const refundRequestStatus = pgEnum("refund_request_status", ["open", "refunded", "declined", "closed"]);
+
+export const refundRequest = pgTable(
+  "refund_request",
+  {
+    id: id(),
+    userId: uuid("user_id").references(() => user.id, { onDelete: "set null" }),
+    subscriptionId: uuid("subscription_id").references(() => subscription.id, { onDelete: "set null" }),
+    kind: refundRequestKind("kind").notNull(),
+    /** Optional, at most 500 characters (zod in features/billing/refund-request.ts mirrors the check). */
+    note: text("note"),
+    status: refundRequestStatus("status").notNull().default("open"),
+    /** Whether the 7-day money-back guarantee still applied when the request was made (features/billing/guarantee.ts). */
+    guaranteeEligible: boolean("guarantee_eligible").notNull(),
+    /** When the billing address was emailed; null if that failed (the row is the record either way). */
+    notifiedAt: tz("notified_at"),
+    createdAt: createdAt(),
+    closedAt: tz("closed_at"),
+  },
+  (t) => [
+    index("refund_request_user_id_idx").on(t.userId),
+    uniqueIndex("refund_request_one_open_per_subscription")
+      .on(t.subscriptionId)
+      .where(sql`${t.status} = 'open'`),
+    index("refund_request_closed_at_idx")
+      .on(t.closedAt)
+      .where(sql`${t.closedAt} is not null`),
+    check("refund_request_note_check", sql`${t.note} is null or char_length(${t.note}) <= 500`),
+    check("refund_request_closed_check", sql`(${t.status} = 'open') = (${t.closedAt} is null)`),
+  ]
+);

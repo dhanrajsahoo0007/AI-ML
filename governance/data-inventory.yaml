@@ -3,14 +3,15 @@
 # Schema: apps/web/scripts/governance/registers.ts (dataInventorySchema). G-PR-01 and G-PR-03 (T-013) compare it
 # with the code and the newest drizzle snapshot; add a key or table here in the same PR as the code.
 #
-# Storage keys verified by grep on 2026-12-03. Tables from apps/web/drizzle/meta/0005_snapshot.json. Retention
+# Storage keys verified by grep on 2026-12-03. Tables from apps/web/drizzle/meta/0006_snapshot.json. Retention
 # periods enforced in code live in apps/web/src/features/jobs/retention.ts (RETENTION) and match the privacy page §6
 # (T-045, 2026-12-03); retention periods are marked for the owner's lawyer to confirm.
 
 storage:
-  # Auth cookies are named by better-auth from `cookiePrefix` in apps/web/src/features/auth/server.ts, so they are
-  # not string literals in our code. The prefix is being renamed from "oa" to "tts" on another branch; this register
-  # already uses the new names. On HTTPS both carry the "__Secure-" prefix.
+  # Auth cookies are named by better-auth from `cookiePrefix` ("tts") in apps/web/src/features/auth/server.ts, so they
+  # are not string literals in our code. On HTTPS both carry the "__Secure-" prefix.
+  # T-046: the privacy page's cookie and storage table is generated from this list at build time
+  # (apps/web/src/features/pages/storage-table.tsx); `purpose` and `lifetime` are shown to readers word for word.
   - key: tts.session_token
     kind: cookie
     purpose: "Keeps the reader signed in (Google sign-in session)"
@@ -196,11 +197,18 @@ tables:
     retention: "Indefinitely (no personal data)"
     onAccountDelete: keep
   - name: consent_log
-    purpose: "Proof of consent (age, terms, newsletter) with the text version"
+    purpose: "Proof of consent (age, terms and privacy at sign-up, checkout boxes including automatic renewal, newsletter) with the text version"
     personalData: [user reference, subscriber reference, keyed hash of the email address, country]
     retention: "While the account exists, then 3 years after the account is deleted"
     onAccountDelete: anonymise
     notes: "user_id and subscriber_id are ON DELETE SET NULL; deleteAccount stores subject_hash (HMAC of the email) and subject_deleted_at first, and a check constraint refuses a row left with no subject. The daily retention job deletes rows 3 years after subject_deleted_at."
+  - name: refund_request
+    purpose: "Refund and withdrawal requests sent from Account → Billing, until the owner decides them"
+    personalData:
+      [user reference, subscription reference, optional note written by the customer (at most 500 characters)]
+    retention: "While open; deleted 3 years after the request is closed. After account deletion: kept without the account reference or the note"
+    onAccountDelete: anonymise
+    notes: "T-044. user_id and subscription_id are ON DELETE SET NULL; deleteAccount (features/account/data.ts) clears note first. The daily retention job deletes rows 3 years after closed_at. The request is also emailed to the billing address and a receipt to the customer (Resend)."
   - name: audit_log
     purpose: "Admin and billing actions; the account deletion itself is logged without personal data"
     personalData: [actor user id]

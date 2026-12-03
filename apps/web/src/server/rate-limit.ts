@@ -28,6 +28,8 @@ export const RATE_LIMITS = {
   checkout: { binding: "RL_CHECKOUT", limit: 5, periodSeconds: 60 },
   /** Plan: 10/min/user. */
   portal: { binding: "RL_PORTAL", limit: 10, periodSeconds: 60 },
+  /** Refund or withdrawal requests from Account → Billing (T-044), per user. One open request per subscription anyway. */
+  refund: { binding: "RL_REFUND", limit: 5, periodSeconds: 60 },
   /** Plan: 30/min/user. */
   entitlements: { binding: "RL_ENTITLEMENTS", limit: 30, periodSeconds: 60 },
   /** Test-login (never in production builds): generous, since E2E signs in from one IP; the key is ≥ 16 chars. */

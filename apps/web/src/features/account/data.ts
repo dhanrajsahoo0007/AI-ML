@@ -16,6 +16,7 @@ import {
   practiceRating,
   practiceStory,
   progress,
+  refundRequest,
   session,
   subscription,
   user,
@@ -116,6 +117,20 @@ export async function exportUserData(db: Db, userId: string, now = new Date()) {
       : Promise.resolve([]),
   ]);
 
+  // Refund and withdrawal requests (T-044).
+  const refundRequests = await db
+    .select({
+      id: refundRequest.id,
+      kind: refundRequest.kind,
+      note: refundRequest.note,
+      status: refundRequest.status,
+      guaranteeEligible: refundRequest.guaranteeEligible,
+      createdAt: refundRequest.createdAt,
+      closedAt: refundRequest.closedAt,
+    })
+    .from(refundRequest)
+    .where(eq(refundRequest.userId, userId));
+
   // Practice data: the user's ratings of their own answers, and the interview stories they wrote.
   const [practiceRatings, practiceStories] = await Promise.all([
     db
@@ -153,7 +168,7 @@ export async function exportUserData(db: Db, userId: string, now = new Date()) {
     progress: progressRows,
     bookmarks,
     practice: { ratings: practiceRatings, stories: practiceStories },
-    billing: { customers, subscriptions, entitlement: entitlements[0] ?? null, payments },
+    billing: { customers, subscriptions, entitlement: entitlements[0] ?? null, payments, refundRequests },
     newsletter: { subscriptions: subscribers, events },
   };
 }
@@ -311,6 +326,9 @@ export async function deleteAccount(
       // The Resend contact (if it was ever pushed) is deleted by the list sync.
       await queueSync(tx, sub.id, now);
     }
+    // Refund and withdrawal requests stay for the record (T-044, like payments): user_id goes NULL with the user
+    // row; the free-text note goes now, since it may hold personal data.
+    await tx.update(refundRequest).set({ note: null }).where(eq(refundRequest.userId, userId));
     await tx.delete(user).where(eq(user.id, userId));
     await tx.insert(auditLog).values({
       actor: userId,

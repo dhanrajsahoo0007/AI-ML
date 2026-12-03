@@ -132,7 +132,13 @@ test.describe("sign-in with the database @core", () => {
     expect(await profileName(page)).toBe(TEST_USERS.free.name);
 
     // A full load of another page and a client-side navigation from it keep the session.
-    const hub = loadBuiltRoutes().ok.find((r) => r.split("/").length === 2 && r !== "/")!;
+    // A section hub (not a one-segment system page such as /accessibility or /pricing).
+    const hubs = new Set(
+      buildSections()
+        .filter((s) => s.state === "on")
+        .map((s) => s.href)
+    );
+    const hub = loadBuiltRoutes().ok.find((r) => hubs.has(r))!;
     await page.goto(hub);
     expect(await profileName(page)).toBe(TEST_USERS.free.name);
     const link = page.locator(`main a[href^="${hub}/"]:visible`).first();
@@ -185,6 +191,13 @@ test.describe("sign-in with the database @core", () => {
     await expect(box).not.toBeChecked();
     await expect(button).toBeDisabled();
     await expect(page.getByText(/Under 13\? Ask a parent or guardian/)).toBeVisible();
+    // T-047: continuing means agreeing to the Terms (logged as `terms` and `privacy` when the account is created).
+    const statement = page.getByTestId("signup-terms");
+    await expect(statement).toHaveText(
+      "By continuing, you agree to our Terms of Service and confirm you've read our Privacy Policy."
+    );
+    await expect(statement.getByRole("link", { name: "Terms of Service" })).toHaveAttribute("href", "/legal/terms");
+    await expect(statement.getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "/legal/privacy");
 
     if (process.env.GOOGLE_CLIENT_ID) {
       // Never reach Google itself: capture the redirect instead.

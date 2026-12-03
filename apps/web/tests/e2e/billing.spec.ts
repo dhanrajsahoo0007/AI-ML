@@ -51,22 +51,37 @@ test.describe("billing journey @core", () => {
     await page.getByRole("radio", { name: /Yearly/ }).click();
     await page.getByTestId("go-pro-pro_yearly").click();
     await expect(page).toHaveURL(/\/checkout\?plan=pro_yearly$/);
+    // T-044: plan, price estimate (preview build: the $90 sample, tier A), interval, auto-renewal and the next
+    // renewal date are on our page before the provider's.
+    await expect(page.getByTestId("checkout-price")).toHaveText("$90 per year, plus applicable taxes");
+    await expect(page.getByTestId("checkout-interval")).toContainText("Renews automatically until you cancel");
+    await expect(page.getByTestId("checkout-renewal")).toContainText(String(new Date().getUTCFullYear() + 1));
+    await expect(page.getByLabel(/^I agree to be charged \$90 every year until I cancel/)).toBeVisible();
+    await expect(page.getByLabel("I am 18 or older.")).toBeVisible();
     const go = page.getByRole("button", { name: "Continue to secure checkout" });
     await expect(go).toBeDisabled();
-    for (const box of await page.getByRole("checkbox").all()) await box.check();
+    // Every box starts unticked and is required: one missing keeps the button disabled.
+    const boxes = await page.getByRole("checkbox").all();
+    expect(boxes).toHaveLength(5);
+    for (const box of boxes) await expect(box).not.toBeChecked();
+    for (const box of boxes.slice(0, -1)) await box.check();
+    await expect(go).toBeDisabled();
+    await boxes.at(-1)!.check();
     await go.click();
     await expect(page.getByRole("heading", { name: "Stub checkout" })).toBeVisible();
 
     const created = stub.requests.find((r) => r.path === "/checkouts")!;
     expect(created.body).toMatchObject({ metadata: { user_id: user, plan: "pro_yearly" } });
     const consents = await query<{ kind: string; text_version: string }>(
-      `select kind, text_version from consent_log where user_id = $1 and kind <> 'age_confirmation'`,
+      `select kind, text_version from consent_log where user_id = $1 and text_version <> 'age-2026-11'`,
       [user]
     );
-    expect(consents.map((c) => c.text_version).sort()).toEqual([
-      "checkout-terms-2026-11",
-      "money-back-2026-11",
-      "withdrawal-waiver-2026-11",
+    expect(consents.map((c) => `${c.kind}:${c.text_version}`).sort()).toEqual([
+      "age_confirmation:checkout-adult-2026-12",
+      "auto_renewal:auto-renewal-2026-12/pro_yearly/usd-90",
+      "eu_withdrawal_waiver:withdrawal-waiver-2026-11",
+      "terms:checkout-terms-2026-11",
+      "terms:money-back-2026-11",
     ]);
 
     // The provider confirms the payment; the return page only asks the server.
@@ -141,7 +156,7 @@ test.describe("billing journey @core", () => {
     await expect(page.getByRole("heading", { name: "Stub portal" })).toBeVisible();
   });
 
-  test("7-day money-back guarantee: the request link while eligible, and a refund ends access", async ({
+  test("refund or withdrawal request: recorded once, guarantee shown, nothing refunded until the provider says so", async ({
     page,
     context,
   }) => {
@@ -159,8 +174,29 @@ test.describe("billing journey @core", () => {
     await loginAs(context, "free");
     expect(await (await refresh(page)).json()).toMatchObject({ tier: "pro" });
     await page.goto("/account/billing");
-    await expect(page.getByTestId("refund-request")).toContainText("7-day money-back guarantee");
-    await expect(page.getByRole("link", { name: "Request a refund" })).toHaveAttribute("href", /^mailto:/);
+    await expect(page.getByRole("link", { name: /^Request a refund/ })).toHaveCount(0); // no mailto link any more
+    await expect(page.getByTestId("refund-guarantee")).toHaveAttribute("data-eligible", "true");
+    await expect(page.getByTestId("refund-guarantee")).toContainText("7-day money-back guarantee until");
+
+    // The EU withdrawal function: its own option and a "Confirm withdrawal" button.
+    const form = page.getByTestId("refund-request-form");
+    await expect(form.getByRole("radio", { name: /7-day money-back guarantee/ })).toBeChecked();
+    await form.getByRole("radio", { name: "Withdraw from the contract" }).check();
+    await form.getByLabel("Note (optional)").fill("Not what I expected.");
+    await form.getByRole("button", { name: "Confirm withdrawal" }).click();
+    await expect(page.getByTestId("refund-request-sent")).toContainText("We've received your request");
+    const rows = await query<{ kind: string; note: string; status: string; guarantee_eligible: boolean }>(
+      `select kind, note, status, guarantee_eligible from refund_request where user_id = $1`,
+      [id]
+    );
+    expect(rows).toEqual([
+      { kind: "withdrawal", note: "Not what I expected.", status: "open", guarantee_eligible: true },
+    ]);
+    // Recording the request changes nothing at the provider or in access.
+    expect(await (await refresh(page)).json()).toMatchObject({ tier: "pro" });
+    await page.reload();
+    await expect(page.getByTestId("refund-request-open")).toContainText("We received your request on");
+    await expect(page.getByTestId("refund-request-form")).toHaveCount(0);
 
     // The owner issues the refund in the Dodo dashboard; its webhook ends access at once.
     expect(
@@ -176,9 +212,9 @@ test.describe("billing journey @core", () => {
     expect(await (await refresh(page)).json()).toMatchObject({ tier: "free", stale: true });
     await page.goto(FIXTURE_ROUTE);
     await expect(page.getByTestId("paywall")).toBeVisible();
-    // Once per customer: no second request.
+    // Once per customer: the guarantee no longer applies.
     await page.goto("/account/billing");
-    await expect(page.getByTestId("refund-request")).toHaveCount(0);
+    await expect(page.getByTestId("refund-guarantee")).toHaveAttribute("data-eligible", "false");
   });
 
   test("payment failed → on hold with the 7-day grace banner", async ({ page, context }) => {
