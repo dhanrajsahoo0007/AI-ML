@@ -103,8 +103,10 @@ describe.skipIf(!available)("auth (integration)", () => {
       const prod = { ...base, BETTER_AUTH_URL: "https://example.com" };
       expect(authConfig(prod, "production").testLogin).toBeNull();
       expect(authConfig({ ...base, ENABLE_TEST_LOGIN: "0" }, "test").testLogin).toBeNull();
+      // Staging is publicly reachable, so it never gets test login, whatever variables are set (T-061).
+      expect(authConfig({ ...base, BETTER_AUTH_URL: "https://staging.example.com" }, "staging").testLogin).toBeNull();
       expect(
-        authConfig({ ...base, BETTER_AUTH_URL: "https://staging.example.com" }, "staging").testLogin
+        authConfig({ ...base, BETTER_AUTH_URL: "https://preview.example.com" }, "preview").testLogin
       ).not.toBeNull();
     });
   });
