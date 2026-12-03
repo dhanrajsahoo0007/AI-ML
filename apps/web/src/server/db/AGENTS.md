@@ -15,7 +15,8 @@ handlers and the account pages. Code-owner review required (`.github/CODEOWNERS`
   `setConnectionStringSource()` (Hyperdrive hook), `databaseHost()`.
 - `schema/`: every table, enum and view (`schema/index.ts` re-exports `auth`, `billing`, `newsletter`,
   `account-data`, `views`); `schema/columns.ts` shared column helpers.
-- `consent.ts`: `CONSENT_VERSIONS` (sign-in age box, sign-up terms and privacy statement), `recordConsentOnce()`.
+- `consent.ts`: `CONSENT_VERSIONS` (sign-in age box, sign-up terms and privacy statement; the last two carry the
+  Terms and Privacy Policy versions from `apps/web/src/config/legal-versions.ts`), `recordConsentOnce()`.
   Checkout consent versions live in `apps/web/src/features/billing/consent.ts`. `uuid.ts`: `uuidv7()` (all primary keys).
 - `email-hash.ts`: `emailHash(email, secret)` (`h1:` + HMAC-SHA256 of the normalised address) and
   `privacyHashSecret()` (`PRIVACY_HASH_SECRET`; a dev value only for local, test and preview). Used for anonymised

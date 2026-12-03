@@ -18,6 +18,7 @@ import gPr01 from "./g-pr-01-storage-keys";
 import gPr02 from "./g-pr-02-vendor-hosts";
 import gPr03 from "./g-pr-03-tables";
 import gPr04 from "./g-pr-04-legal-versions";
+import gPr05 from "./g-pr-05-legal-versions-code";
 // security
 import gSec01 from "./g-sec-01-osv-exceptions";
 import gSec02 from "./g-sec-02-security-txt";
@@ -50,6 +51,7 @@ export const CHECKS: Check[] = [
   gPr02,
   gPr03,
   gPr04,
+  gPr05,
   // security
   gSec01,
   gSec02,

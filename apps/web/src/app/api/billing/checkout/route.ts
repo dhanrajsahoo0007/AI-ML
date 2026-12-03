@@ -27,7 +27,7 @@ export const POST = route({
   feature: "checkout",
   body: z.object({
     plan: z.enum(PLAN_IDS as [Plan, ...Plan[]]),
-    consents: z.object(Object.fromEntries(CHECKOUT_CONSENT_KEYS.map((k) => [k, z.string().max(64)]))).strict(),
+    consents: z.object(Object.fromEntries(CHECKOUT_CONSENT_KEYS.map((k) => [k, z.string().max(128)]))).strict(),
   }),
   handler: async ({ auth, body, db, request }) => {
     if (process.env.PAYWALL !== "on") throw notFound();

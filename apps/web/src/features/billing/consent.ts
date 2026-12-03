@@ -1,3 +1,4 @@
+import { legalRef } from "@/config/legal-versions";
 import type { Plan } from "./events";
 import { PLANS } from "./plans";
 
@@ -10,6 +11,10 @@ import { PLANS } from "./plans";
 // visitor's price estimate (checkout-summary.ts); its version records both, e.g.
 // `auto-renewal-2026-12/pro_monthly/usd-9`, or `…/unpriced` while prices aren't announced. The server recomputes it
 // from the same request and refuses a mismatch.
+//
+// A box that refers to a legal page carries that page's version (config/legal-versions.ts, governance review B5), e.g.
+// `money-back-2026-11/refunds-2026-12-draft-3`: a new page version changes the box's version by itself, so a buyer
+// with the old page open gets `consent_outdated` and agrees again.
 
 const CHECKOUT_CONSENTS = {
   // T-049: purchases are for adults (Terms §2). Its own text version; the sign-in box keeps `age-2026-11`.
@@ -20,7 +25,8 @@ const CHECKOUT_CONSENTS = {
   },
   terms: {
     kind: "terms",
-    version: "checkout-terms-2026-11",
+    // Names the Terms and the Privacy Policy, so it carries both versions (governance review B5).
+    version: `checkout-terms-2026-11/${legalRef("terms")}/${legalRef("privacy")}`,
     text: "I agree to the Terms of Service and the Privacy Policy.",
   },
   immediateAccess: {
@@ -30,7 +36,8 @@ const CHECKOUT_CONSENTS = {
   },
   moneyBackGuarantee: {
     kind: "terms",
-    version: "money-back-2026-11",
+    // States the refund policy, so it carries the Refund Policy's version.
+    version: `money-back-2026-11/${legalRef("refunds")}`,
     text: "I understand the refund policy: a 7-day money-back guarantee on my first payment (and on a yearly renewal, within 7 days of the renewal charge), once per customer. Monthly renewals after the first month aren't refundable; I can cancel any time.",
   },
 } as const;

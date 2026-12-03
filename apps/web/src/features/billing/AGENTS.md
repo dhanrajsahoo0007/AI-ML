@@ -40,7 +40,8 @@ A refund or a lost dispute is decided once, when the payment's status changes (`
 - Keeping access is written to `audit_log` as `billing.refund_access_kept` with the reason (`partial_refund`,
   `covered_by_another_payment`); ending it as `billing.access_revoked`.
 - `apps/web/content/pages/legal/refunds.mdx` and `apps/web/content/pages/legal/terms.mdx` describe exactly this:
-  change them together (with a version bump in `governance/legal-versions.yaml`).
+  change them together (with a version bump in `governance/legal-versions.yaml` and
+  `apps/web/src/config/legal-versions.ts`, which the checkout consent versions include).
 
 ## Invariants and gotchas
 
