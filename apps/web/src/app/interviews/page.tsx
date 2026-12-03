@@ -6,6 +6,7 @@ import { Eyebrow, PageHeader } from "@/components/ui/editorial";
 import { getIconComponent } from "@/lib/icons";
 import { routeSection } from "@/features/sections";
 import { INTERVIEW_TRACKS } from "@/lib/interview-areas";
+import { companyTagChipLabel } from "@/lib/company-tags";
 import { CATEGORY_GROUPS, getCategories, getQuestions, type Category } from "@/lib/question-bank";
 import { listingPageSeo, JsonLd } from "@/features/seo";
 
@@ -15,7 +16,7 @@ function interviewsSeo() {
     kind: "question-bank",
     path: section.href,
     title: "AI and system design interview questions",
-    description: `${getQuestions().length.toLocaleString("en-US")} AI and system design interview questions with clear answers, organized by topic and tagged with the companies where they were publicly reported.`,
+    description: `${getQuestions().length.toLocaleString("en-US")} AI and system design interview questions with clear answers, by topic, with company tags marked as reported or as practice picks.`,
     crumbs: [{ label: "Home", href: "/" }, { label: section.label }],
   });
 }
@@ -89,7 +90,7 @@ export default function InterviewsIndexPage() {
         <PageHeader
           className="mt-10 mb-8 border-b border-hairline pb-12"
           title="Interview questions"
-          lead={`${total.toLocaleString("en-US")} interview questions with clear answers across AI and ML, system design, and behavioral and leadership, organized by topic and tagged with the companies where they were publicly reported. Filter by difficulty and company, search, and keep answers hidden until you are ready.`}
+          lead={`${total.toLocaleString("en-US")} interview questions with clear answers across AI and ML, system design, and behavioral and leadership, organized by topic. A company tag reads "${companyTagChipLabel("reported")}" when a public source says the company asked the question, and "${companyTagChipLabel("representative")}" when it is our own question, picked to fit that company's loop. Filter by difficulty and company, search, and keep answers hidden until you are ready.`}
         />
       </FadeIn>
 

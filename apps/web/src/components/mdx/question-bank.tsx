@@ -86,6 +86,8 @@ export function questionItems(
         area={areas.get(q.category)}
         level={q.level}
         companies={tags(q)}
+        source={q.source}
+        reportedVia={q.reportedVia}
         related={q.related}
         topics={q.topics}
         refs={q.refs}
@@ -94,6 +96,7 @@ export function questionItems(
           question: f.q,
           level: f.level,
           companies: tags(f),
+          reportedVia: f.reportedVia,
           topics: f.topics,
           answer: answer(f),
         }))}
@@ -131,7 +134,7 @@ export function QuestionList({
   );
 }
 
-// "Reported in interviews" at the end of a topic page: the library questions tagged to that page (`topics` in the
+// "Practice questions on this topic" at the end of a topic page: the library questions tagged to that page (`topics` in the
 // question YAML). The page's own questions, written in its MDX, are listed by the article itself above this.
 export function TopicQuestions({ href, locked }: { href: string; locked?: (q: LibraryQuestion) => boolean }) {
   const questions = getQuestionsForTopic(href);
@@ -141,7 +144,7 @@ export function TopicQuestions({ href, locked }: { href: string; locked?: (q: Li
     <div data-topic-questions>
       <QuestionList
         questions={questions}
-        title="Reported in interviews"
+        title="Practice questions on this topic"
         tagOf={(q) => titles.get(q.category) ?? q.category}
         locked={locked}
       />

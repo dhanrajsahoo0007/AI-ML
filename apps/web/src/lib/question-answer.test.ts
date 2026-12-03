@@ -103,6 +103,18 @@ describe("extractInterviewQuestions", () => {
     expect(extractInterviewQuestions(wrap("A."))[0].companies).toBeUndefined();
   });
 
+  it("reads the objects of a reportedVia={[...]} attribute, and flags one it cannot read", () => {
+    const attrs = `question="Why?" companies={["Meta"]} reportedVia={[{ title: "A write-up", url: "https://example.com/a?x=1>2" }, { url: 'https://example.com/b', title: 'B' }]}`;
+    const [q] = extractInterviewQuestions(wrap("A.", attrs));
+    expect(q.reportedVia).toEqual([
+      { title: "A write-up", url: "https://example.com/a?x=1>2" },
+      { url: "https://example.com/b", title: "B" },
+    ]);
+    expect(extractInterviewQuestions(wrap("A."))[0].reportedVia).toBeUndefined();
+    const [variable] = extractInterviewQuestions(wrap("A.", `question="Why?" reportedVia={REPORTS}`));
+    expect(variable.reportedVia).toEqual([null]);
+  });
+
   it("handles text that starts on the opening tag's line", () => {
     expect(extractInterviewQuestions(wrap("First line.\n    Second line.\n  "))[0].answer).toBe(
       "First line.\n    Second line."

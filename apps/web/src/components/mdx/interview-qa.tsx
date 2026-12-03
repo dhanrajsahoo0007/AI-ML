@@ -5,6 +5,13 @@ import { cn } from "@/lib/utils";
 import { CompanyChip, type CompanyTag } from "@/components/company-logo";
 import { interviewArea } from "@/lib/interview-areas";
 import {
+  companyTagBasis,
+  companyTagChipLabel,
+  REPORTED_VIA_LABEL,
+  type CompanyTagBasis,
+  type ReportLink,
+} from "@/lib/company-tags";
+import {
   InterviewQuestion,
   PracticeController,
   QaController,
@@ -91,7 +98,6 @@ function TopicLinks({ label, links }: { label: string; links: PageLink[] }) {
   );
 }
 
-/** A question's own companies and those of its follow-ups, each once. */
 // The label names Outcome School only when every link goes there; other sources (papers, postmortems, official
 // docs) must not be credited to it.
 export function furtherReadingLabel(refs: { url: string }[]) {
@@ -99,10 +105,80 @@ export function furtherReadingLabel(refs: { url: string }[]) {
   return outcomeSchool ? "Further reading (Outcome School):" : "Further reading:";
 }
 
-function allCompanies(own: CompanyTag[] = [], followUps: FollowUpItem[] = []) {
+/**
+ * A question's own companies and those of its follow-ups, each once. With `basis` (a list of one basis, as on the
+ * companies page), only the tags of that basis count, so "Reported at X" never lists a question for X when only a
+ * representative follow-up is tagged with X.
+ */
+function allCompanies(
+  q: Pick<InterviewQuestionProps, "companies" | "source" | "reportedVia" | "followUps">,
+  basis?: CompanyTagBasis
+) {
   const bySlug = new Map<string, CompanyTag>();
-  for (const c of [...own, ...followUps.flatMap((f) => f.companies ?? [])]) bySlug.set(c.slug, c);
+  for (const c of companyTagsOf(q, basis)) bySlug.set(c.slug, c);
   return Array.from(bySlug.values());
+}
+
+/** Every company tag of a question and its follow-ups (of `basis` only, when given), repeats included. */
+function companyTagsOf(
+  q: Pick<InterviewQuestionProps, "companies" | "source" | "reportedVia" | "followUps">,
+  basis?: CompanyTagBasis
+): CompanyTag[] {
+  const tagged = [q, ...(q.followUps ?? [])].filter((x) => !basis || companyTagBasis(x) === basis);
+  return tagged.flatMap((x) => x.companies ?? []);
+}
+
+/** "Reported at" or "Practice for", then the company chips. */
+function CompanyTags({
+  companies,
+  basis,
+  limit,
+  small,
+}: {
+  companies: CompanyTag[];
+  basis: CompanyTagBasis;
+  limit: number;
+  small?: boolean;
+}) {
+  return (
+    <>
+      <span
+        data-company-basis={basis}
+        className={cn("mr-0.5 text-muted-foreground", small ? "text-xs" : "text-[12.5px]")}
+      >
+        {companyTagChipLabel(basis)}
+      </span>
+      {companies.slice(0, limit).map((c) => (
+        <CompanyChip key={c.slug} company={c} />
+      ))}
+      {companies.length > limit && (
+        <span className="text-[12.5px] text-muted-foreground">+{companies.length - limit} more</span>
+      )}
+    </>
+  );
+}
+
+/** "Reported via: <report> · <report>": the public reports behind reported company tags. */
+function ReportLinks({ links }: { links: ReportLink[] }) {
+  return (
+    <p data-qa-reported-via className="text-muted-foreground">
+      {REPORTED_VIA_LABEL}{" "}
+      {links.map((r, i) => (
+        <span key={r.url}>
+          {i > 0 && " · "}
+          <a
+            href={r.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-0.5 text-ink-2 underline underline-offset-2 hover:text-primary"
+          >
+            {r.title}
+            <ArrowUpRight aria-hidden className="size-3" />
+          </a>
+        </span>
+      ))}
+    </p>
+  );
 }
 
 const weightOf = (followUps: FollowUpItem[] = []) => 1 + followUps.length;
@@ -133,9 +209,9 @@ function FollowUps({ items }: { items: FollowUpItem[] }) {
                       {f.level}
                     </span>
                   )}
-                  {f.companies?.slice(0, TAGS_SHOWN).map((c) => (
-                    <CompanyChip key={c.slug} company={c} />
-                  ))}
+                  {f.companies && f.companies.length > 0 && (
+                    <CompanyTags companies={f.companies} basis={companyTagBasis(f)} limit={TAGS_SHOWN} small />
+                  )}
                 </span>
               )}
             </span>
@@ -148,9 +224,12 @@ function FollowUps({ items }: { items: FollowUpItem[] }) {
           </summary>
           <div className="px-4 pb-4 pl-12">
             <div className="text-[15px] leading-relaxed text-ink-2 [&>*+*]:mt-3">{f.answer}</div>
-            {f.topics && f.topics.length > 0 && (
-              <div className="mt-3 border-t border-hairline pt-2.5 text-[13px]">
-                <TopicLinks label={f.topics.length > 1 ? "Topics" : "Topic"} links={f.topics} />
+            {((f.topics && f.topics.length > 0) || companyTagBasis(f) === "reported") && (
+              <div className="mt-3 space-y-1.5 border-t border-hairline pt-2.5 text-[13px]">
+                {f.topics && f.topics.length > 0 && (
+                  <TopicLinks label={f.topics.length > 1 ? "Topics" : "Topic"} links={f.topics} />
+                )}
+                {f.reportedVia && companyTagBasis(f) === "reported" && <ReportLinks links={f.reportedVia} />}
               </div>
             )}
           </div>
@@ -162,9 +241,16 @@ function FollowUps({ items }: { items: FollowUpItem[] }) {
 
 interface InterviewQuestionsProps {
   title?: string;
+  /** One line under the title, e.g. what the company tags of the list mean. */
+  note?: string;
   footer?: React.ReactNode;
   /** Company slug chosen outside the list (the companies page); replaces the company chips. */
   company?: string;
+  /**
+   * The list holds the questions of one company-tag basis (the companies page shows reported and representative
+   * questions as two lists); the company filter then counts only the tags of that basis.
+   */
+  basis?: CompanyTagBasis;
   /** Icons of the areas and topics in the list (questionIcons()). */
   icons?: QuestionIcons;
   /**
@@ -183,15 +269,21 @@ function QuestionItem({
   area,
   level,
   companies,
+  source,
+  reportedVia,
   related,
   topics,
   refs,
   followUpTo,
   followUps,
   icons,
+  listBasis,
   children,
-}: InterviewQuestionProps & { index: number; icons?: QuestionIcons }) {
+}: InterviewQuestionProps & { index: number; icons?: QuestionIcons; listBasis?: CompanyTagBasis }) {
   const hasTopics = topics !== undefined && topics.length > 0;
+  // Reported only with a basis in the data; a bare company list is representative.
+  const basis = companyTagBasis({ source, reportedVia });
+  const reports = basis === "reported" && reportedVia && reportedVia.length > 0 ? reportedVia : undefined;
   return (
     <details
       data-qa-item
@@ -199,9 +291,10 @@ function QuestionItem({
       data-cat={category ?? ""}
       data-area={area ?? ""}
       data-level={level ?? ""}
-      data-companies={allCompanies(companies, followUps)
+      data-companies={allCompanies({ companies, source, reportedVia, followUps }, listBasis)
         .map((c) => c.slug)
         .join(" ")}
+      data-company-basis={companies && companies.length > 0 ? basis : undefined}
       data-qa-weight={weightOf(followUps)}
       className="group border-b border-hairline transition-colors duration-200 open:bg-paper-2/50"
     >
@@ -243,13 +336,7 @@ function QuestionItem({
           )}
           {companies && companies.length > 0 && (
             <span className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              <span className="mr-0.5 text-[12.5px] text-muted-foreground">Reported at</span>
-              {companies.slice(0, TAGS_SHOWN).map((c) => (
-                <CompanyChip key={c.slug} company={c} />
-              ))}
-              {companies.length > TAGS_SHOWN && (
-                <span className="text-[12.5px] text-muted-foreground">+{companies.length - TAGS_SHOWN} more</span>
-              )}
+              <CompanyTags companies={companies} basis={basis} limit={TAGS_SHOWN} />
             </span>
           )}
         </span>
@@ -267,7 +354,7 @@ function QuestionItem({
         <div data-qa-answer className="text-[15px] leading-relaxed text-ink-2 [&>*+*]:mt-3">
           {children}
         </div>
-        {(related || hasTopics || (refs && refs.length > 0)) && (
+        {(related || hasTopics || reports || (refs && refs.length > 0)) && (
           <div data-qa-links className="mt-4 space-y-1.5 border-t border-hairline pt-3 text-[13px]">
             {hasTopics && <TopicLinks label={topics.length > 1 ? "Topics" : "Topic"} links={topics} />}
             {!hasTopics && related && (
@@ -278,6 +365,7 @@ function QuestionItem({
                 </Link>
               </p>
             )}
+            {reports && <ReportLinks links={reports} />}
             {refs && refs.length > 0 && (
               <p className="text-muted-foreground">
                 {furtherReadingLabel(refs)}{" "}
@@ -331,7 +419,16 @@ function FilterChip({
   );
 }
 
-export function InterviewQuestions({ title, footer, company, icons, practice, children }: InterviewQuestionsProps) {
+export function InterviewQuestions({
+  title,
+  note,
+  footer,
+  company,
+  basis,
+  icons,
+  practice,
+  children,
+}: InterviewQuestionsProps) {
   const questions = React.Children.toArray(children).filter(
     (child): child is React.ReactElement<InterviewQuestionProps> => React.isValidElement(child)
   );
@@ -344,7 +441,7 @@ export function InterviewQuestions({ title, footer, company, icons, practice, ch
   // Companies by how many questions (and follow-ups) they tag, most first.
   const seen = new Map<string, { company: CompanyTag; count: number }>();
   for (const q of questions)
-    for (const c of [...(q.props.companies ?? []), ...(q.props.followUps ?? []).flatMap((f) => f.companies ?? [])]) {
+    for (const c of companyTagsOf(q.props, basis)) {
       const entry = seen.get(c.slug) ?? { company: c, count: 0 };
       entry.count += 1;
       seen.set(c.slug, entry);
@@ -389,6 +486,7 @@ export function InterviewQuestions({ title, footer, company, icons, practice, ch
             </span>{" "}
             <span className="text-muted-foreground">questions</span>
           </p>
+          {note && <p className="mt-1.5 max-w-prose text-[13px] leading-snug text-muted-foreground">{note}</p>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {/* Hidden until the practice island has loaded, so there is never a button that does nothing. */}
@@ -537,7 +635,7 @@ export function InterviewQuestions({ title, footer, company, icons, practice, ch
 
       <div className="flex flex-col">
         {questions.map((q, i) => (
-          <QuestionItem key={i} index={i + 1} icons={icons} {...q.props} />
+          <QuestionItem key={i} index={i + 1} icons={icons} listBasis={basis} {...q.props} />
         ))}
         <p data-qa-empty hidden className={cn("py-10 text-center text-sm text-muted-foreground")}>
           No questions match. Try a different search or filter.
