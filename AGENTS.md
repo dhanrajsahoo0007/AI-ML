@@ -195,6 +195,7 @@ Run from the repo root (Node 22, see `.nvmrc`; npm only, `npm ci` with the commi
 | `npm run content-check -w web`                                     | Validates registry, frontmatter, nav index, questions, assets, links     |
 | `npm run e2e:chromium -w web`                                      | Playwright on Chromium (what CI runs); needs a build first               |
 | `npm run size -w web`                                              | First-load JS budgets per route type                                     |
+| `npm run worker:size -w web -- <dir>`                              | Gzipped Worker budget on a `wrangler deploy --dry-run --outdir` output   |
 | `npm run db:up -w web` · `npm run db:migrate -w web`               | Local Postgres (Docker) · apply migrations (local/preview only)          |
 | `npm run db:generate -w web` · `npm run db:seed:test -w web`       | New migration from the schema diff · seed test users (local only)        |
 | `npm run db:status -w web`                                         | Newest applied migration and the SQL of pending ones (changes nothing)   |
