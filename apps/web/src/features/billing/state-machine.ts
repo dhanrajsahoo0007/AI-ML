@@ -196,7 +196,7 @@ function paysForPeriod(status: PaymentStatus): boolean {
 export const SAME_PERIOD_WINDOW_DAYS = 7;
 const SAME_PERIOD_WINDOW_MS = SAME_PERIOD_WINDOW_DAYS * DAY_MS;
 
-export interface PaymentFact {
+interface PaymentFact {
   status: PaymentStatus;
   /** When we first stored the payment (`payment.created_at`). */
   createdAt: Date;
@@ -212,7 +212,7 @@ export function coveredByAnotherPayment(refunded: PaymentFact, others: readonly 
   return others.some((o) => paysForPeriod(o.status) && o.createdAt.getTime() >= from);
 }
 
-export type AccessAfterMoneyBack =
+type AccessAfterMoneyBack =
   | { end: true; reason: "refunded" | "dispute_lost" }
   | { end: false; reason: "partial_refund" | "covered_by_another_payment" };
 

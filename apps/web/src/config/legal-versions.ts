@@ -13,7 +13,7 @@ export const LEGAL_VERSIONS = {
   terms: "2026-12-draft-2",
 } as const;
 
-export type LegalPage = keyof typeof LEGAL_VERSIONS;
+type LegalPage = keyof typeof LEGAL_VERSIONS;
 
 /** `terms-2026-12-draft-2`: how a consent text version names the page version it refers to. */
 export const legalRef = (page: LegalPage) => `${page}-${LEGAL_VERSIONS[page]}`;
