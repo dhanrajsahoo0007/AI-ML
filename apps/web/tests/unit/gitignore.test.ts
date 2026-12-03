@@ -22,5 +22,6 @@ describe(".gitignore", () => {
 
   it("keeps example files committable", () => {
     expect(ignored(".env.example")).toBe(false);
+    expect(ignored("apps/web/.env.example")).toBe(false);
   });
 });

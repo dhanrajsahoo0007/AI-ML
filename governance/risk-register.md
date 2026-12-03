@@ -17,6 +17,6 @@ To add a risk or an accepted exception: add a row with an owner and a review dat
 | R-09 | Copy protection may hinder assistive tools | dhanraj | accepted | Owner decision 2026-11-07; accessibility statement and contact in T-048 | Launch + 3 months |
 | R-10 | Previously public repo content may be cached elsewhere | dhanraj | accepted | Cannot be undone once published | n/a |
 | R-11 | Most text is AI-assisted, which may weaken copyright enforcement | dhanraj | accepted | Keep outlines and edit history as evidence of human authorship | Yearly |
-| R-12 | Single owner of all accounts (no second admin, no continuity plan) | dhanraj | open | Open until governance/continuity.md is written and second admins exist | 2027-01-31 |
+| R-12 | Single owner of all accounts (no second admin, no continuity plan) | dhanraj | open | governance/continuity.md written (T-063); open until its owner checklist is filled in and second admins exist | 2027-01-31 |
 | R-13 | Findings baselined when G-IP-02, G-IP-03 and G-IP-04 were added (governance/baselines/) | dhanraj | open | Attributions page not generated from LICENSES.yaml (T-032); two BERT figures redrawn from Devlin et al. but marked original (T-031); company tags without a public source (T-030). Each baseline may only shrink | 2027-02-28 |
 <!-- prettier-ignore-end -->

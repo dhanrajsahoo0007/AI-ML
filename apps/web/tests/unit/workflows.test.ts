@@ -487,3 +487,12 @@ describe("smoke tests send a Cloudflare Access service token when it exists (T-0
     }
   );
 });
+
+// T-063: addresses live in apps/web/src/config/business.ts (one value to swap for a role mailbox), never in a workflow.
+describe("no email address is written into a workflow", () => {
+  it.each(workflowFiles)("%s", (file) => {
+    const addresses = raw(file).match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g) ?? [];
+    // Git identities of GitHub's own bots are fine (they are not ours to change).
+    expect(addresses.filter((a) => !/@users\.noreply\.github\.com$/.test(a))).toEqual([]);
+  });
+});

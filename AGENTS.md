@@ -123,8 +123,9 @@ Browser ─► Cloudflare edge ─► static assets (/_next/static, fonts, /_a/*
                           └─► Worker (OpenNext): src/middleware.ts (SECTIONS_KILL → 503, off → 404,
                                  hidden → 404 unless tts_ent role=admin, x-app-version; NO database)
                                  ├─ free / entitled page ─► prerendered HTML (no database)
-                                 ├─ premium, not entitled ─► rewrite to the public preview   (Planned, stream L)
-                                 └─ /api/* (auth, account, progress, newsletter, test, vitals, health) ─► Postgres
+                                 ├─ premium, not entitled ─► rewrite to the public preview (server/edge/paywall-gate.ts)
+                                 └─ /api/* (auth, account, billing, entitlements, progress, practice, newsletter,
+                                    webhooks, csp-report, vitals, health, test) ─► Postgres
 ```
 
 Security headers and the baseline CSP come from `apps/web/next.config.ts` via
@@ -207,6 +208,8 @@ Run from the repo root (Node 22, see `.nvmrc`; npm only, `npm ci` with the commi
 | `npm run preview -w web`                                           | Cloudflare Workers build + local preview (no account needed)             |
 | `npm run knip` · `npm run check:agents-md` · `npm run check:brand` | Unused code/deps · checks every agent doc · blocks the former brand name |
 | `npm run check:governance` (`-- --mode release` before `main`)     | Governance gate: licences, logos, claims, privacy registers, CI pinning  |
+| `npm run security-txt -w web`                                      | Rewrites security.txt from `apps/web/src/config/business.ts`             |
+| `npm run edge-rules`                                               | Dry run of the zone rules in `cloudflare/` (owner adds `-- --apply`)     |
 
 Before you finish, follow `.claude/skills/review-before-merge/SKILL.md`.
 
@@ -307,6 +310,13 @@ URL>`; it refuses a non-empty database or an unconfirmed remote host. Log the re
   2 min skew), then delete `ENTITLEMENT_SECRET_PREVIOUS`. Nobody is signed out. Rotating `BETTER_AUTH_SECRET` signs
   everyone out. `NEWSLETTER_TOKEN_SECRET` has no previous-key slot: rotating it breaks every unsubscribe link already
   sent, so don't, until a keyring is added.
+- **Webhook backlog (billing):** the provider retries failed deliveries. Find rows of `webhook_event` with
+  `processed_at` still empty (index `webhook_event_unprocessed_idx`) or an error, fix the cause, replay the events
+  from the Dodo dashboard and let the daily billing reconciliation (`apps/web/src/features/jobs/`) correct any drift.
+  While it runs, `FEATURES_KILL=checkout` stops new payments if the cause is on our side.
+- **Dodo outage:** existing Pro access is unaffected (the `tts_ent` refresh reads our database); checkout fails and
+  says to try again later; `on_hold` subscriptions keep a 7-day grace (`GRACE_PERIOD_DAYS` in
+  `apps/web/src/features/billing/state-machine.ts`). Switch `BILLING_PRIMARY` to a standby provider once one exists.
 - **Enforce the CSP (T-060):** the HTML documents' Content-Security-Policy has one switch per environment, `CSP_MODE`
   (`report-only` or `enforce`) in the environment's `vars` in `apps/web/wrangler.jsonc`; the Worker applies it
   (`apps/web/src/features/seo/csp.worker.ts`). (1) Deploy to staging with `report-only` (the default everywhere) and
@@ -347,17 +357,39 @@ answer MoR KYC; set prices and free articles.
 
 ## Environments and secrets (names only)
 
-`APP_ENV` (`local | preview | staging | production`, set per Wrangler environment). Database: `DATABASE_URL`,
-`DATABASE_URL_DIRECT` (CI migrations). Auth: `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `TRUSTED_ORIGINS`,
-`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`; test only: `ENABLE_TEST_LOGIN`, `TEST_LOGIN_KEY`. Edge:
-`ENTITLEMENT_SECRET`, `ENTITLEMENT_SECRET_PREVIOUS`, `SECTIONS_KILL`, `FEATURES_KILL`, `SMOKE_KEY` (deploy smoke tests reach
-production on workers.dev; every other non-canonical host redirects to `BETTER_AUTH_URL`). Newsletter/email: `NEWSLETTER_TOKEN_SECRET`,
-`RESEND_API_KEY`, `RESEND_SEGMENT_ID`, `RESEND_PRO_SEGMENT_ID`, `RESEND_WEBHOOK_SECRET`. Privacy:
-`PRIVACY_HASH_SECRET` (keyed hash of addresses in anonymised consent and suppression records; never rotate). The
-Worker's scheduled jobs read `DATABASE_URL` as a Worker secret until the Hyperdrive binding exists. Observability (all optional, off when unset):
-`NEXT_PUBLIC_SENTRY_DSN`, `SENTRY_DSN`, `NEXT_PUBLIC_POSTHOG_KEY`, `NEXT_PUBLIC_POSTHOG_HOST`,
-`NEXT_PUBLIC_CF_BEACON_TOKEN`, `SENTRY_AUTH_TOKEN`. Deploy: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` (GitHub
-environments), variable `DEPLOY_REQUIRED` (`true`: missing credentials fail the deploy instead of skipping it).
+Every name, with a one-line description, is in `apps/web/.env.example` (what the app reads) and `.env.example`
+(GitHub environment secrets and variables, the owner's tools); `apps/web/tests/unit/env-example.test.ts` fails when
+the code, a workflow or this list names one the others miss. Values only in GitHub environments, Worker secrets
+(`wrangler secret put`) and the password manager.
+
+- **Environment:** `APP_ENV` (`local | preview | staging | production`, a Wrangler var per environment, inlined at
+  build), `CSP_MODE` (Wrangler var, `report-only | enforce`, runbook **Enforce the CSP**), `NEXT_PUBLIC_GIT_SHA`,
+  `NEXT_PUBLIC_SITE_URL`.
+- **Database:** `DATABASE_URL` (Worker secret until the Hyperdrive binding exists; the scheduled jobs read it too),
+  `DATABASE_URL_DIRECT` (migrations), `TEST_DATABASE_URL`, `REQUIRE_DB`, `DB_QUERY_LOG_FILE` (tests).
+- **Auth:** `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `TRUSTED_ORIGINS`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`;
+  test only: `ENABLE_TEST_LOGIN`, `TEST_LOGIN_KEY` (ignored unless `APP_ENV` is local, test or preview).
+- **Edge:** `ENTITLEMENT_SECRET`, `ENTITLEMENT_SECRET_PREVIOUS`, `SECTIONS_KILL`, `FEATURES_KILL`, `SMOKE_KEY`
+  (deploy smoke tests reach production on workers.dev; every other non-canonical host redirects to
+  `BETTER_AUTH_URL`), `LOCAL_VIEW_AS` (`next dev` only).
+- **Billing:** `BILLING_PRIMARY`, `DODO_API_KEY`, `DODO_WEBHOOK_SECRET`, `DODO_ENVIRONMENT`, `DODO_PRODUCT_PRO_MONTHLY`,
+  `DODO_PRODUCT_PRO_YEARLY`, `DODO_API_BASE_URL` (test stubs only).
+- **Newsletter and email:** `NEWSLETTER_TOKEN_SECRET`, `RESEND_API_KEY`, `RESEND_SEGMENT_ID`, `RESEND_PRO_SEGMENT_ID`,
+  `RESEND_WEBHOOK_SECRET`, `TURNSTILE_SECRET_KEY` and `NEXT_PUBLIC_TURNSTILE_SITE_KEY` (required in production while the
+  newsletter section is on), `DEV_MAIL_DIR` (local outbox).
+- **Privacy:** `PRIVACY_HASH_SECRET` (keyed hash of addresses in anonymised consent and suppression records; never
+  rotate).
+- **Observability** (all optional, off when unset): `NEXT_PUBLIC_SENTRY_DSN`, `SENTRY_DSN`, `SENTRY_RELEASE`,
+  `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `SENTRY_PROJECT`, `NEXT_PUBLIC_POSTHOG_KEY`, `NEXT_PUBLIC_POSTHOG_HOST`,
+  `NEXT_PUBLIC_CF_BEACON_TOKEN`.
+- **Deploy (GitHub environments):** `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, variable `DEPLOY_REQUIRED`
+  (`true`: missing credentials fail the deploy instead of skipping it), `CF_ACCESS_CLIENT_ID` and
+  `CF_ACCESS_CLIENT_SECRET` (Cloudflare Access service token for the staging and preview smoke tests).
+- **Migrations, backups, mirror:** `NEON_API_KEY`, `NEON_PROJECT_ID`, `NEON_BRANCH_ID`, `BACKUP_DATABASE_URL`,
+  `BACKUP_R2_ACCESS_KEY_ID`, `BACKUP_R2_SECRET_ACCESS_KEY`, `BACKUP_R2_BUCKET`, `BACKUP_R2_ENDPOINT`,
+  `BACKUP_AGE_PUBLIC_KEY`, `BACKUP_ENVIRONMENT`, `MIRROR_REPO_URL`, `MIRROR_USERNAME`, `MIRROR_TOKEN`.
+- **Owner tools:** `CLOUDFLARE_ZONE_ID` (with the owner's own token, `cloudflare/apply.mjs`).
+- **Build and tests:** `SKIP_CONTENT_CHECK`, `E2E_PORT`, `E2E_BASE_URL`, `E2E_DB`, `EXPECT_APP_ENV`.
 
 ## Testing expectations
 
@@ -400,13 +432,10 @@ as data in `governance/` (registers such as `governance/vendors.yaml`, `governan
 
 **Not built yet**; the AGENTS.md check skips this section. Move an item up when it lands.
 
-- Paywall + billing (stream L): `apps/web/src/features/billing/`, `apps/web/src/features/entitlements/`,
-  `apps/web/src/features/paywall/` (provider port, Dodo adapter, webhooks), `/api/entitlements/refresh`, premium
-  previews, `/account/billing`, `/checkout` consent step, `paywall` switch in `features.yaml`, their `AGENTS.md`.
-- Runbooks that need billing: **webhook backlog** (provider retries; find unprocessed or failed `webhook_event` rows,
-  fix the cause, replay from the provider dashboard, let reconciliation correct drift) and **Dodo outage** (existing
-  Pro access is unaffected because `tts_ent` refresh reads our database; checkout shows "try again later"; `on_hold`
-  subscriptions keep a 7-day grace; switch `BILLING_PRIMARY` to the standby once one exists).
-- `/admin` dashboards; DSA stage C judge; newsletter Turnstile,
-  Postgres store, bounce webhooks; `eslint-plugin-boundaries`; R2 + regional cache; creating
-  the Hyperdrive configs and Analytics Engine datasets (owner; the code already reads both bindings when present).
+- `AGENTS.md` guides for the billing, entitlements and paywall features (`apps/web/src/features/billing/`,
+  `apps/web/src/features/entitlements/`, `apps/web/src/features/paywall/`), which exist without one.
+- A standby merchant of record behind `BILLING_PRIMARY` (none chosen yet).
+- DSA stage C judge; R2 media buckets and a regional cache; creating the Hyperdrive configs, Analytics Engine
+  datasets and email queues (owner; the code already reads those bindings when present).
+- Enforcing the document CSP (owner, runbook **Enforce the CSP**), applying `cloudflare/` and Cloudflare Access
+  (owner, runbooks above), role mailboxes once the domain exists (`apps/web/src/config/business.ts`).
