@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SystemLogo, logoName } from "@/components/case-studies/system-logo";
 import { CompanyLogo } from "@/components/company-logo";
 import { TechIcon } from "@/components/mdx/assets";
@@ -9,6 +9,15 @@ import { COMPANY_LOGOS } from "@/lib/company-logos";
 // The logo rule (apps/web/assets/AGENTS.md): a brand whose verdict in governance/logo-verdicts.yaml is not `ok` has
 // no file, but content still names its ID. Each consumer degrades to the name or a monogram, never to an error.
 // These IDs come from the real register; the diagram fallbacks are in tests/unit/diagrams/logos.test.ts.
+//
+// The asset manifest (src/generated/asset-manifest.json) is a build output: CI's test job never has it, and a local
+// copy can be stale. So the manifest reads are faked: only the kept logos listed here have a file.
+const KEPT_LOGOS = vi.hoisted(() => new Set(["logos/tech/oss/redis"]));
+vi.mock("@/lib/assets", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/assets")>()),
+  findAsset: (id: string) => (KEPT_LOGOS.has(id) ? { id, type: "tech-icon" } : null),
+  inlineSvg: (asset: { id: string }) => `<svg viewBox="0 0 24 24" data-test-logo="${asset.id}"></svg>`,
+}));
 
 describe("brandNameOf", () => {
   it("names the brands shown by name only, and nothing else", () => {
