@@ -8,7 +8,9 @@ The account overview, the JSON data export (GDPR art. 15/20, India DPDP) and acc
 
 - `accountOverview(db, userId)`: what `/account` shows (profile, plan, devices).
 - `exportUserData(db, userId)`: every row the user owns, as JSON.
-- `deleteAccount(db, userId)`: deletes the user; throws `LiveSubscriptionError` while a subscription is live.
+- `deleteAccount(db, userId, { hashSecret? })`: deletes the user; throws `LiveSubscriptionError` while a subscription
+  is live, `PrivacyHashNotConfiguredError` (→ 503, nothing changed) without `PRIVACY_HASH_SECRET` in staging or
+  production.
 - `setSubscriptionCanceller(fn)`, `LiveSubscription`, `SubscriptionCanceller`: the hook billing registers.
 - `describeDevice(userAgent)`: "Chrome on macOS" labels for the session list.
 - Client islands by path: `account-actions.client.tsx`; `profile-menu.client.tsx`, the header's profile menu
@@ -24,10 +26,16 @@ rate limit, and require `isFreshSession()` (signed in within 10 minutes), else 4
 
 - **Every query is filtered by the signed-in user's id**; nothing else is ever selected. Keep it that way: no admin
   or cross-user reads here.
-- Deletion relies on `ON DELETE CASCADE` for sessions, accounts, consent, progress, bookmarks, practice ratings and
-  stories, subscriptions,
-  entitlement, customers and newsletter rows; `payment` rows stay for revenue reporting with `user_id` set to NULL.
+- Deletion relies on `ON DELETE CASCADE` for sessions, accounts, progress, bookmarks, practice ratings and stories,
+  subscriptions, entitlement and customers; `payment` rows stay for revenue reporting with `user_id` set to NULL.
   A new user-owned table needs a cascade (or an explicit delete) and a line in the export.
+- **Consent and newsletter suppression outlive the account without the identity** (T-045, privacy page §6): before
+  the user row goes, `consent_log` rows get `subject_hash` (HMAC of the email, `apps/web/src/server/db/email-hash.ts`)
+  and `subject_deleted_at`; linked newsletter subscriptions are unsubscribed (withdrawal row), their email replaced by
+  `email_hash`, and queued so the list sync deletes the Resend contact. The FKs then set `user_id` to NULL. A check
+  constraint refuses a consent row with no subject, so a raw `DELETE FROM "user"` fails while consent rows exist:
+  always delete through `deleteAccount`. The retention job deletes the consent rows 3 years later.
+- The export includes the newsletter consents of linked subscriptions as well as the account's own.
 - The deletion itself is written to `audit_log` without personal data.
 - **Live subscriptions block deletion** until billing registers a canceller with `setSubscriptionCanceller`
   (stream L), so nobody is deleted while still being charged.

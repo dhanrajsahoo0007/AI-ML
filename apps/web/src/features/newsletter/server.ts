@@ -7,6 +7,7 @@ import { publicNav, SUBSCRIBE_KIND as NEWSLETTER_KIND } from "../sections/public
 import { APP_ENVS, type AppEnv } from "../sections/schema";
 import type { Db } from "@/server/db/client";
 import { databaseUrl } from "@/server/db/config";
+import { emailHash, privacyHashSecret, PrivacyHashNotConfiguredError } from "@/server/db/email-hash";
 import { cloudflareBindings } from "@/server/env";
 import { parseKillList } from "@/server/edge/sections-gate";
 import { checkRateLimit } from "@/server/http";
@@ -129,7 +130,19 @@ export function hasDatabase(): boolean {
  * only APP_ENV=local accepts (NotConfiguredError → 503 elsewhere).
  */
 export function newsletterStore(db?: () => Db, appEnv: AppEnv = currentAppEnv()): NewsletterStore {
-  return db && hasDatabase() ? new PostgresNewsletterStore(db()) : memoryStore(appEnv);
+  return db && hasDatabase()
+    ? new PostgresNewsletterStore(db(), undefined, (email) => emailHash(email, hashSecret(appEnv)))
+    : memoryStore(appEnv);
+}
+
+/** PRIVACY_HASH_SECRET (T-045); missing in staging or production → NotConfiguredError (503), as for the token secret. */
+function hashSecret(appEnv: AppEnv): string {
+  try {
+    return privacyHashSecret(process.env, appEnv);
+  } catch (e) {
+    if (e instanceof PrivacyHashNotConfiguredError) throw new NotConfiguredError(e.message);
+    throw e;
+  }
 }
 
 export function newsletterDeps(href: string, db?: () => Db): NewsletterDeps {

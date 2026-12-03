@@ -1,0 +1,110 @@
+import { and, eq, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import type { Db } from "../../server/db/connect";
+import {
+  consentLog,
+  newsletterEvent,
+  newsletterSubscriber,
+  session,
+  verification,
+  webhookEvent,
+} from "../../server/db/schema";
+
+// The retention clean-up (T-045), run daily by the scheduled jobs (job `retention.cleanup`). Each rule matches a line
+// of the privacy page's retention table (apps/web/content/pages/legal/privacy.mdx §6) and of
+// governance/data-inventory.yaml; change all three together. Deletes by age only, so a second run in the same window
+// finds nothing more to do.
+
+const DAY = 86_400_000;
+
+/** Retention periods in days. */
+export const RETENTION = {
+  /** `session.ip_address` is nulled this long after the session started (security logs: up to 30 days). */
+  sessionIpDays: 30,
+  /** A sign-up nobody confirmed is deleted after this long. */
+  unconfirmedSubscriberDays: 30,
+  /** Payment and email provider webhooks (idempotency and debugging). */
+  webhookEventDays: 90,
+  /** Newsletter delivery, open and click events. */
+  newsletterEventDays: 365,
+  /** Consent records, counted from the account's deletion. */
+  consentAfterDeletionDays: 3 * 365,
+} as const;
+
+const ago = (now: Date, days: number) => new Date(now.getTime() - days * DAY);
+
+export interface RetentionReport {
+  expiredSessions: number;
+  expiredVerifications: number;
+  sessionIpsCleared: number;
+  unconfirmedSubscribers: number;
+  lapsedResubscriptions: number;
+  webhookEvents: number;
+  newsletterEvents: number;
+  consentRecords: number;
+}
+
+export async function runRetention(db: Db, now: Date = new Date()): Promise<RetentionReport> {
+  const count = (rows: unknown[]) => rows.length;
+
+  const expiredSessions = count(
+    await db.delete(session).where(lt(session.expiresAt, now)).returning({ id: session.id })
+  );
+  const expiredVerifications = count(
+    await db.delete(verification).where(lt(verification.expiresAt, now)).returning({ id: verification.id })
+  );
+  const sessionIpsCleared = count(
+    await db
+      .update(session)
+      .set({ ipAddress: null })
+      .where(and(isNotNull(session.ipAddress), lt(session.createdAt, ago(now, RETENTION.sessionIpDays))))
+      .returning({ id: session.id })
+  );
+
+  // A sign-up never confirmed: nothing was consented to, so nothing is kept. One that was confirmed before (then
+  // unsubscribed and signed up again without confirming) goes back to unsubscribed, keeping its consent history
+  // and the suppression record. The last confirmation email counts, so a re-sent link gets its full 30 days.
+  const stale = sql`coalesce(${newsletterSubscriber.confirmationSentAt}, ${newsletterSubscriber.createdAt}) < ${ago(now, RETENTION.unconfirmedSubscriberDays)}`;
+  const unconfirmedSubscribers = count(
+    await db
+      .delete(newsletterSubscriber)
+      .where(and(eq(newsletterSubscriber.status, "pending"), isNull(newsletterSubscriber.confirmedAt), stale))
+      .returning({ id: newsletterSubscriber.id })
+  );
+  const lapsedResubscriptions = count(
+    await db
+      .update(newsletterSubscriber)
+      .set({ status: "unsubscribed" })
+      .where(and(eq(newsletterSubscriber.status, "pending"), isNotNull(newsletterSubscriber.confirmedAt), stale))
+      .returning({ id: newsletterSubscriber.id })
+  );
+
+  const webhookEvents = count(
+    await db
+      .delete(webhookEvent)
+      .where(lt(webhookEvent.receivedAt, ago(now, RETENTION.webhookEventDays)))
+      .returning({ id: webhookEvent.id })
+  );
+  const newsletterEvents = count(
+    await db
+      .delete(newsletterEvent)
+      .where(lt(newsletterEvent.at, ago(now, RETENTION.newsletterEventDays)))
+      .returning({ id: newsletterEvent.id })
+  );
+  const consentRecords = count(
+    await db
+      .delete(consentLog)
+      .where(lt(consentLog.subjectDeletedAt, ago(now, RETENTION.consentAfterDeletionDays)))
+      .returning({ id: consentLog.id })
+  );
+
+  return {
+    expiredSessions,
+    expiredVerifications,
+    sessionIpsCleared,
+    unconfirmedSubscribers,
+    lapsedResubscriptions,
+    webhookEvents,
+    newsletterEvents,
+    consentRecords,
+  };
+}

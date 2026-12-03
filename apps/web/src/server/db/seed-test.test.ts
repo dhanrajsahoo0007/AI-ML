@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { entitlement, session, subscription, user } from "./schema";
+import { consentLog, entitlement, session, subscription, user } from "./schema";
 import { seedTestUsers } from "./seed-test";
 import { testUserEmail } from "./test-users";
 import { createTestDatabase, type TestDatabase } from "./testing";
@@ -45,6 +45,8 @@ describe("seedTestUsers", () => {
 
   it("recreates a deleted user", async () => {
     const before = await seedTestUsers(tdb.db, ["pro_expired"]);
+    // Consent rows must be anonymised before their user is deleted (T-045); a test reset just drops them.
+    await tdb.db.delete(consentLog).where(eq(consentLog.userId, before.pro_expired));
     await tdb.db.delete(user).where(eq(user.id, before.pro_expired));
     const after = await seedTestUsers(tdb.db, ["pro_expired"]);
     expect(after.pro_expired).not.toBe(before.pro_expired);

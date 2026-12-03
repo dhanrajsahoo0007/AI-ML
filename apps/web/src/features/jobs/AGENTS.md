@@ -11,6 +11,11 @@ to `SCHEDULE`. `apps/web/scripts/billing-jobs.ts` runs the same jobs by hand thr
 - `runJob(name, ctx)`: one job under a Postgres advisory lock (`locked` when another run holds it).
 - `runScheduled(cron, ctx)`: every job of a cron; an unknown cron throws `UnknownCronError`; a failed job doesn't
   stop the others, but the run then throws so Cloudflare marks it failed.
+- `retention.ts`: `runRetention(db, now)` and `RETENTION` (the periods). Job `retention.cleanup`, daily: expired
+  sessions and verifications, `session.ip_address` after 30 days, never-confirmed newsletter sign-ups after 30 days,
+  `webhook_event` after 90 days, `newsletter_event` after 12 months, anonymised consent rows 3 years after the account
+  was deleted. **The privacy page §6 and `governance/data-inventory.yaml` state the same periods: change all three
+  together.**
 - `handleScheduled(controller, env, ctx)`: the Worker handler. Database: `env.HYPERDRIVE` when bound, else the
   `DATABASE_URL` secret; billing provider only when `DODO_API_KEY` is set (provider jobs are skipped otherwise).
 
@@ -32,4 +37,4 @@ New job: a function in `JOBS` taking `JobContext` and returning a small result o
 ## Tests
 
 `scheduled.test.ts` (dispatch, failure isolation, the lock against a second run, the Worker handler, the import
-graph); `apps/web/tests/unit/wrangler-config.test.ts` (crons per environment).
+graph); `retention.test.ts` (every rule, and a second run deletes nothing); `apps/web/tests/unit/wrangler-config.test.ts` (crons per environment).

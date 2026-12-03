@@ -33,7 +33,8 @@
 
   // Cron Triggers (UTC) for the scheduled jobs (T-042): src/features/jobs/scheduled.ts maps each expression to its
   // jobs (CRON / SCHEDULE there; tests/unit/wrangler-config.test.ts keeps both in sync). Hourly: cancellations at the
-  // provider after a refund. Daily 04:30: those again, reconciliation, the 7-day yearly renewal reminder. The jobs
+  // provider after a refund, the newsletter list sync to Resend. Daily 04:30: those again, billing and newsletter
+  // reconciliation, the 7-day yearly renewal reminder, the retention clean-up (privacy page §6). The jobs
   // need a database: the HYPERDRIVE binding once it exists, else the DATABASE_URL secret. Locally:
   // `npx wrangler dev --test-scheduled`, then GET /__scheduled?cron=30+4+*+*+*. `triggers` is inherited, so every
   // environment below sets its own.

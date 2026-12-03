@@ -40,7 +40,8 @@ const cleanCountry = (c: string | null | undefined) =>
 function toSubscriber(row: Row): Subscriber {
   return {
     id: row.id,
-    email: row.email,
+    // An anonymised row (account deleted) has no address; it is never returned for an address lookup.
+    email: row.email ?? "",
     status: row.status,
     source: row.source,
     userId: row.userId,
@@ -51,10 +52,29 @@ function toSubscriber(row: Row): Subscriber {
 }
 
 export class PostgresNewsletterStore implements NewsletterStore {
+  /**
+   * @param hashEmail the keyed hash of server/db/email-hash.ts (T-045). With it, a sign-up from an address whose
+   *   bounced or complained row was anonymised (account deleted) is still suppressed.
+   */
   constructor(
     private readonly db: Queryable,
-    private readonly now: () => Date = () => new Date()
+    private readonly now: () => Date = () => new Date(),
+    private readonly hashEmail?: (email: string) => Promise<string>
   ) {}
+
+  /** The anonymised suppression row for an address, if any (T-045). */
+  private async suppressedByHash(tx: Queryable, email: string): Promise<Row | undefined> {
+    if (!this.hashEmail) return undefined;
+    const hash = await this.hashEmail(email);
+    const [row] = await tx
+      .select()
+      .from(newsletterSubscriber)
+      .where(
+        and(eq(newsletterSubscriber.emailHash, hash), inArray(newsletterSubscriber.status, ["bounced", "complained"]))
+      )
+      .limit(1);
+    return row;
+  }
 
   private async lockByEmail(tx: Queryable, email: string): Promise<Row | undefined> {
     const [row] = await tx
@@ -97,6 +117,8 @@ export class PostgresNewsletterStore implements NewsletterStore {
   async upsertPending(input: PendingInput) {
     const email = normalizeEmail(input.email);
     return this.db.transaction(async (tx) => {
+      const hashed = await this.suppressedByHash(tx, email);
+      if (hashed) return { subscriber: { ...toSubscriber(hashed), email }, outcome: "suppressed" as const };
       const created = await this.insertIfNew(tx, {
         email,
         status: "pending",
@@ -157,6 +179,8 @@ export class PostgresNewsletterStore implements NewsletterStore {
   async subscribeVerified(input: VerifiedInput): Promise<Transition> {
     const email = normalizeEmail(input.email);
     return this.db.transaction(async (tx) => {
+      const hashed = await this.suppressedByHash(tx, email);
+      if (hashed) return { subscriber: { ...toSubscriber(hashed), email }, changed: false };
       const created = await this.insertIfNew(tx, {
         email,
         status: "active",

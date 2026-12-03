@@ -15,6 +15,7 @@ import {
   segmentsFrom,
   type Segments,
 } from "../newsletter/list-sync";
+import { runRetention } from "./retention";
 
 // Scheduled jobs (T-042): the Worker's scheduled() handler (apps/web/worker.mjs, wiring only) calls
 // handleScheduled(), which maps the Cron Trigger that fired (wrangler.jsonc `triggers.crons`, per environment) to
@@ -39,7 +40,7 @@ export const CRON = {
    *  newsletter list sync to Resend (T-041). */
   hourly: "7 * * * *",
   /** Renewal reminders (7 days ahead, so one run a day covers each renewal once), billing and newsletter
-   *  reconciliation. */
+   *  reconciliation, and the retention clean-up (T-045). */
   daily: "30 4 * * *",
 } as const;
 
@@ -97,6 +98,7 @@ export const JOBS = {
     if (failing > 0) log("warn", "newsletter sync rows failing", { failing });
     return { ...report, failing };
   },
+  "retention.cleanup": async ({ db, now }) => ({ ...(await runRetention(db, now)) }),
   "newsletter.reconcile": async ({ db, newsletter, now }) =>
     newsletter
       ? { ...(await reconcileSegments(db, newsletter.contacts, newsletter.segments, now)) }
@@ -114,6 +116,7 @@ export const SCHEDULE: Record<(typeof CRON)[keyof typeof CRON], readonly JobName
     "billing.renewal-reminders",
     "newsletter.reconcile",
     "newsletter.sync",
+    "retention.cleanup",
   ],
 };
 

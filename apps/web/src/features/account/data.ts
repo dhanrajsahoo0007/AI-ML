@@ -1,6 +1,8 @@
 import "server-only";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
+import { queueSync } from "@/features/newsletter/list-sync";
 import type { Db } from "@/server/db/client";
+import { emailHash, privacyHashSecret } from "@/server/db/email-hash";
 import {
   account,
   auditLog,
@@ -84,7 +86,12 @@ export async function exportUserData(db: Db, userId: string, now = new Date()) {
         at: consentLog.at,
       })
       .from(consentLog)
-      .where(eq(consentLog.userId, userId)),
+      // The account's own consents, and the newsletter consents of its linked subscriptions.
+      .where(
+        subscriberIds.length
+          ? or(eq(consentLog.userId, userId), inArray(consentLog.subscriberId, subscriberIds))
+          : eq(consentLog.userId, userId)
+      ),
     db
       .select({ contentKey: progress.contentKey, completedAt: progress.completedAt, lastReadAt: progress.lastReadAt })
       .from(progress)
@@ -229,12 +236,26 @@ export class LiveSubscriptionError extends Error {
   override name = "LiveSubscriptionError";
 }
 
+/** consent_log's newsletter withdrawal version (features/newsletter/store.ts WITHDRAWN_VERSION). */
+const WITHDRAWN = "withdrawn";
+
 /**
- * Deletes the user. Every user-owned row goes with it (ON DELETE CASCADE): sessions, accounts, consent,
- * progress, bookmarks, subscriptions, entitlement, customers, newsletter subscriptions. Payments stay for revenue
- * reporting with `user_id` set to NULL. The deletion itself is written to audit_log without personal data.
+ * Deletes the user. Most user-owned rows go with it (ON DELETE CASCADE): sessions, accounts, progress, bookmarks,
+ * practice data, subscriptions, entitlement, customers. Payments stay for revenue reporting with `user_id` set to
+ * NULL. T-045, privacy page §6: consent records and the newsletter suppression record stay without the identity:
+ * the address is replaced by its keyed hash (server/db/email-hash.ts), linked newsletter subscriptions are
+ * unsubscribed (a withdrawal row is logged) and their Resend contact is queued for deletion, and the FKs set
+ * `user_id` to NULL. The retention job (features/jobs/retention.ts) deletes the consent rows 3 years later. The
+ * deletion itself is written to audit_log without personal data. Throws PrivacyHashNotConfiguredError (before
+ * changing anything) when PRIVACY_HASH_SECRET is missing in staging or production.
  */
-export async function deleteAccount(db: Db, userId: string): Promise<{ cancelled: number }> {
+export async function deleteAccount(
+  db: Db,
+  userId: string,
+  options: { hashSecret?: string; now?: Date } = {}
+): Promise<{ cancelled: number }> {
+  const secret = options.hashSecret ?? privacyHashSecret();
+  const now = options.now ?? new Date();
   const live = await db
     .select({
       id: subscription.id,
@@ -249,12 +270,53 @@ export async function deleteAccount(db: Db, userId: string): Promise<{ cancelled
   for (const sub of live) await canceller!(sub);
 
   await db.transaction(async (tx) => {
+    const [profile] = await tx.select({ email: user.email }).from(user).where(eq(user.id, userId)).for("update");
+    if (profile) {
+      await tx
+        .update(consentLog)
+        .set({ subjectHash: await emailHash(profile.email, secret), subjectDeletedAt: now })
+        .where(eq(consentLog.userId, userId));
+    }
+    const linked = await tx
+      .select()
+      .from(newsletterSubscriber)
+      .where(eq(newsletterSubscriber.userId, userId))
+      .for("update");
+    for (const sub of linked) {
+      const hash = sub.email ? await emailHash(sub.email, secret) : sub.emailHash!;
+      const subscribed = sub.status === "pending" || sub.status === "active";
+      if (subscribed) {
+        await tx.insert(consentLog).values({
+          subscriberId: sub.id,
+          kind: "newsletter_opt_in",
+          textVersion: WITHDRAWN,
+          at: now,
+          subjectHash: hash,
+          subjectDeletedAt: now,
+        });
+      }
+      await tx
+        .update(consentLog)
+        .set({ subjectHash: hash, subjectDeletedAt: now })
+        .where(and(eq(consentLog.subscriberId, sub.id), isNull(consentLog.subjectDeletedAt)));
+      await tx
+        .update(newsletterSubscriber)
+        .set({
+          email: null,
+          emailHash: hash,
+          country: null,
+          ...(subscribed ? { status: "unsubscribed" as const, unsubscribedAt: now } : {}),
+        })
+        .where(eq(newsletterSubscriber.id, sub.id));
+      // The Resend contact (if it was ever pushed) is deleted by the list sync.
+      await queueSync(tx, sub.id, now);
+    }
     await tx.delete(user).where(eq(user.id, userId));
     await tx.insert(auditLog).values({
       actor: userId,
       action: "account.delete",
       target: `user:${userId}`,
-      meta: { cancelledSubscriptions: live.length },
+      meta: { cancelledSubscriptions: live.length, newsletterAnonymised: linked.length },
     });
   });
   return { cancelled: live.length };
