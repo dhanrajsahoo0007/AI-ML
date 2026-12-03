@@ -44,6 +44,8 @@ caller (newsletter/service.ts, billing/reminders.ts)
 
 `buildEmail()` dispatches on `kind` to the builder next to the caller (`apps/web/src/features/newsletter/emails.ts`,
 `apps/web/src/features/billing/emails/renewal-reminder.ts`): template element → `renderEmail()` → `EmailMessage`.
+The renewal reminders run on the Worker's daily Cron Trigger (`apps/web/src/features/jobs/scheduled.ts`), which
+passes `env.EMAIL_QUEUE` as `queue`.
 The API routes get `queue` and `sender` from `newsletterDeps()` (`apps/web/src/features/newsletter/server.ts`:
 `emailQueue()` reads the binding, `emailSender()` wraps `emailSenderFor()`); the consumer builds its sender from
 the Worker env. `apps/web/scripts/billing-jobs.ts` has no binding and sends inline.
@@ -105,4 +107,3 @@ graph), `resend-sender.test.ts` (error classification, `Idempotency-Key`), `temp
   uncomment the `queues` blocks in `wrangler.jsonc` (`EMAIL_QUEUE` producer, consumer with `max_retries` 8,
   `max_concurrency` 1 and a dead-letter queue per environment) once the owner has created the queues.
 - A DLQ replay script or consumer, and an alert on DLQ depth.
-- The renewal reminders on the Worker's Cron Trigger, passing `env.EMAIL_QUEUE` as `queue`.

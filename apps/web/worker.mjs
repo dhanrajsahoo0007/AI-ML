@@ -7,6 +7,9 @@
 // - queue: the transactional email consumer, handleEmailQueue (src/features/email/queue-consumer.ts), for the
 //   `queues.consumers` block in wrangler.jsonc. Until that block is uncommented no queue is bound, nothing is ever
 //   delivered here, and enqueueEmail() sends inline instead. Route by `batch.queue` if a second queue is added.
+// - scheduled: the Cron Triggers (`triggers.crons` in wrangler.jsonc), handleScheduled
+//   (src/features/jobs/scheduled.ts) maps the cron that fired to its jobs: renewal reminders, reconciliation,
+//   cancellations at the provider after a refund.
 // - OpenNext's Durable Object classes (DOQueueHandler, DOShardedTagCache, BucketCachePurge) are not re-exported:
 //   no binding uses them. Re-export them from ./.open-next/worker.js if one is ever added.
 //
@@ -15,9 +18,11 @@
 // sentry.worker.ts; keep this file to wiring only.
 import openNext from "./.open-next/worker.js";
 import { handleEmailQueue } from "./src/features/email/queue-consumer.ts";
+import { handleScheduled } from "./src/features/jobs/scheduled.ts";
 import { withWorkerSentry } from "./src/features/observability/sentry.worker.ts";
 
 export default withWorkerSentry({
   fetch: openNext.fetch,
   queue: handleEmailQueue,
+  scheduled: handleScheduled,
 });

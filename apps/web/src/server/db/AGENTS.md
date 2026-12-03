@@ -7,7 +7,9 @@ handlers and the account pages. Code-owner review required (`.github/CODEOWNERS`
 
 - `client.ts`: `createDb()` → `DbHandle` (one lazy, one-connection pool per request; always closed), `withDb(fn)`,
   `Db` type, `onQuery()` query-log hook, `hyperdriveConnectionString()` (registered as the connection-string source
-  when the module loads).
+  when the module loads). The handle itself is in `connect.ts` (no `server-only`, no env helpers), which only the
+  Worker's scheduled jobs import directly (`apps/web/src/features/jobs/scheduled.ts`), passing the connection
+  string from the Worker env; everything else imports `client.ts`.
 - `config.ts`: `readAppEnv()`, `databaseUrl()`, `assertDatabaseAllowed()` (boot guard), `assertLocalDatabase()`,
   `setConnectionStringSource()` (Hyperdrive hook), `databaseHost()`.
 - `schema/`: every table, enum and view (`schema/index.ts` re-exports `auth`, `billing`, `newsletter`,

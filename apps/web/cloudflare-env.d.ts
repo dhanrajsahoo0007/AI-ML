@@ -47,6 +47,9 @@ interface CloudflareEnv {
   /** Secret: server-side Sentry on the Worker (src/features/observability/sentry.worker.ts); off when unset. */
   SENTRY_DSN?: string;
   SENTRY_RELEASE?: string;
+  /** Secret: the Postgres connection string when there is no HYPERDRIVE binding (OpenNext also copies it into
+   *  process.env for the API routes); the scheduled jobs read it here (src/features/jobs/scheduled.ts). */
+  DATABASE_URL?: string;
   /** Hyperdrive in front of Neon (src/server/db/client.ts); absent until the account exists (wrangler.jsonc TODO). */
   HYPERDRIVE?: HyperdriveBinding;
   /** Analytics Engine dataset (src/server/edge/analytics.ts); absent until the account exists (wrangler.jsonc TODO). */
