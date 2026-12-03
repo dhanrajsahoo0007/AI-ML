@@ -3093,3 +3093,542 @@
     - Logs retrieved fact ids, so affected tenants can be listed.
 
     **Watch out for.** A yearly penetration test. Any release can regress isolation.
+
+# --- llm-cache-failures ---
+- id: aiscale-shorter-prompt-triples-bill-prefix-cache-split
+  q: "A CRM copilot sends a 12,000-token prefix of tool definitions and instructions on every call, and 98 percent of calls read it from the provider's prompt cache. A release sends each user only their enabled tools, most recently used first, halving the prefix. Input cost nearly triples and 429s start at peak. Explain and fix it."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: llm-cache-failures
+  topics:
+    - /ai-system-design/genai-system-design/prompt-caching
+    - /ai-system-design/genai-system-design/rate-limiting-throttling
+    - /ai-system-design/genai-system-design/tool-use-and-mcp
+  refs:
+    - title: "Anthropic docs: prompt caching (checked 2026-12-02)"
+      url: "https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching"
+    - title: "OpenAI docs: prompt caching (checked 2026-12-02)"
+      url: "https://platform.openai.com/docs/guides/prompt-caching"
+  a: |-
+    **Short answer.** Per-user, reordered prefixes turned cache reads into writes. Put all 60 tools back into one fixed, shared prefix and move per-user content after the cache breakpoint (where the cached part ends).
+
+    **What breaks first.** Assume 100 calls a second at peak (6,000 a minute). Before: a 12,000-token prefix (60 tools of 8,000 tokens, then 4,000 of instructions) shared by all users, then 1,000 tokens that change per call. After: 6,000 tokens (15 tools of 2,000 tokens, ordered by last use, then the instructions), with a measured 20 percent hit rate.
+
+    Assume writes cost 1.25 times a normal input token and reads 0.1 times, and entries live 5 minutes, each read restarting the 5. Assume a limit of 20 million input tokens a minute. At least one provider documents that cache reads do not count toward it; assume the same here, with written and uncached tokens counting one for one.
+
+    Cost per call, in normal input tokens:
+
+    - Before: 12,000 × (0.98 × 0.1 + 0.02 × 1.25) = 1,476, plus 1,000 = 2,476.
+    - Actual: 6,000 × (0.2 × 0.1 + 0.8 × 1.25) + 1,000 = 7,120, 2.9 times before.
+
+    The limit breaks first. Counted per call: before, 0.02 × 12,000 + 1,000 = 1,240, so 7.4 million a minute; after, 0.8 × 6,000 + 1,000 = 5,800, so 34.8 million against 20. 429s now start above 20 million ÷ 5,800 = 57 calls a second; before, at 269.
+
+    **Root cause.** A prefix cache hits only on identical tokens up to the breakpoint, and at least one provider documents that tools come first and that changing one invalidates everything after it. The release made that block per user, and last-use ordering changes it whenever a user tries a new tool, so few are reused within 5 minutes.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | One shared static prefix | All 60 tools, fixed order and stable key order, then the instructions, then the breakpoint. After it: enabled tool names, the date, the conversation. | The model sees 60 tools, which may lower tool-choice accuracy: needs an eval. Editing any definition invalidates the prefix for everyone. |
+    | Stable per-user prefixes, longer lifetime | Sort each user's tools by id and serialise them identically. If the provider sells a 1-hour lifetime, use it (assume its write costs 2 times normal input). | At an optimistic 85 percent hit rate, 3,310 per call, 34 percent above 2,476. Counted: 11.4 million a minute, inside the limit. |
+
+    **What I would pick.** The shared prefix. With the old 98 percent hit rate back, cost returns to about 2,476 per call plus 50 uncached tokens of tool names; counted tokens to (1,240 + 50) × 6,000 = 7.7 million a minute. It gives up the shorter context. If the eval shows 60 tools hurt, try a few fixed bundles by role before per-user prefixes.
+
+    **How you would see it in production.** Metric: token hit rate (cache-read ÷ all input tokens) per template and per new version. Normal is 0.98 × 12,000 ÷ 13,000 = 90 percent; after the release, 0.2 × 6,000 ÷ 7,000 = 17. Threshold: a new version under 80 percent after its first 10,000 calls; a template 10 points under the same hour last week. A normal release misses for about a second: about 300 misses in 10,000 calls, against 1,300 for 80 percent, so neither it nor chance trips this. Alert: "crm-copilot v41 (new): token hit rate 17 percent, template 90 last week; counted input 4.7 times normal".
+
+    **What sets a senior answer apart.**
+
+    - Sees the cache as quota: a miss storm is an availability problem.
+    - Names the silent breakers: a timestamp near the top, unstable key order.
+
+    **Watch out for.** "A shorter prompt is a cheaper prompt." Also: buying the longer lifetime without fixing the order, and watching only HTTP errors, which stay quiet until the 429s.
+  followUps:
+    # probe: bottleneck
+    - q: "Traffic grows ten times to 1,000 calls a second on the shared prefix. What happens each time a tool definition is edited?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/rate-limiting-throttling]
+      a: |-
+        **Short answer.** Every call before the new prefix is usable writes its own copy: each edit is a one-second burst of 13 million counted tokens, and half those calls get 429s. Warm the new prefix first.
+
+        **Why.** At least one provider documents that a cache entry is usable only after the first response starts. Assume the limit grew ten times, to 200 million a minute, enforced by a bucket that refills continuously and holds one second of it (3.3 million tokens). A response starts after 1 second.
+
+        - Normal second: 1,000 × 1,240 = 1.24 million counted, 37 percent of the refill: the bucket stays full.
+        - Edit second: 1,000 × (12,000 + 1,000) = 13 million. The bucket gives 3.3 million stored plus 3.3 refilled, 6.7 of 13: about half get 429s.
+        - Money is small: about 500 admitted calls write 500 × 12,000 × 1.25 = 7.5 million token equivalents, against 1.5 million in a normal second.
+
+        Fix: keep the old prefix, send one call with the new one, wait for its first token, then move traffic in steps (1, 10, 100 percent), checking the hit rate.
+
+        **Watch out for.** Expecting 100 percent after warm-up. Another provider documents that cached state lives on individual machines and heavy traffic overflows to others, so one call may warm one machine.
+    # probe: failure
+    - q: "The provider's prompt cache stops working for an hour: every read becomes a miss. Can your system carry it?"
+      level: Senior
+      a: |-
+        **Short answer.** No. Uncached, the shared prefix needs 3.9 times the limit. Prepare a compact prompt and switch to it on the cache-read signal, not on 429s.
+
+        **Why.** Uncached at 100 calls a second: 13,000 × 6,000 = 78 million tokens a minute against 20, 26 percent. Assume the previous answer's one-second bucket (333,000 tokens here) and a prepared 2,000-token compact prompt: one-line definitions of enabled tools (1,200) and instructions (800). It needs 3,000 × 6,000 = 18 million, 90 percent.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 to 1 s | No cache reads; the bucket empties, then 74 percent of calls get 429s | Errors |
+        | 10 s | 1,000 calls with no cache read, never chance at 98 percent: the gateway switches prompts and alerts | Answers return |
+        | To 60 min | Low-priority calls shed above 95 percent; a full-prompt probe every 5 minutes | Slightly weaker answers |
+        | 60 min | A probe shows cache reads; warm up, restore the full prompt | Normal |
+
+        Eval it in advance. The other choice: pay for 3.9 times the limit.
+
+        **Watch out for.** Switching on 429s alone: a traffic peak causes them too, and needs a different fix.
+    # probe: correctness
+    - q: "With all 60 tool definitions visible to every user, what stops a user's assistant from calling a tool they have not enabled?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/tool-use-and-mcp]
+      a: |-
+        **Short answer.** The harness, not the prompt. Every tool call is checked against the user's current entitlements when it runs, and refused with a structured message the model can read.
+
+        **Why.** A line saying "use only these tools" is a request to the model, not a control. The model has seen 60 definitions and will sometimes call one of the 45 it should not, more often after a prompt injection in a retrieved record.
+
+        - Check at execution time, not when the prompt is rendered: entitlements can change mid-conversation.
+        - Check arguments too: an enabled tool called on a record the user cannot read must fail its own access check.
+        - Return a refusal the model can read, such as "tool not enabled for this user", and count them: a rise feeds the tool-choice eval.
+        - Keep the shared prefix free of tenant-specific text. Tools come before instructions, so a tenant's custom tools go last in the tool block, after a breakpoint on the last shared tool: the 60 stay shared, but the instructions after them are cached per tenant. Or expose custom tools through one shared generic tool and list their names after the main breakpoint.
+
+        **Watch out for.** Hiding disabled tools by removing them from the prefix per user. That is the change that broke the cache.
+    # probe: tradeoff
+    - q: "At a 20 percent hit rate, why not turn prompt caching off for this template?"
+      level: Mid
+      a: |-
+        **Short answer.** It saves almost nothing and makes the rate limit worse. Fix the prefix instead.
+
+        **Why.** With the assumed ratios, at a 20 percent hit rate each prefix token costs 0.2 × 0.1 + 0.8 × 1.25 = 1.02 normal tokens on average; with caching off it costs 1.00.
+
+        - Break-even: h × 0.1 + (1 − h) × 1.25 = 1, so h = 0.25 ÷ 1.15 = 22 percent. Below that caching is a small loss, above it a gain.
+        - Switching off saves 6,000 × 0.02 = 120 per call, 1.7 percent of 7,120.
+        - Restoring the shared prefix saves 7,120 − 2,476 = 4,644 per call, 65 percent, about 39 times as much.
+        - Quota gets worse. With caching off, all 6,000 prefix tokens count: (6,000 + 1,000) × 6,000 = 42 million a minute, against 34.8 million with the broken cache and a limit of 20. Because cache reads do not count toward the limit (as assumed), even a poor hit rate takes some load off it.
+
+        **Watch out for.** Deciding per template from the write premium alone. Break-even depends on hit rate, lifetime and prices; compute it from the usage fields for each template.
+
+- id: aiscale-semantic-cache-answers-the-wrong-cancel-question
+  q: "A support assistant handles 2 million questions a day behind a semantic cache with a 0.90 similarity threshold and a 30 percent hit rate. A customer asks how to cancel a subscription and receives the cached answer for cancelling an order. An audit of 1,000 hits finds 40 wrong. What do you change, and what does it cost?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: llm-cache-failures
+  topics:
+    - /ai-system-design/genai-system-design/semantic-caching
+    - /ai-system-design/genai-system-design/rag-access-control-multi-tenancy
+    - /system-design/patterns/caching
+  refs:
+    - title: "OpenAI: March 20 ChatGPT outage, cache owner check (checked 2026-12-02)"
+      url: "https://openai.com/index/march-20-chatgpt-outage/"
+  a: |-
+    **Short answer.** Cache only allow-listed intents that use no account data, match by similarity only inside one intent and exact key, and set the threshold from a measured false-hit rate (share of hits that are wrong).
+
+    **What breaks first.** Assume the key is the question embedding alone and every intent is cached, even ones that read the customer's account. The audit found, by similarity band: 0.90 to 0.93, 30 wrong of 250 hits (12 percent); 0.93 to 0.97, 9 of 350 (2.6 percent); 0.97 and above, 1 of 400 (0.25 percent).
+
+    Correctness breaks:
+
+    - Hits: 2 million × 30 percent = 600,000 a day. 4 percent wrong is 24,000 wrong answers a day.
+    - A threshold of 0.97 keeps 40 percent of hits: 240,000 a day, a 12 percent hit rate, and about 600 wrong a day. But 1 wrong in 400 only bounds the rate below about 1.2 percent (one-sided 95 percent), up to 2,800 a day.
+
+    **Root cause.** Embedding similarity measures closeness of topic, not whether two questions have the same answer. "Cancel my order" and "cancel my subscription" differ by one word and need different procedures. One global threshold cannot bound the error.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Banded threshold with a verifier | Serve directly at 0.97 and above. From 0.90 to 0.97, a small model checks whether the two questions have the same answer; serve only on yes. | The lower bands hold 150,000 and 210,000 hits a day: 360,000 verifier calls, carrying 18,000 and 5,400 wrong answers. Assume it passes 1 in 10: 2,340 + 600 = about 2,900 wrong a day. It also rejects some correct pairs, and 60 percent of hits wait 100 ms. |
+    | Restricted scope, structured key | Cache only allow-listed intents with no account state (policy, how-to). A classifier labels the intent; similarity runs only inside one intent and exact key. Never cache answers using account data, a tool or a price; safety topics; follow-up turns; questions with personal data; time-bound answers (an outage notice); errors, refusals, cut-off answers. | Assume the hit rate falls to 15 percent: 300,000 hits, half the saving. The classifier adds its own errors. |
+
+    **What I would pick.** Restricted scope, with the banded threshold inside it. Exact key fields each remove a class of error: tenant (another brand's policy), locale (another country's rules), permission scope (staff-only steps), model, prompt and policy version (answers from before a fix), embedding model version (scores from another model). Intent is a classifier's label and can be wrong: make intents fine enough that the two cancels differ, put the object in the exact key, and skip the cache on a low-confidence label; a wrong label still needs a close neighbour, and the audit counts it. A band not yet clean in the new scope (3,000 audited hits, none wrong) also gets the verifier. Target: under 1 wrong in 1,000 hits. It gives up half the hit rate.
+
+    **How you would see it in production.** Metric: human-confirmed wrong hits in a 0.5 percent sample (1,500 a day, flagged by a judge). Threshold: 6 or more in 1,000 samples (16 hours). At the target, chance trips it under once in 1,000 windows; a rate near 1 percent trips it 93 percent of the time. Weekly, 20 or more in 10,500 samples (0.6 percent false alarms) catches a 0.3 percent rate 99 percent of the time. The target is absolute, so a new prompt version needs no history, and a deploy does not move it. Alert: "support cache: 7 wrong in 1,000 audited hits (target 1), 5 in billing-howto".
+
+    **What sets a senior answer apart.**
+
+    - Measures error by band; knows a threshold belongs to one embedding model.
+    - Checks on read that the entry's tenant and scope equal the caller's.
+
+    **Watch out for.** "Raise the threshold to 0.95" with no measurement. A threshold moves the error rate; it does not make two different questions the same.
+  followUps:
+    # probe: bottleneck
+    - q: "Volume grows ten times to 20 million questions a day. What happens to the cache itself?"
+      level: Mid
+      topics: [/ai-system-design/genai-system-design/vector-search-at-scale]
+      a: |-
+        **Short answer.** The index grows to tens of millions of entries, most never read, and more entries put more near neighbours above the threshold, so false hits can rise at the same setting. Give never-read entries a short life and re-audit at the new size.
+
+        **Why.** Assume 40 percent of questions fall in allow-listed intents (8 million a day), the 15 percent hit rate holds (3 million hits), entries live 7 days, and vectors have 1,024 dimensions at 4 bytes.
+
+        - Inserts: 8 − 3 = 5 million misses a day, 35 million entries, 35 million × 1,024 × 4 = 143 GB of vectors, before answer text.
+        - Assume 70 percent of entries are never hit. Give a new entry 1 day, extended once to 7 days on its first hit: about 5 × 0.7 + 35 × 0.3 = 14 million entries, 57 GB. It loses repeats that come after a day; measure them. Or store 8-bit vectors, 36 GB, then re-audit.
+        - Ten times more entries per intent means more close-but-different questions: band rates measured at 2 million a day no longer hold.
+
+        **Watch out for.** Admitting an entry only on its second sighting. Repeated questions here get about 2 hits each (3 million hits, 1.5 million repeated entries), so losing the first halves the hit rate.
+    # probe: failure
+    - q: "The embedding model behind the cache is upgraded while the index still holds old vectors and the old 0.90 threshold. What happens?"
+      level: Mid
+      a: |-
+        **Short answer.** Nothing errors, but scores between new query vectors and old-model vectors mean nothing. Put the embedding model version in the key, so an upgrade starts an empty index, and set new thresholds from a fresh audit.
+
+        **Why.** Assume both models output 1,024 dimensions (a mismatch fails loudly), and the hourly hit rate per intent normally stays within 3 points of last week. Between unrelated models, assume most scores fall below 0.90: hits vanish. A fine-tuned version gives plausible but shifted scores, so false hits can rise at a normal hit rate, and only the 16-hour audit sees it.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 | New model embeds queries against old vectors | Normal |
+        | 0 to 1 h | Hits vanish, or false hits rise | Slower, or some wrong answers |
+        | 1 h | Hit rate outside its range: alert; semantic hits off | Fresh answers |
+        | 1 h to 3 days | New index filled in shadow; bands audited | Fresh answers |
+        | 3 days | New thresholds set; semantic hits on | Hits resume |
+
+        **Watch out for.** Keeping 0.90 and 0.97 for the new model: a threshold belongs to one model's score scale.
+    # probe: correctness
+    - q: "A cached answer written for one tenant is served to another. How does that happen, and how do you make it impossible?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/rag-access-control-multi-tenancy]
+      a: |-
+        **Short answer.** An answer that quotes one customer's account can match anyone, and with the embedding as the whole key the nearest neighbour can be another tenant's entry. Never store answers built from per-user data, partition by tenant, and check the owner on every read.
+
+        **Why.** Two routes:
+
+        - A general-looking question ("where is my refund") was answered from the customer's order data, so the cached text carries that person's details.
+        - Tenant B's customer asks what A's asked, and gets A's answer with A's 60-day returns policy.
+
+        Fixes:
+
+        - Decide cacheability from what went into the prompt, not from the question. If retrieval or a tool returned per-user data, the answer is marked not cacheable.
+        - Partition before similarity, so a forgotten filter cannot cross tenants: an index per tenant for hundreds of tenants, beyond that a partition key the store enforces.
+        - On read, compare the entry's stored tenant and scope with the caller's: this catches a request routed to the wrong partition. At least one provider added such a check after its cache returned one user's data to another.
+        - Plant a marker string in each test tenant's answers; alert if another tenant is served one.
+
+        **Watch out for.** Trusting the key alone. One code path that builds the key without the tenant merges tenants silently.
+    # probe: tradeoff
+    - q: "Why not drop similarity and use an exact-match cache on the normalised question?"
+      level: Mid
+      a: |-
+        **Short answer.** Use exact match first, not instead. A key on the normalised question has no similarity false hits and costs well under a millisecond, but free text rarely repeats word for word.
+
+        **Why.** Assume an exact-match hit rate of 5 to 8 percent on free text, a guess to measure, and far higher on suggested-question buttons, where the text is identical every time.
+
+        - At 2 million questions a day that is 100,000 to 160,000 hits, against 300,000 for the restricted semantic cache.
+        - Normalising case, spacing and punctuation adds hits safely. Stemming and synonym rules start to rebuild similarity, with its errors.
+        - Exact match still needs the same key fields and never-cache rules. Two tenants asking the identical sentence must not share an answer, a short follow-up such as "and for annual plans?" means something different in every conversation, and an answer built from account data is wrong for everyone else however exactly the text matches.
+
+        So: exact match on every cacheable request, then similarity only inside allow-listed intents. Similarity buys paraphrase hits at the price of an error rate you must measure.
+
+        **Watch out for.** Treating exact match as safe by default. A stale or cross-tenant answer is just as wrong when the strings match.
+
+- id: aiscale-prompt-version-bump-empties-answer-cache-at-peak
+  q: "A product Q&A widget serves 500 questions a second, and a 90 percent hit rate on its answer cache keeps model calls at 60 percent of the provider's token limit. A noon deploy changes the prompt version, which is part of the cache key. Within seconds most users get errors. What happened, and how should a cold cache refill?"
+  level: Mid
+  category: ai-systems-at-scale
+  subcategory: llm-cache-failures
+  topics:
+    - /ai-system-design/genai-system-design/llm-gateway
+    - /system-design/patterns/hot-keys-and-coalescing
+    - /system-design/patterns/caching
+  refs:
+    - title: "OpenAI docs: rate limits, unsuccessful requests count (checked 2026-12-02)"
+      url: "https://platform.openai.com/docs/guides/rate-limits"
+  a: |-
+    **Short answer.** The versioned key made the deploy a full flush; a zero hit rate needs six times the token limit. Serve the old answer while one call per key refills, and cap refills at the spare quota.
+
+    **What breaks first.** Assume an exact-match cache keyed by question, product, model and prompt version, holding about 100,000 entries; prices and stock are filled in from live data, not cached. Assume a miss is one model call of 4,000 input tokens taking 8 seconds; the limit is 20 million input tokens a minute. Assume the top 2,000 questions carry 80 percent of traffic (400 a second, 0.2 each on average, the hottest 2), requests arrive at random, and nothing coordinates concurrent misses.
+
+    - Normal: 50 calls a second × 4,000 × 60 = 12 million a minute, 60 percent.
+    - After the deploy: 500 × 4,000 × 60 = 120 million a minute, six times the limit. The provider admits 20 million ÷ 4,000 ÷ 60 = 83 calls a second and refuses 83 percent.
+    - An average hot key is asked 1.6 times per 8-second call, so 8 seconds bring about 1,600 different hot keys and 800 rare ones: 300 calls a second, 3.6 times the limit with every duplicate merged. Only about 1 admitted call in 8 is a duplicate; the hottest key gets 16 requests per call, about 3 admitted.
+
+    **Root cause.** The cache hid 90 percent of the load, so the quota was sized for the hit path. Left alone, admitted calls would refill the hot keys in a minute or two; retries, and a limit that at least one provider documents counts refused requests too, keep it down.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Single-flight with old-version fallback | On a miss, serve the old version's entry and queue one refresh, under a shared lease so one instance calls. Questions with no old entry keep their 50 calls a second (12 million); refreshes get 6 million more (25 calls a second, 90 percent in total), hottest first: all 2,000 hot keys started within 80 seconds, stored by 88. | Old-prompt answers for about a minute on hot keys, up to 100,000 ÷ 25 = 4,000 seconds (67 minutes) on rare ones. |
+    | Pre-warm, then shift traffic | Replay the last day's top 50,000 questions (assume 88 percent of traffic) through the new prompt, then move traffic 1, 10, 100 percent. | 50,000 × 4,000 = 200 million tokens, 33 minutes of the 6 million spare. Useless for an unplanned cold cache. |
+
+    **What I would pick.** Single-flight with fallback: it covers every cold-cache cause and keeps refills inside the quota. A key with no old entry gets one leader call whose answer the others read. Add pre-warming for large planned changes. It gives up "the new prompt is live everywhere at once". A correction needs follow-up 3's scoped purge.
+
+    **How you would see it in production.** Metric and threshold: share served from the cache (old-version fallbacks count) down 20 points in 2 minutes; fallback share above 50 percent 5 minutes after a deploy; token headroom under 5 percent for a minute; 3 or more calls in flight for one key. Under the pick a deploy keeps serving from the cache, fallback falls under 20 percent once hot keys refill at 88 seconds, the refill leaves 10 percent headroom (chance moves it about 1 point), and a lease overlap makes at most 2 calls. Alert: "product-qa: served from cache 3 percent (90 an hour ago) since 12:00; 485 calls a second against a quota for 83; hottest key 3 in flight, 13 refused".
+
+    **What sets a senior answer apart.**
+
+    - Treats the cache as capacity: asks what a zero hit rate needs.
+    - Counts distinct keys, not requests, when sizing a refill.
+
+    **Watch out for.** "The provider will throttle us and retries will fill the cache." Retries pile onto the hottest keys and count against the limit.
+  followUps:
+    # probe: bottleneck
+    - q: "Traffic grows ten times and the gateway runs 200 instances. What breaks in single-flight?"
+      level: Senior
+      topics: [/system-design/patterns/hot-keys-and-coalescing]
+      a: |-
+        **Short answer.** Anything kept per instance. A lease inside one process merges duplicates only on that instance, and a refill cap split 200 ways cannot be enforced. Keep both fleet-wide, and let waiting requests read the leader's token stream.
+
+        **Why.** At 5,000 requests a second the hottest key is asked 20 times a second: 160 requests during one 8-second call. Assume the limit grew ten times too: 200 million a minute, so the refill cap becomes 60 million, 250 calls a second.
+
+        - Per-process single-flight: 160 requests spread at random land on about 200 × (1 − (199 ÷ 200)^160) = 110 instances, so about 110 calls for one key, up to 160.
+        - Shared lease: set-if-absent with an expiry in the shared cache; one instance in the fleet calls. Routing by key hash also works, but one instance then holds all 160 waiting connections.
+        - Refill cap: 250 a second over 200 instances is 1.25 each. Use one shared token budget or one refresh queue.
+        - Stream sharing: the leader writes tokens to a buffer that followers replay from the start, so a follower gets its first token at the leader's speed.
+
+        **Watch out for.** Showing followers a partial stream as a final answer when the leader's call fails halfway.
+    # probe: failure
+    - q: "The instance holding the lease for a hot key dies three seconds into its model call. What happens to the requests waiting on it?"
+      level: Senior
+      a: |-
+        **Short answer.** With an old entry, users notice nothing: the old answer at once, the fresh one stored at 16 seconds, not 8. With no old entry, followers wait for a new leader: answers at 16 seconds, no errors.
+
+        **Why.** Assume a 6-second lease renewed every 2 seconds during the 8-second call, and that followers of a key with no old entry wait up to the call's assumed p99, 20 seconds.
+
+        | Time | What happens | What the user sees (no old entry) |
+        | --- | --- | --- |
+        | 0 | Leader takes the lease and calls; followers read its stream | Waiting |
+        | 2 s | Lease renewed | First tokens |
+        | 3 s | Leader dies; call abandoned, maybe still billed | Partial text dropped |
+        | 8 s | Lease expires, 6 s after the last renewal; a follower takes it | Waiting |
+        | 16 s | New answer stored, streamed to all followers | Answer |
+
+        The key is blocked 5 seconds here, at most 6. A stalled leader that wakes late gives two calls; both answers are valid and the later write wins, so no fencing is needed.
+
+        **Watch out for.** Letting every waiting follower retry when the lease looks stuck. That rebuilds the stampede for one key.
+    # probe: correctness
+    - q: "With old-version fallback, when is serving the old answer actually wrong, and how do you bound it?"
+      level: Mid
+      a: |-
+        **Short answer.** When the release fixes something that must not be served again: a harmful answer, a legal error, a wrong compatibility claim. Bound fallback with a per-release flag, a maximum age, purge by tag, and the version shown in metadata.
+
+        **Why.** Fallback assumes the old answer is acceptable for a while, which is false for a correction.
+
+        - A per-release flag: "fallback allowed" for wording changes, "not allowed" for corrections. The deploy tool requires the choice.
+        - Purge by tag: tag entries by product and topic, and purge only the affected ones. Assume a fix touches 200 keys: purged and queued at the 25 calls a second cap, all are started within 8 seconds and stored by 16. Meanwhile, requests for them wait for a leader. Purging all 100,000 entries brings back the incident: single-flight merges only duplicates, leaving about 300 leader calls a second against 83.
+        - Experiments: put the experiment arm in the key, and never fall back across arms.
+        - A maximum age on fallback entries, say one day, so a rare key cannot serve a months-old prompt.
+        - Return the prompt version in response metadata.
+
+        **Watch out for.** Using fallback for a fix that changes facts. The cache then keeps serving the error for up to 67 minutes on rare keys.
+    # probe: tradeoff
+    - q: "Why not leave the prompt version out of the cache key, so a deploy never flushes?"
+      level: Mid
+      a: |-
+        **Short answer.** Then old answers live until they expire, and nothing records which prompt produced them. You lose the ability to choose per release between a smooth deploy and an immediate one.
+
+        **Why.** Without the version in the key a deploy never flushes, so this incident cannot happen. But:
+
+        - A behavioural fix, such as a new refusal rule, reaches users only as entries expire. Nobody can say when that is finished.
+        - You cannot tell from an entry which prompt wrote it, so you cannot purge only the bad ones.
+        - Measuring the new prompt is distorted: at a 90 percent hit rate most answers users see still come from the old prompt.
+
+        A middle path: key on a behaviour version that changes only when answers must change, and keep cosmetic edits out of it. With fallback that gives a smooth deploy for wording changes and a hard switch with a scoped purge for corrections. The cost is the single-flight machinery, which also protects you from every other cold-cache cause.
+
+        **Watch out for.** A deploy flag that only some callers pass through to the key builder. Two versions then mix under one key.
+
+- id: aiscale-cached-answer-outlives-the-policy-it-quoted
+  q: "A retail assistant caches RAG answers for 24 hours and extends the lifetime on every hit. The returns policy changes from 30 days to 14 at 10:00 on Monday. On Saturday the assistant is still telling customers 30 days. The index was updated within a minute. Why did the cache not follow, and how should cached answers be invalidated?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: llm-cache-failures
+  topics:
+    - /ai-system-design/genai-system-design/semantic-caching
+    - /ai-system-design/genai-system-design/index-freshness-and-updates
+    - /system-design/patterns/caching
+  refs:
+    - title: "RedisVL docs: LLM cache, TTL refreshed on check (checked 2026-12-02)"
+      url: "https://docs.redisvl.com/en/latest/user_guide/03_llmcache.html"
+  a: |-
+    **Short answer.** Answers had no link to their sources, and the lifetime restarted on every hit, so the most popular answer never expired. Store each answer's source versions, check them on every hit, and cap age at a fixed 24 hours.
+
+    **What breaks first.** Assume 1 million cached answers, each holding only its text and a 24-hour lifetime that restarts on every hit, with no record of its sources. Assume the returns question is asked 500 times a day, all matching one entry; 2,000 documents change a day, each cited by about 40 cached answers; a version lookup takes about 2 ms, and the version store lags the index by up to a minute.
+
+    - 500 a day is one hit every 24 × 60 ÷ 500 = 2.9 minutes, so the lifetime never runs out.
+    - Monday 10:00 to Saturday 10:00 is 5 days: 500 × 5 = 2,500 customers told 30 days.
+    - Across the cache, up to 2,000 × 40 = 80,000 answers a day (8 percent) rest on a document that has since changed. Unasked entries expire within 24 hours; renewal keeps the most-served stale ones.
+
+    At least one cache library documents that a lookup renews the lifetime of matched entries by default.
+
+    **Root cause.** Freshness stopped at the index. With no link to its sources, an entry cannot hear of a change; time is the only invalidator. Renewal on hit removes even that for popular entries. The key says which question an entry answers, not whether it is still true.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Short fixed lifetimes by class | No renewal on hit: 1 hour for policy and price answers, 24 hours for how-to, no caching for live data. | The stale window is the lifetime: up to an hour, about 500 ÷ 24 = 21 wrong returns answers per change. Rare questions lose most hits. |
+    | Record sources, validate on read | Store with each answer the ids and versions of the documents in its prompt, about 5, plus a reverse map from document to entries. On a hit, read their current versions in one batched lookup, about 2 ms; if any differs or is deleted, treat the hit as a miss and regenerate. A fixed 24-hour maximum age is the backstop. | 2 ms per hit; 1 million × 5 = 5 million source references, stored both ways. It cannot see a new document that should change the answer; only the maximum age does. |
+
+    **What I would pick.** Validate on read, with the fixed maximum age. A changed or deleted source is caught on the next hit, with no event to lose; the returns answer would have been regenerated within about 4 minutes of 10:00 (the next hit, plus up to a minute of lag). It gives up 2 ms per hit and up to 24 hours of blindness to a new document. Short lifetimes win when sources carry no version ids, such as crawled pages.
+
+    **How you would see it in production.** Metric: hits rejected by validation, by cause, and the age of the oldest entry served. Threshold: any entry served past 24 hours, or without a passed validation (outside follow-up 2's outage mode), pages. Under the pick both counts are zero by design: no baseline needed, and neither a deploy nor chance trips them. The original design trips the age check on day one. New documents need a sampled judge comparison of cached and fresh answers, thresholded from a baseline. Alert: "answer cache: oldest served entry 5 days old (maximum 24 hours)".
+
+    **What sets a senior answer apart.**
+
+    - Sees the sliding lifetime as why the most popular answers are the stalest.
+    - Names the blind spot of dependency tracking: new documents.
+
+    **Watch out for.** "Flush the cache whenever a document changes." At 2,000 changes a day, one every 43 seconds, the cache is always cold and every flush is a stampede.
+  followUps:
+    # probe: bottleneck
+    - q: "Edits grow ten times to 20,000 documents a day. What happens to the cache?"
+      level: Mid
+      a: |-
+        **Short answer.** Up to 800,000 of the 1 million entries go stale each day, so answers built on busy documents almost never hit. Track sources at chunk level with content hashes, and stop caching answers whose sources change often.
+
+        **Why.** 20,000 × 40 = 800,000 invalidations a day against 1 million entries. Each stale entry is regenerated on its next hit, so the model takes most of that traffic back.
+
+        - Chunk level: assume a document has 10 chunks, an edit changes 1, and an answer used 2 of that document's chunks. Then about 2 ÷ 10 = 20 percent of citing answers are affected: 8 per edit, 160,000 a day instead of 800,000.
+        - Content hashes per chunk: a re-save that changes no text changes no hash, so it invalidates nothing.
+        - Record every chunk that was placed in the prompt, not only the ones the model cited. The model can use a chunk without citing it.
+        - Volatility rule: do not cache an answer whose sources changed in the last few days. It would be invalidated before it paid back its generation cost.
+
+        **Watch out for.** Fixed-size chunks. An insertion near the top shifts every later boundary, so all 10 hashes change and the 20 percent becomes 100. Chunk on headings or paragraphs.
+    # probe: failure
+    - q: "The service that returns current document versions is down for ten minutes. What should a cache hit do?"
+      level: Senior
+      a: |-
+        **Short answer.** Treat every hit as a miss. Unvalidated hits bring back the original bug for documents that change during the outage. If the quota cannot carry that, serve only hits on long-stable sources.
+
+        **Why.** Assume a 30 percent hit rate, so model calls rise from 70 to 100 percent of traffic, 1.43 times, and a 20 ms timeout on the version lookup.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 | Version lookups start failing | Normal |
+        | 0 to 1 min | Lookups time out at 20 ms; hits are regenerated | Former hits wait for fresh answers |
+        | 1 min | Alert: validation errors above 5 percent for a minute | No change |
+        | 1 to 10 min | If model headroom falls under 10 percent, serve hits whose sources are all on a list of documents unchanged for 30 days (in memory, refreshed hourly while the store is healthy); shed low-priority traffic | Mostly fresh answers; some "try again" |
+        | 10 min | Lookups succeed; hits resume | Normal |
+
+        Then only a long-stable document that changes during the outage can be quoted stale, until lookups return.
+
+        **Watch out for.** Failing open by default: the outage silently switches off invalidation.
+    # probe: correctness
+    - q: "Besides a changed document, what else can make a cached RAG answer wrong for the person receiving it?"
+      level: Senior
+      topics: [/ai-system-design/genai-system-design/rag-access-control-multi-tenancy]
+      a: |-
+        **Short answer.** Permissions, deletion and audience. An answer can be accurate and still wrong for this person because they may not see a source, because a source was legally removed, or because it was written for a different customer.
+
+        **Why.**
+
+        - Permissions: the answer quotes an internal document the caller may not read. Validation must also check, at read time, that the caller can read every recorded source, since a document's access list can change while its version does not.
+        - Deletion: a document removed for legal or privacy reasons keeps speaking through every cached answer that quoted it. Treating the hit as a miss stops serving it, but the stored text still exists. Purge those entries through the source map, and the same text from logs and audit copies.
+        - Audience: the key holds country and customer type, but a rule that depends on something else, such as a membership tier launched later, gives members the non-member answer. Launching such an attribute must include adding it to the key.
+        - Generation: the model, prompt and embedding version belong in the key, or an answer from before a safety fix survives the fix.
+
+        **Watch out for.** Treating a deletion as just another version change. Not serving the text is not the same as no longer holding it.
+    # probe: tradeoff
+    - q: "Why validate on every read instead of deleting entries when a change event arrives?"
+      level: Mid
+      a: |-
+        **Short answer.** Because one missed event means silent staleness with no error anywhere, while a read-time check corrects itself on the next hit. Use events to free entries early, and validation as the guarantee.
+
+        **Why.** Event-driven deletion needs three things to hold every time: the change event is published, it is delivered, and the map from document to entries is complete. Each can fail quietly: a bulk import that skips the event bus, a consumer that falls behind, an entry written while its sources were being recorded.
+
+        - Cost of events: 2,000 changes × 40 entries = 80,000 deletes a day, trivial.
+        - Cost of validation: one batched lookup of about 5 versions, 2 ms per hit.
+        - What validation catches that events miss: any change to a recorded source, however made, when the answer is served.
+        - What events add: memory freed early, and fewer regenerations at read time for entries that would have failed validation anyway.
+
+        Validation alone covers changed and deleted sources; events alone do not even cover those. Neither sees a new document. Validation is only as fresh as the version store: if it lags by a minute, so does the cache.
+
+        **Watch out for.** Making the version store a copy fed by the same event stream. Then a lost event fools both mechanisms at once.
+
+- id: aiscale-semantic-cache-with-30-percent-hits-slows-p50
+  q: "You put a semantic cache in front of a docs assistant. Every request pays 50 ms for an embedding call and a vector search, 30 percent hit, and the bill falls. But median time to first token went from 600 to 650 ms and the latency target is missed. Was the cache a mistake, and what do you change?"
+  level: Mid
+  category: ai-systems-at-scale
+  subcategory: llm-cache-failures
+  topics:
+    - /ai-system-design/genai-system-design/cost-latency-optimization
+    - /ai-system-design/genai-system-design/semantic-caching
+    - /ai-system-design/genai-system-design/latency-token-monitoring
+  a: |-
+    **Short answer.** Keep it, but stop every request paying for a lookup only some can use: exact match on first turns, semantic lookup only for classes that often hit.
+
+    **What breaks first.** Assume 100 requests a second and a lookup on every request: 40 ms for a remote embedding call plus 10 ms of vector search. A hit is answered in 60 ms in total; a miss's first token comes after the lookup plus its model time. Half the traffic is first turns with a 58 percent hit rate, half follow-up turns with 2 percent (0.5 × 58 + 0.5 × 2 = 30).
+
+    Assume model first-token time is nearly the same for every request: about 600 ms, its 25th to 75th percentiles within 5 ms of that, for both kinds of turn. The target is a median under 620 ms.
+
+    - With a hit rate h percent below 50, hits leave the slow group, so the new median is the miss group's percentile (50 − h) ÷ (100 − h), plus the lookup. Here 20 ÷ 70 gives the 29th-percentile miss, about 600 ms, plus 50: about 650. The median breaks.
+    - A wide spread could put the 29th percentile over 50 ms below 600 and improve the median; the measured 650 rules that out.
+    - The mean improves: 0.3 × 60 + 0.7 × 650 = 473 ms against 600.
+
+    **Root cause.** The lookup is serial and unconditional: every request waits for it, whatever its chance of a hit, and one blended hit rate hid that half the traffic almost never hits.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Look up and call the model in parallel | Start both; on a hit, cancel the model call. Misses lose no time. | Assume a cancelled call is billed for its input and input is 60 percent of a call's cost: the saving falls from 30 to 30 × 0.4 = 12 percent, and input quota use does not drop. |
+    | Gate the lookup by class | First turns only: an exact-match hash (docs version, product version, locale, model and prompt version, normalised question), then a semantic lookup with an 80 ms budget, overruns counted as misses. A lookup costs 50 ms and a hit saves 590, so it pays above 50 ÷ 590 = 8.5 percent: floor 10. Follow-up turns skip both. | Hit rate slips from 30 to 0.5 × 58 = 29 percent. Someone must own the routing rule and per-class hit rates. |
+
+    **What I would pick.** Gate the lookup. First tokens are then 60 ms for 29 percent, about 600 for follow-ups (50 percent) and about 650 for first-turn misses (21 percent). The median is the follow-up at percentile 21 ÷ 50 = 42, about 600 ms. It gives up one of 30 points of saving. Parallel lookup wins where latency matters more than spend, such as voice.
+
+    **How you would see it in production.** Metric: hit rate per looked-up class, and first-token p50 against a 1 percent holdout without the cache. Threshold: a looked-up class under 10 percent over a day; holdout p50 over 5 percent faster across an hour (3,600 requests). Assume a new prompt version refills within 2 hours; both checks skip that window, so deploys do not trip them, and with bunched misses chance moves an hour's median by a few ms, not 30. Alert: "docs assistant cache: follow-up turns hit 2 percent at 50 ms each; first-token p50 650 ms with cache, 600 ms in holdout".
+
+    **What sets a senior answer apart.**
+
+    - Knows the median is set by a lower percentile of the misses, plus the lookup.
+    - Counts the embedding service as a new dependency with its own tail and rate limit.
+
+    **Watch out for.** "A 30 percent hit rate makes us 30 percent faster." The mean and the bill fall; whether the median falls depends on the spread of miss times.
+  followUps:
+    # probe: bottleneck
+    - q: "Traffic grows ten times to 1,000 requests a second. What does the lookup path become?"
+      level: Mid
+      topics: [/ai-system-design/genai-system-design/embedding-models-and-selection]
+      a: |-
+        **Short answer.** The remote embedding service becomes a gate in front of every first turn, with its own rate limit and tail. The parent's 40 ms was a second embedding of a question retrieval already embeds: compute it once and use it for both.
+
+        **Why.** At 1,000 requests a second the gate sends 500 first-turn lookups a second. Assume the embedding service allows this team 1,200 calls a second, and retrieval embeds every question as it arrives (1,000 a second) with priority.
+
+        - Demand today: 1,000 + 500 = 1,500. The 300 refused are cache lookups, treated as misses; 58 percent would have hit, so model calls rise by 174 a second, from 0.71 × 1,000 = 710 to 884, 25 percent more.
+        - Shared embedding: one call per request, 1,000 a second, inside the limit, and the cache lookup adds only the 10 ms search. This works only if the cache and retrieval use the same embedding model; if not, re-measure the cache threshold on the retrieval model.
+        - Batching: grouping embedding requests for a few milliseconds raises throughput, at the price of that wait.
+
+        **Watch out for.** Raising the embedding limit and stopping there. The remote call's tail is still added to every first turn's first-token time.
+    # probe: failure
+    - q: "The embedding service's p99 goes to 2 seconds. What happens with and without a lookup budget?"
+      level: Mid
+      a: |-
+        **Short answer.** Without a budget, 1 in 100 first turns waits up to 2 extra seconds. With the 80 ms budget they count as misses, at most 80 ms late. If the whole service slows, a breaker skips it.
+
+        **Why.** Assume the p99 reaches 2 s at time 0 and the median at 5 minutes, and a breaker opens when over half the lookups in 30 seconds pass the budget.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 | 1 percent of lookups pass 80 ms and become misses | First-turn p99 680 ms, not 2.6 s |
+        | 5 min | Most lookups pass 80 ms; model calls go from 71 to 100 percent | First turns 680 ms: former hits up from 60, misses from 650 |
+        | 5.5 min | Breaker opens; lookups skipped | Normal speed, no semantic hits |
+        | 6 min | Alert: "embedding lookups over budget; model load 1.41 times" | No change |
+        | Recovery | A probe every 30 s succeeds; breaker closes | Hits resume |
+
+        The model quota needs 41 percent headroom, or low-priority traffic sheds.
+
+        **Watch out for.** A budget below normal lookup time: 30 ms against 50 silently turns the cache off.
+    # probe: correctness
+    - q: "A follow-up turn, 'and for the premium plan?', matches a cached first-turn answer from another conversation. Is that hit right?"
+      level: Senior
+      a: |-
+        **Short answer.** Usually not: its meaning depends on earlier turns the key does not hold. The gate keeps follow-up turns out of both caches; the same risk remains for first turns with hidden context.
+
+        **Why.** It means something only next to the turn before it. Matched to another conversation's first turn, it gets an answer about another feature.
+
+        - Hidden context in first turns: the page the user opened the assistant from, the product version picked in the docs, the user's own plan. If any of these shapes the answer, it belongs in the exact key, or the request is not cached.
+        - Exact match is worse: identical short follow-ups match for certain, so it is first-turn only too.
+        - Rewriting: a model can turn a follow-up into a standalone question before lookup. Assume 200 ms: a hit then takes 260 ms and a miss 850, so it pays for latency only above a 42 percent hit rate (850 − 590 h under 600), unless follow-ups are already rewritten for retrieval.
+        - Parallel lookup, if used: the gateway marks one answer final per request, so the cancelled stream and the cached answer never both reach the client.
+
+        **Watch out for.** Hashing the whole conversation into the key to make follow-ups safe. It is correct, and then it almost never hits.
+    # probe: tradeoff
+    - q: "Why not make the lookup faster instead of gating it?"
+      level: Mid
+      a: |-
+        **Short answer.** Do both. A local embedding model and an in-memory index can cut the tax from 50 ms to under 10, but a cheaper lookup still has no reason to run where hits are near zero, and a new embedding model means re-measuring the threshold.
+
+        **Why.** Assume a small local model embeds a question in 5 ms and the in-memory search takes 2 ms: a 7 ms tax.
+
+        - On follow-up turns, a lookup now saves on average 0.02 × 590 = 12 ms against its 7 ms cost (a hit still saves the 590 ms of model time), a small gain in the mean. It still adds 7 ms to the median, and those turns carry the context risk.
+        - A smaller embedding model may separate close questions less well. The score scale changes, so the false-hit rate per band must be measured again, and the threshold reset, before switching.
+        - The local model is now part of every gateway instance: memory, CPU or GPU, and a model to update.
+
+        So: make the lookup cheap, and still skip classes whose measured hit rate is under the floor.
+
+        **Watch out for.** Swapping the embedding model and keeping the old threshold. The same number now means a different similarity.
