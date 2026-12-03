@@ -1842,3 +1842,616 @@
     **What sets a senior answer apart.** Runs the midnight report only after all 48 streams report a watermark past midnight; otherwise one stalled stream silently drops a shard's refunds. Notes scatter-gather was never a consistent snapshot either: each shard answered at a different moment. Sets a statement timeout in the database itself.
 
     **Watch out for.** Pointing the report at shard replicas. It spares checkout's disks but still takes 10 minutes a shard, can make the replicas lag, and every new report adds another full scan.
+
+# --- fanout-counters-tail --- (baseline: scenario answers only; follow-ups come in the depth pass)
+- id: scale-thousand-shard-search-p99-partial-results
+  q: "A classifieds site searches 400 million listings hashed over 1,000 index shards, 2,000 searches a second. Every shard's dashboard shows p99 at 40 ms, yet the search page's p99 is 1.5 seconds and its median is above 200 ms. Product wants p99 under 300 ms. Explain the numbers and fix it."
+  level: Senior
+  category: system-design-deep-dives
+  subcategory: fanout-counters-tail
+  topics:
+    - /system-design/patterns/tail-latency-and-degradation
+    - /system-design/patterns/sharding
+    - /system-design/patterns/batching-and-pipelining
+  refs:
+    - title: "The Tail at Scale (Dean and Barroso, CACM 2013)"
+      url: "https://www.barroso.org/publications/TheTailAtScale.pdf"
+  a: |-
+    **Short answer.** The page waits for the slowest of 1,000 shards, so its median is set by a shard's p99.9 and its p99 by a shard's p99.999. Give every shard call a 200 ms deadline and return a result marked partial once at least 995 shards have answered.
+
+    **What breaks first.** Assume each shard holds a random 0.1 % of listings on 2 replicas, so 2,000 searches a second become 2 million shard calls. Assume shard latency of p50 8 ms, p95 20 ms, p99 40 ms, p99.9 200 ms, p99.99 600 ms and p99.999 1.5 s (garbage-collection pauses and index merges), 50 ms for the root's network and merge, and shards that are slow independently of each other.
+
+    The root is fast only if all 1,000 shards are fast:
+
+    - Some shard above its p99 (40 ms): 1 − 0.99^1000 = 99.996 % of searches.
+    - All under 200 ms: 0.999^1000 = 36.8 %, so the median search is above 200 ms.
+    - All under 600 ms: 0.9999^1000 = 90.5 %.
+    - All under 1.5 s: 0.99999^1000 = 99.0 %, so the page p99 is about 1.5 s.
+
+    The latency budget runs out: a shard event seen once in 100,000 calls now hits 1 search in 100.
+
+    **Root cause.** Each shard team watches its own p99, and it is healthy. The root needs every answer, so it inherits the worst of 1,000 draws. More shards means more draws per search.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Deadline plus quorum | The root waits 200 ms, then merges what arrived if 995 or more shards answered; otherwise it waits up to 600 ms. The response is marked partial. Missing shards average 1,000 × 0.001 = 1, so 63 % of answers lack 0.1 % of listings; more than 5 missing happens 0.06 % of the time. | A shard that is slow on every query hides the same sellers every time. Partial pages must not be cached. |
+    | Hedge each shard call | After the shard p95 (20 ms), send the call to the second replica and keep the first answer. | 5 % × 2 million = 100,000 more calls a second. No help when both replicas are slow (a merge on both, an expensive query), extra load during overload, and no hard bound. |
+
+    **What I would pick.** The deadline. Page p99 becomes about 200 + 50 = 250 ms, under the 300 ms target, with no extra load. A missing shard rarely matters for browsing: with one shard missing, the top 10 loses a listing with chance 1 − 0.999^10 = 1 %. It gives up completeness, so views that must be complete, such as a seller's own listings, wait for every shard. Add a capped hedge later for shards that are slow on every query.
+
+    **How you would see it in production.** Per-shard deadline-miss rate, normally 0.1 %. Each shard sees 600,000 searches in 5 minutes, about 600 misses, so 2 % cannot happen by luck. Alert above 2 % for 5 minutes: "shard 417 missed the deadline on 2.3 % of searches; its listings are missing from results". Also alert when missing shards per search average above 5 (normal 1.0).
+
+    **What sets a senior answer apart.** Works out which shard percentile sets the page's median and p99 from q^1000. Says the independence model is optimistic: slowness sits on one replica and lasts, so the per-shard alert matters more than the average. Sends a new query shape to one or two shards first, so a query that crashes shards cannot reach all 1,000.
+
+    **Watch out for.** Tuning the shards' p99. Halving it to 20 ms changes nothing the user sees, because the page is set by p99.9 and beyond. Raising timeouts until no answer is partial brings back the 1.5 s p99.
+
+- id: scale-fixed-delay-hedging-doubles-load
+  q: "A social app's feed service makes 60,000 profile reads a second against a key-value store that handles 100,000. Clients hedge every read after a fixed 10 ms. A storage update slows every replica to a 12 ms median, and within a minute the store is overloaded. Explain how hedging turned a slowdown into an outage, and fix it."
+  level: Senior
+  category: system-design-deep-dives
+  subcategory: fanout-counters-tail
+  topics:
+    - /system-design/patterns/tail-latency-and-degradation
+    - /system-design/patterns/load-balancing
+    - /system-design/patterns/circuit-breaker-and-retries
+  refs:
+    - title: "The Tail at Scale (Dean and Barroso, CACM 2013)"
+      url: "https://www.barroso.org/publications/TheTailAtScale.pdf"
+  a: |-
+    **Short answer.** Cap hedges with a budget: each first attempt earns 0.05 of a token and each hedge spends one, so hedges never pass 5 % of reads. Take the hedge delay from the live p95, stop hedging on an overload reply, and send each first attempt to the less loaded of two random replicas.
+
+    **What breaks first.** Assume 3 replicas per partition, normal latency of p50 3 ms, p95 10 ms and p99 50 ms, and 200 client instances that share no state. Assume that after the update about 60 % of reads take over 10 ms.
+
+    - Normal: the fixed 10 ms delay hedges about 5 %, so 60,000 × 1.05 = 63,000 reads a second, 63 % of capacity.
+    - After the update: 60,000 × 1.6 = 96,000, 96 %. Queues form on every replica and latency rises further.
+    - Within seconds nearly every read passes 10 ms: 60,000 × 2 = 120,000 against 100,000. The backlog grows by 20,000 a second, every read waits longer than its caller will, and the store is down although nothing failed.
+
+    Store capacity runs out, filled by hedges.
+
+    **Root cause.** A hedge bets that one replica is slow and another is fast. With independent slowness the bet pays: a hedged read is slow 1 % × 1 % = 0.01 % of the time. When every replica is slow, the second copy is as slow as the first and only adds load, at the moment the store has the least room. A fixed delay is a hedge rate nobody chose: 5 % on the day it was set, nearly 100 % today.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Hedge budget | Each client holds a bucket of at most 20 tokens: a first attempt adds 0.05, a hedge spends 1. Delay = live p95 per replica set. No hedges after an overload reply. Worst case 63,000 reads a second; one-off burst 200 × 20 = 4,000 reads. | When one replica stalls and more than 5 % of reads want a hedge, some wait. The live p95 needs about 10 s to catch up after a change. |
+    | Two random choices, no hedging | Pick two random replicas and send to the one with fewer requests in flight. A replica that stalls collects requests and stops being chosen. | No extra load. A read already sent into a pause waits it out, so p99 stays near the 50 ms pause. |
+
+    **What I would pick.** The budget, with two random choices underneath, which is free and keeps most reads off a stuck replica. The budget makes the worst case 63 % of capacity whatever the store does. Two random choices alone gives up the tail that hedging was added for. If the budget binds on a normal day, add store capacity before raising it.
+
+    **How you would see it in production.** Hedge rate = hedges ÷ first attempts, normal 5 %. Alert when the budget is empty on over 20 % of clients (40 of 200) for 1 minute, and show store p50 per replica: "profile-store p50 12 ms on all replicas; hedge budget empty on 140 of 200 clients; hedging capped, slowdown is in the store". A single stalled replica holds a small share of each client's reads, so it rarely empties 40 budgets.
+
+    **What sets a senior answer apart.** Says when hedging helps (slowness on one replica, short, independent) and when it hurts (slowness everywhere, overload). Separates the delay, which sets efficiency, from the budget, which sets the worst case.
+
+    **Watch out for.** "Use the live p95 and you are safe." It hedges 5 % only after it catches up, and in a uniform slowdown those 5 % still help nobody. Hedging writes is a separate mistake: a second "mark read" is harmless, a second payment is not.
+
+- id: scale-unique-viewers-sketch-vs-exact-payouts
+  q: "A video platform with 1 billion videos shows unique viewers today and this month on every video, and pays creators monthly per unique viewer. Exact viewer sets now use 2 TB of memory. A teammate proposes a 12 KB sketch per video for both the page and the payouts. What do you do?"
+  level: Senior
+  category: system-design-deep-dives
+  subcategory: fanout-counters-tail
+  topics:
+    - /system-design/patterns/bloom-filter
+    - /system-design/patterns/stream-processing-and-windowing
+    - /system-design/patterns/ledgers-and-reconciliation
+  refs:
+    - title: "HyperLogLog (Redis docs)"
+      url: "https://redis.io/docs/latest/develop/data-types/probabilistic/hyperloglogs/"
+  a: |-
+    **Short answer.** Use mergeable sketches for the live counts, kept as a short exact list until a video passes about 1,500 viewers, and get the month by merging 30 daily sketches. Pay creators from an exact daily batch over the view log, after fraud filtering, and reconcile it with the sketches every night.
+
+    **What breaks first.** Assume 40 million videos are viewed per day, 8 billion views a day (about 92,600 a second), 3 billion distinct video-viewer pairs a day and 40 billion a month. Assume an exact set costs about 50 bytes per entry, and 99 % of viewed videos have under 1,500 viewers in a day, about 20 on average. Assume a payout of USD 0.50 per 1,000 monthly unique viewers.
+
+    - Exact sets: 3 billion × 50 B = 150 GB for a day, 40 billion × 50 B = 2 TB for the month. Memory runs out first.
+    - The proposal: a sketch of 16,384 registers of 6 bits is 12 KB, with standard error 1.04 ÷ √16,384 = 0.81 %. One per viewed video: 40 million × 12 KB = 480 GB a day, 14.4 TB for 30 daily sketches. Bigger than exact, since most videos have 20 viewers.
+    - Small first: a list of 8-byte viewer hashes matches the sketch's size at 12,288 ÷ 8 = 1,536 entries. Lists for 39.6 million small videos: 39.6 million × 20 × 8 B = 6.3 GB; sketches for 400,000 big ones: 4.8 GB. About 11 GB a day, 330 GB for 30 days.
+
+    **Root cause.** Distinct counts need memory per viewer per window. The proposal uses a structure sized for big videos on a long tail of tiny ones. It also moves payouts onto an estimate, and a sketch cannot be audited, cannot be recomputed to the same number, and cannot remove a viewer later found to be a bot.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Sketches live, exact batch for payouts | Viewer hashes go into per-video daily sketches; the month merges 30. A nightly job counts distinct pairs in the view log after fraud filtering, for payouts. | Two numbers that differ by up to about 2.4 % on big videos; payout figures a day late. |
+    | Exact everywhere | Insert each video-day-viewer pair if absent in a wide-column store and count first inserts. | 92,600 checks a second; at about 40 B a pair, 3 billion × 40 B = 120 GB a day plus a month-level set; hot partitions for viral videos. |
+
+    **What I would pick.** Sketches live, exact for money. A 1 % error is fine on a page. On a payout it is not: for a creator with 2 million monthly viewers one standard error is 16,200 viewers, USD 8 on USD 1,000, and the creator cannot check it. Exact everywhere wins when every count shown is contractual and volume is small. The page says "about", so the live and paid numbers may differ.
+
+    **How you would see it in production.** Nightly, compare sketch and exact count, both before fraud filtering, for the 400,000 big videos. Three standard errors is 3 × 0.81 % = 2.4 %; by luck about 0.27 % of videos, roughly 1,080, fall outside. Alert when over 1 % do: "unique-viewer sketch disagrees with batch on 1.6 % of large videos; check dropped events or a hash change".
+
+    **What sets a senior answer apart.** Says monthly uniques are the merge of daily sketches, never the sum of daily counts, which counts a daily viewer 30 times. Notes sketches merge only with the same hash function and register count, so a seed change in one region quietly inflates global counts.
+
+    **Watch out for.** Paying from the estimate because "the errors cancel out". They cancel only in the total; a creator who disputes sees their own error.
+
+- id: scale-synced-local-rate-limit-overshoot
+  q: "API traffic passes 50 gateway nodes. When the shared rate-limit store started adding 40 ms per request, each node got a local bucket of 20 requests a second per customer (1,000 ÷ 50). A customer paying for 1,000 a second now gets 429s at 80. Fix it, bound the overshoot, and choose what happens when the store is down."
+  level: Senior
+  category: system-design-deep-dives
+  subcategory: fanout-counters-tail
+  topics:
+    - /system-design/patterns/rate-limiting
+    - /system-design/fundamentals/api-gateway
+  refs:
+    - title: "Global rate limiting (Envoy docs)"
+      url: "https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/other_features/global_rate_limiting"
+    - title: "Scaling your API with rate limiters (Stripe blog)"
+      url: "https://stripe.com/blog/rate-limiters"
+  a: |-
+    **Short answer.** Keep one global token bucket per customer. Each node spends against the balance it last saw and reports its spend in one batched sync every 100 ms. The balance may go negative, so any overshoot is paid back by later refusals. Choose the store-down behaviour per endpoint.
+
+    **What breaks first.** Assume the customer holds keep-alive connections to 4 nodes and sends R = 1,200 requests a second at peak, and the fleet takes 300,000. Assume the global bucket refills at L = 1,000 a second, holds at most B = 100 tokens (0.1 s of L), and nodes sync every T = 100 ms.
+
+    The static split refuses paid traffic: 4 × 20 = 80 a second gets through, so 92 % of the customer's 1,000 is refused. Each share assumed traffic spread over all 50 nodes; connection reuse puts it on 4.
+
+    **Root cause.** Every fixed per-node split guesses where a customer's traffic lands. The old design was exact but put a store call in every request: 300,000 lookups a second, each paying the store's latency.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Synced spending with debt | A node admits while its last-seen balance minus its own spend since that sync is above zero. Each sync reports spend and fetches the new balance: 50 nodes × 10 = 500 calls a second. | Short overshoot (below). The limit holds on average over seconds. |
+    | Leases | A node takes blocks of 50 tokens and spends only what it holds. | No overshoot. An empty node waits for the store, 40 ms when it is slow, or refuses; tokens sit unused on idle nodes. |
+
+    The overshoot bound for synced spending: in one interval each of k nodes can spend the whole balance it saw, at most B, so the excess is at most (k − 1) × B, and never more than arrives, R × T. Here (4 − 1) × 100 = 300 and 1,200 × 0.1 = 120, so at most 120 extra requests, once. A flood over all 50 nodes gets at most 49 × 100 = 4,900 extra, then the debt keeps every node refusing for 4,900 ÷ 1,000 = 4.9 s. Over a minute the average stays at L.
+
+    **What I would pick.** Synced spending. The customer gets its 1,000, the store leaves the request path, and overshoot is bounded and repaid. It gives up a hard per-second limit. Leases win where going over costs money, such as calls to a paid supplier.
+
+    When syncs fail for 1 s, nodes fall back to local buckets, and the fail mode is a product decision per endpoint. Reads fail open, capped at L per customer per node (at worst 50 × L fleet-wide): a paying customer is not refused for our outage, and backend load shedding protects capacity. SMS sends and login attempts fail closed at L ÷ 50 per node: a short refusal costs less than fraud or a bill. At least one proxy documents failing open by default.
+
+    **How you would see it in production.** Under-admission: per customer, 429s above 10 % of requests while admitted traffic is under 50 % of L for 5 minutes: "customer acme refused 92 % at 80 a second of a 1,000 limit; limiter under-admits". Overshoot: admitted above 1.2 × L over 10 s for 1 minute. Sync age above 1 s on any node.
+
+    **What sets a senior answer apart.** Gives the bound as a formula in nodes, bucket size and interval. Uses debt so overshoot is repaid. States the fail mode as a product choice per endpoint.
+
+    **Watch out for.** Routing each customer to one sticky node. It removes the sync but puts a hot customer's whole load on one gateway.
+
+- id: scale-fanout-burst-fair-queue-per-author
+  q: "A social app pushes posts into followers' feeds for accounts under 2 million followers. When a TV finale ends, 300 accounts with about 800,000 followers each post within a minute, and every other user's posts take 7 minutes to reach feeds. Fan-out workers do 500,000 feed inserts a second. Explain and fix it."
+  level: Mid
+  category: system-design-deep-dives
+  subcategory: fanout-counters-tail
+  topics:
+    - /system-design/patterns/fan-out
+    - /system-design/patterns/message-queues
+    - /system-design/patterns/bulkheads-and-cell-architecture
+  refs:
+    - title: "Avoiding insurmountable queue backlogs (AWS Builders' Library)"
+      url: "https://aws.amazon.com/builders-library/avoiding-insurmountable-queue-backlogs/"
+  a: |-
+    **Short answer.** One shared first-in-first-out (FIFO) queue puts the finale's 240 million inserts ahead of every small post. Split each fan-out into chunks of 1,000 followers and serve active authors round-robin, one chunk each per round, with recently online followers first. A small post then waits about one round, 1 second.
+
+    **What breaks first.** Assume normal load is 200,000 inserts a second, 40 % of capacity: about 2,000 posts a second averaging 100 followers. The burst is 300 × 800,000 = 240 million inserts between 21:00 and 21:01. Assume appends are idempotent, keyed by post id, and 5 % of followers were online in the last hour.
+
+    - At 21:01 the queue holds 240 million + 12 million normal − 30 million done = 222 million inserts.
+    - A small post queued at 21:01 waits 222 million ÷ 500,000 = 444 s, about 7.4 minutes.
+    - The burst drains at the spare 300,000 a second: 240 million ÷ 300,000 = 800 s, about 13 minutes.
+
+    Worker capacity runs out for 13 minutes, and the queue makes every author share the wait.
+
+    **Root cause.** In a shared FIFO queue a job waits for everything queued before it, whatever its own size. Pulling accounts above 2 million followers protects against one celebrity, but 300 accounts below the threshold posting together build the same backlog. Nothing in the queue knows which author a job belongs to, so it cannot be fair.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Fair scheduling per author | A fan-out becomes chunks of 1,000 followers in a queue per author. The dispatcher takes one chunk from each active author per round. A round takes t = (300 × 1,000 + 200,000 × t) ÷ 500,000, so t = 1 s, and each big author gets 1,000 inserts a second. | Scheduler state for every active author. Big posts still take 800,000 ÷ 1,000 = 800 s to reach every follower. |
+    | Two lanes by size | Fan-outs under 10,000 followers get a fast lane with 60 % of workers; the rest share the bulk lane. | Static split: the bulk lane has 200,000 a second; assuming 50,000 of normal bulk work, the burst takes 240 million ÷ 150,000 = 1,600 s. Many mid-size posts still queue together, and 10,000 is a cliff. |
+
+    **What I would pick.** Fair scheduling. Small posts stay near 1 s, and the burst still uses all spare capacity: 13 minutes, against 27 with lanes. Inside each big fan-out, online followers go first: 5 % × 800,000 ÷ 1,000 = 40 s, so people watching the finale see the post within a minute. It gives up simplicity. Lanes are enough when bursts come from a few huge accounts far above normal posts.
+
+    **How you would see it in production.** Fan-out lag, from post time to the last insert, for posts under 10,000 followers: normal p99 2 s. Alert above 30 s for 2 minutes: "small-post fan-out lag p99 45 s; 300 large fan-outs active; fair scheduling off or overloaded". Chart large fan-outs in progress next to it, so the cause is visible.
+
+    **What sets a senior answer apart.** Notes that shuffle sharding alone fails here. With 64 queues and 2 per author, the chance a queue has none of the 300 hot authors is (1 − 2/64)^300 = 0.007 %, so every queue is hit. Shuffle sharding isolates a few noisy authors, not a crowd. Keeps chunks idempotent, so a chunk retried after a worker crash does no harm.
+
+    **Watch out for.** Adding workers for the night. That shortens this backlog only if the feed store can take the extra writes, and the next, bigger burst queues the same way.
+
+# --- control-plane-config --- (baseline: scenario answers only; follow-ups come in the depth pass)
+- id: scale-config-push-crash-loops-every-bidder
+  q: "An ad exchange's 2,000 bidder servers load a bid-routing rules file that a pipeline rebuilds every 10 minutes and pushes to every server within 60 seconds. One rebuild has a malformed entry. Every bidder crashes on load, restarts, loads the same file and crashes again. Bids fall to zero worldwide. Redesign the rollout."
+  level: Senior
+  category: system-design-deep-dives
+  subcategory: control-plane-config
+  topics:
+    - /system-design/patterns/bulkheads-and-cell-architecture
+    - /system-design/fundamentals/availability
+  refs:
+    - title: Details of the Cloudflare outage on July 2, 2019
+      url: https://blog.cloudflare.com/details-of-the-cloudflare-outage-on-july-2-2019/
+    - title: Cloudflare outage on November 18, 2025
+      url: https://blog.cloudflare.com/18-november-2025-outage/
+  a: |-
+    **Short answer.** Treat the rules file like code: load it in the real bidder before publishing, then roll it out to one cell, one region, then the rest, each stage held as long as the slowest alarm needs. Servers fall back to the last good file after two crashes in a row.
+
+    **What breaks first.** Assume 1,000,000 bid requests a second, 20 cells of 100 servers (5 cells in each of 4 regions), a crash within 2 s of loading, and a restart 10 s after a crash. Assume a crash alert fires after 2 minutes, a person needs 10 minutes to push the previous file, and loading takes 1 minute. A file that loads but routes bids badly shows only in revenue, which needs 10 minutes. Damage is in fleet-minutes: share of the fleet down times minutes.
+
+    - **Global push, crashing file.** 100 % down for 2 + 10 + 1 = 13 minutes: 13 fleet-minutes, 13 × 60 × 1,000,000 = 780 million lost bid requests.
+    - **Staged, crashing file.** Stage 1 is one cell, 5 %. The rollout halts itself at 2 minutes and rolls back in 1: 5 % × 3 = 0.15 fleet-minutes, 87 times less.
+    - **Wrong but loading file.** Global: 100 % × (10 + 10 + 1) = 21 fleet-minutes. Staged with a 10-minute bake, stage 2 never starts: 5 % × 11 = 0.55.
+
+    So each bake (wait between stages) must cover the slowest detection: with a 5-minute bake, a bad file reaches a whole region before the revenue alarm.
+
+    **Root cause.** The pipeline that builds the file is a deploy with none of a deploy's controls. Nothing loads the file in the real binary first. The bidder trusts its own company's file and crashes instead of rejecting it.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Staged rollout with automatic halt | One cell, bake 10 minutes; one region (25 %), bake 10 minutes; then the rest. | 1 + 10 + 1 + 10 + 1 = 23 minutes to reach every server, against a 10-minute rebuild. The last stage runs a file up to 23 minutes old. |
+    | Keep the 60 s push, add gates | A validator loads the file in the real bidder and replays 1 minute of recorded traffic. Each server falls back after a second crash in a row: crash at 2 s, again at 14 s, last good file by about 25 s. | A crashing file still costs 100 % × 25 s, about 0.4 fleet-minutes. A file that loads and is wrong reaches 100 % in 60 s: 21 fleet-minutes. |
+
+    **What I would pick.** Staging, plus both gates as cheap first checks. Only staging bounds the failure nobody predicted. It gives up freshness: 23 minutes instead of 1. The 60 s push suits only content a schema can fully check, such as add-only entries.
+
+    **How you would see it in production.** Alert when more than 5 % of a cell's servers restart within 2 minutes (a normal day has 1 or 2 restarts per cell per hour), or a cell's answered bids fall below 90 % of the same hour last week for 2 minutes. Page: "bidder cell eu-3: 100 of 100 servers restarted 4 times in 2 min after rules v8812; rollout halted at stage 1".
+
+    **What sets a senior answer apart.** Treats internal config as untrusted input: on a bad file the bidder keeps serving the old one. Walks the crash guard's crash points: write "loading v8812" to local disk before the load and "v8812 good" after 60 s of serving; finding only the first at start means load the previous file.
+
+    **Watch out for.** Rolling back by rebuilding. The pipeline rebuilds from the same bad source, so the bad file returns. Pin the previous version and pause the generator.
+- id: scale-control-plane-lease-stops-all-writes
+  q: "A managed database service runs 4,000 customer clusters, each a primary and two replicas. The control plane renews each primary's 30-second leadership lease every 10 seconds. A bad control-plane deploy takes it down for 3 hours, and 30 seconds later every primary stops taking writes. Why, and how should it have been built?"
+  level: Senior
+  category: system-design-deep-dives
+  subcategory: control-plane-config
+  topics:
+    - /system-design/patterns/leader-election
+    - /system-design/patterns/bulkheads-and-cell-architecture
+  refs:
+    - title: Static stability using Availability Zones (AWS Builders' Library)
+      url: https://aws.amazon.com/builders-library/static-stability-using-availability-zones/
+  a: |-
+    **Short answer.** Move the leadership lease into each cluster. The three nodes elect their own primary by majority and stamp every write with an epoch number. The control plane only watches and requests changes, so its outage pauses repairs while writes go on.
+
+    **What breaks first.** Assume each node fails with probability 0.1 % a day, independently. Proxies route clients with a cluster-to-primary map from the control plane, and logins use a credential list it pushes. The clusters need 4,000 ÷ 10 = 400 renewals a second, which stop at 02:00. Each lease was renewed 0 to 10 s earlier, so it ends 20 to 30 s later: by 02:00:30 all 4,000 primaries are read-only, for 3 hours.
+
+    What the data plane takes from the control plane at runtime, and how long its last known good copy stays valid:
+
+    - **Who may write.** A 30 s timer, valid 30 s. This is the bug.
+    - **Routing map.** Valid until a primary moves; a newly elected primary must tell proxies itself.
+    - **Credential list.** Valid; password changes wait.
+    - **Replacing a dead node.** Needs the control plane, so paused.
+
+    Node failures: 12,000 × 0.001 = 12 a day, 1.5 in 3 hours. With a majority inside the cluster, each keeps writing on 2 of 3 nodes. The chance that a second node fails in one of them within the same 3 hours is about 1.5 × 2 × 0.001 × 3 ÷ 24 = 0.0004. So the last known good state holds for days; the limit is 12 clusters a day left one failure from losing writes.
+
+    **Root cause.** The control plane exists to change the system: create, resize, replace. The lease put it on every write path through a timer. A data plane must not depend on its control plane at runtime; the control plane may read the data plane's state.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Lease inside each cluster | A majority of the 3 nodes grants the lease: renewed every 2 s, valid 10 s. Each new primary gets a higher epoch, and replicas refuse writes from an older one. The control plane observes and requests planned switchovers. | Consensus code in 4,000 clusters, and harder debugging. The control plane's view can be seconds stale. A cluster with 2 dead nodes stops writes and waits for the control plane to repair it. |
+    | Central lease, made sturdier | Run the lease service in 3 regions and lengthen the lease to 5 minutes. | A bad deploy or config reaches all 3 copies, which is this incident. A dead primary waits up to 5 minutes for failover instead of 30 s. 400 renewals a second still need a healthy control plane. |
+
+    **What I would pick.** The lease inside each cluster. It takes the control plane off the write path; the other option only makes it fail less often. It gives up one central decider. The central lease fits only database software that cannot run consensus.
+
+    **How you would see it in production.** Per cluster, track seconds since the last control plane contact (normally under 20 s). Alert when more than 2 % of clusters pass 120 s for 2 minutes. Page: "control plane unreachable from 3,950 of 4,000 clusters; writes healthy; repairs and resizes paused".
+
+    **What sets a senior answer apart.** Walks the cut-off primary: it stops writing when its own 10 s lease ends, and replicas wait 10 s plus a 2 s clock margin before electing, so two primaries never write at once. Plans the return: reconcile at a fixed rate, say 50 clusters a second (80 s for all 4,000), never re-electing in bulk.
+
+    **Watch out for.** "Make the lease an hour." That moves the cliff to one hour, inside the 3-hour outage, and a dead primary waits up to an hour for a successor.
+- id: scale-recovery-tools-locked-behind-outage
+  q: "A payroll SaaS runs everything on one internal container platform, including its single sign-on. A network policy change cuts traffic between services on the platform. The fix is a one-line rollback, but the deploy tool, the dashboards and the bastion hosts all log in through single sign-on. Recovery takes 4 hours. Map the cycle and design the way out."
+  level: Senior
+  category: system-design-deep-dives
+  subcategory: control-plane-config
+  topics:
+    - /system-design/fundamentals/availability
+    - /system-design/fundamentals/api-auth
+  refs:
+    - title: More details about the October 4 outage (Meta Engineering)
+      url: https://engineering.fb.com/2021/10/05/networking-traffic/outage-details/
+    - title: Roblox Return to Service 10/28-10/31 2021
+      url: https://blog.roblox.com/2022/01/roblox-return-to-service-10-28-10-31-2021/
+  a: |-
+    **Short answer.** Draw the cycle, then build one path out that uses none of it: local break-glass accounts on hardware keys, a separate management network, a rollback command that reads the last good network policy from storage outside the platform, and monitoring outside the platform. Drill it every month, or it stops working.
+
+    **What breaks first.** The cycle, in order: the rollback needs the deploy tool; the deploy tool needs single sign-on (SSO, one login for all internal tools); SSO runs on the platform; the platform's network is what broke. The bastion hosts and dashboards also need SSO, and the metrics behind the dashboards are stored on the platform. So the team can neither act nor see.
+
+    Assume this timeline: 10 minutes until customers report it, 30 minutes of failed logins, 20 minutes to decide to go to the data centre, 2 hours of travel and physical access, 20 minutes of rollback at a local console, and 40 minutes for services to recover after any rollback. Total: 10 + 30 + 20 + 120 + 20 + 40 = 240 minutes.
+
+    With an out-of-band path (one that shares nothing with the platform), an outside probe alerts in 3 minutes, break-glass login takes 10, rollback 5 and recovery 40. Total: 3 + 10 + 5 + 40 = 58 minutes, about 3 hours saved.
+
+    Assume each break-glass holder answers a night page within 15 minutes with probability 0.7, independently. With 6 holders, the chance nobody answers is 0.3 to the power 6 = 0.0007. With 2 holders it is 0.09.
+
+    **Root cause.** Each tool moved onto the platform for good reasons. Nobody drew which tools repair which systems. A recovery tool must never depend on what it repairs: the platform is the control plane for every service, so its repair tools sit below it.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Break-glass out-of-band path | Local accounts on the platform's admin API and on a small rollback command, unlocked by hardware keys held by 6 named engineers. Reached over a management network that ends outside the platform. Every use pages security and is logged off the platform. | Standing powerful accounts are a target. The path rots unless drilled: 6 holders × 12 drills = 72 logins a year. It is slower and rougher than the normal tools. |
+    | Independent recovery stack | A second, minimal SSO, deploy tool and metrics system in a separate account, never on the platform. | Two of everything to patch, secure and keep in sync. A second identity system must mirror people and roles. Hidden shared dependencies creep back. |
+
+    **What I would pick.** Break-glass for access, plus metrics and alerting moved off the platform, the cheap part of the second option. It breaks the cycle with the fewest new systems. The full second stack wins when many teams need routine access during outages.
+
+    **How you would see it in production.** A robot account logs in through the break-glass path every day, reads platform state and dry-runs a rollback; alert after 2 failed runs in a row. The outside probe pages on 3 failures out of 5 checks in 5 minutes. Alert when any holder's account was last used more than 35 days ago. A CI check fails any change that makes a recovery tool depend on a service it repairs.
+
+    **What sets a senior answer apart.** Notices the security rule that disables accounts unused for 90 days: an emergency-only account is disabled by design, so it needs an exemption plus the monthly login. Runs a game day: turn SSO off in staging and time the rollback against the 58-minute target.
+
+    **Watch out for.** A backup path that quietly rejoins the cycle: a VPN that logs in through SSO, or break-glass secrets kept in a password manager whose login is SSO.
+- id: scale-fleet-restart-boot-dependency-storm
+  q: "A parcel-tracking platform runs 2,400 service instances in one data centre. A power event restarts all of them within 10 seconds. At boot each instance makes 56 calls to the service registry and opens 20 database connections. Twenty minutes later only a third of the instances are serving. Do the arithmetic, then fix startup."
+  level: Mid
+  category: system-design-deep-dives
+  subcategory: control-plane-config
+  topics:
+    - /system-design/patterns/service-discovery-and-coordination
+    - /system-design/fundamentals/availability
+  refs:
+    - title: Avoiding overload in distributed systems by putting the smaller service in control (AWS Builders' Library)
+      url: https://aws.amazon.com/builders-library/avoiding-overload-in-distributed-systems-by-putting-the-smaller-service-in-control/
+    - title: "Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service (USENIX ATC 2022)"
+      url: https://www.usenix.org/system/files/atc22-elhemali.pdf
+  a: |-
+    **Short answer.** Make boot cheap: config from a versioned snapshot the control plane publishes to storage, one batched registry lookup, 2 database connections that grow with traffic. Restarting in waves fixes a rate problem, not a total that does not fit.
+
+    **What breaks first.** Assume the 56 calls are 1 registration, 15 endpoint lookups and 40 config reads, made one at a time. Assume the registry serves 2,000 calls a second; a normal day's 2,400 heartbeats every 10 s use 240 a second, 12 %. An instance not ready in 60 s is killed and restarted. Assume 8 database clusters with 300 instances each, each accepting 2,000 connections; normal use is about 5 per instance.
+
+    - **Registry.** 2,400 × 56 = 134,400 calls need at least 134,400 ÷ 2,000 = 67 s. With 2,400 calls queued, each waits about 2,400 ÷ 2,000 = 1.2 s, so one instance's 56 calls take about 67 s, past the 60 s limit. A small simulation with starts spread over 10 s gives about 600 instances ready at 60 s and all by 2 minutes, if nothing else were wrong.
+    - **Databases.** Each cluster is asked for 300 × 20 = 6,000 connections and accepts 2,000. Only 100 instances per cluster, 800 in all, a third, fill a pool. The other 1,600 fail startup every 60 s. The 800 carry 3 times their normal traffic and keep every connection busy, so the loop never ends.
+
+    **Root cause.** Boot was sized for a rolling deploy of a few percent. A whole-fleet restart multiplies 56 calls and 20 connections by 2,400. The registry and config store are the control plane, and the whole data plane asks them at once. The startup limit turns slow boots into restarts that repeat the work.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Pace the restart | The orchestrator starts 200 instances at a time, every 30 s, core services first. | 12 waves × 30 s = 6 minutes to full capacity, and someone must keep the dependency order right. The databases still fail: 12 × 200 × 20 = 48,000 connections against 8 × 2,000 = 16,000. |
+    | Cheap boot | Config from a published snapshot, one batched registry lookup, pools that start at 2 and grow with load, slow start of traffic, and a startup limit separate from the liveness check. | A change in every service's shared library. Config can be up to one publish interval old at boot. |
+
+    With cheap boot: 2,400 × 2 = 4,800 registry calls, 2.4 s of registry time. Each database cluster sees 300 × 2 = 600 connections at boot and about 300 × 5 = 1,500 (75 %) once traffic is back.
+
+    **What I would pick.** Cheap boot, with registry admission as a backstop: above 80 % load the registry answers "retry after N seconds". It cuts registry calls 56 ÷ 2 = 28 times and fits the database totals, so even an uncontrolled restart works. Keep pacing for planned restarts.
+
+    **How you would see it in production.** Alert when more than 10 % of instances are starting for 5 minutes (a normal deploy stays under 5 %, each start about 20 s), on any database connection refusals for 1 minute, and on registry load above 80 % for 2 minutes. Page: "fleet: 1,600 of 2,400 instances restarting in a loop; db-3 refusing connections at 2,000 of 2,000".
+
+    **What sets a senior answer apart.** Separates rate (calls a second) from total (connections held) and matches each fix to one. Assumes instances return on new addresses after a power event, so endpoints saved on disk are wrong while a versioned config snapshot stays usable.
+
+    **Watch out for.** "Add random jitter." Spreading 134,400 calls over 30 s is still 4,480 a second against 2,000, and jitter does nothing for 48,000 connections.
+- id: scale-fail-open-or-closed-per-lookup
+  q: "A maps API serves 20,000 requests a second for 50,000 customer accounts on 100 servers. Each request asks one policy service three things: is this API key valid, is the account within its quota, and which feature flags are on. The policy service is down for 40 minutes at peak. For each lookup, fail open or closed, and what does each choice cost?"
+  level: Senior
+  category: system-design-deep-dives
+  subcategory: control-plane-config
+  topics:
+    - /system-design/patterns/rate-limiting
+    - /system-design/fundamentals/api-auth
+    - /system-design/fundamentals/availability
+  refs:
+    - title: Google Cloud Service Health incident report, June 2025
+      url: https://status.cloud.google.com/incidents/ow5i3PPK96RduMcb1SsW
+  a: |-
+    **Short answer.** Take the policy service off the request path: each server decides from a snapshot of keys, quota and flags fetched every 30 s. During an outage each lookup has its own rule: known keys work for up to 24 hours and unknown keys are refused, each server spends only its share of an account's remaining quota, and flags keep their last values.
+
+    **What breaks first.** Assume 80 % of traffic is paid at USD 1 per 1,000 requests, and serving costs USD 0.2 per 1,000. Assume 2 % of requests, 400 a second, come from accounts over quota and normally get a 429 (too many requests). Assume 30 % of traffic uses a new geocoder whose flag has been on for 9 months, while the code default is still off and the old geocoder is gone. The outage is 40 × 60 = 2,400 s.
+
+    - **Everything closed.** 16,000 × 2,400 = 38.4 million paid requests refused, USD 38,400, plus every free user.
+    - **Auth open.** Any made-up key works for 40 minutes; the cost has no bound.
+    - **Quota open.** 400 × 2,400 = 960,000 extra requests, about USD 192 to serve.
+    - **Flags to the code default.** 30 % × 20,000 = 6,000 requests a second go to a geocoder that no longer exists.
+
+    So auth wants closed, quota wants open, and flags want neither.
+
+    **Root cause.** Three synchronous lookups make the policy service part of every request: its outage and its slowness become the API's. The failure rule was set once per client library instead of per lookup. The flag default in code drifted: right on launch day, wrong 9 months later.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Per-lookup rule on live calls | 50 ms timeout per lookup; then auth closed, quota open, flags to the code default. | Auth closed still turns the outage into a full API outage: USD 38,400. The stale code default breaks 30 % of traffic. A slow service adds up to 3 × 50 = 150 ms to every request. |
+    | Local snapshot | Every 30 s each server fetches changes to all keys, each account's remaining quota and all flag rules, then decides with no network call. | Assume 200,000 keys at 100 bytes: 20 MB per server, and 100 × 20 MB every 30 s is 67 MB a second if sent whole, so send changes only. On a normal day a revoked key works up to 30 s longer and a new key waits up to 30 s. |
+
+    **What I would pick.** The snapshot, with a stale rule per lookup. Auth: accept snapshot keys for up to 24 hours, refuse newer ones. Quota: an account with 10,000 requests left gives each of the 100 servers 100; a server that spends its share refuses, so nothing is overspent, though uneven traffic can refuse an account early. Flags: last known values; the code default applies only to a server that starts with no snapshot. It gives up 30 s of revocation delay.
+
+    **How you would see it in production.** Snapshot age per server, normally under 30 s. Alert when it passes 120 s on more than 10 % of servers for 2 minutes. Page: "policy snapshot 6 min old on 64 of 100 api servers; serving on last known good; new keys and revocations not applied".
+
+    **What sets a senior answer apart.** Writes the failure rule and its cost next to each lookup. Fails the build when a flag has been at 100 % for 30 days and its code default disagrees. Notes that at least one cloud provider's postmortem commits to letting a quota check fail open where needed.
+
+    **Watch out for.** Caching only recent answers. An account not seen in the last few minutes has no cached answer and fails as before.
+
+# --- database-under-pressure --- (baseline: scenario answers only; follow-ups come in the depth pass)
+- id: scale-pooler-one-tenant-takes-every-connection
+  q: "An expense SaaS with 10,000 tenants runs 400 app instances, each with a pool of 50, against a database that accepts 5,000 connections, so a pooler in front shares 200. On the first of the month one tenant's 120 finance users export year reports, and every tenant's pages time out. Explain and fix."
+  level: Senior
+  category: system-design-deep-dives
+  subcategory: database-under-pressure
+  topics:
+    - /system-design/patterns/bulkheads-and-cell-architecture
+    - /system-design/databases/relational-databases
+    - /system-design/fundamentals/capacity-planning
+  refs:
+    - title: GitHub availability report, October 2026
+      url: https://github.blog/news-insights/company-news/github-availability-report-october-2026/
+    - title: PgBouncer features
+      url: https://www.pgbouncer.org/features.html
+  a: |-
+    **Short answer.** Split the pooler's 200 server connections by database role: 160 for pages with a 2 s statement timeout, 40 for reports with a 120 s one. Run exports as background jobs, at most 4 per tenant.
+
+    **What breaks first.** Assume pages run 6,000 transactions a second at 10 ms each, so 6,000 × 0.01 = 60 server connections are busy, and a page fails after 2 s. Assume a report query runs 90 s, the app gives up after 30 s, the user clicks again, and the abandoned query keeps running. The 120 users make their first click spread over the first 60 s.
+
+    The pooler exists because 400 × 50 = 20,000 client connections cannot fit under 5,000; it lends each transaction one of 200 server connections. Free when exports start (t = 0): 200 − 60 = 140.
+
+    - **t = 0 to 30 s.** First clicks arrive 2 a second: 60 report queries hold connections.
+    - **t = 30 to 50 s.** Re-clicks add 2 a second: 60 + 4 × 20 = 140, and no report has finished. The pool is full; each connection a page frees may go to a report, for 90 s.
+    - **t = 60 s.** Reports hold about 180. Pages finish 20 ÷ 0.01 = 2,000 a second against 6,000 arriving, so the pooler queue grows 4,000 a second and every tenant's pages time out. Later each user has 90 ÷ 30 = 3 queries in flight: 360 wanted against 200.
+
+    **Root cause.** The pooler turned 400 private pools into one shared queue of 200: a slow query from any tenant now spends a shared resource, and pool exhaustion is the first symptom for everyone. Abandoned queries make it worse: the client stopped waiting; the database did not.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Split pools, cap per tenant, timeout per role | Pages use one role with 160 connections and a 2 s statement timeout. Exports run as jobs under a report role with 40 connections and a 120 s timeout. The job queue runs at most 4 per tenant. | This tenant's 120 exports take 30 rounds × 90 s = 45 minutes. 40 slots give 40 ÷ 90 × 3,600 = 1,600 reports an hour in all. Two pools to size. |
+    | Reports on a read replica | A replica with its own pooler takes every export. | A whole database to run; reports a few seconds stale. With no cap, one tenant still starves every other tenant's reports there. |
+
+    **What I would pick.** The split with a per-tenant cap. Pages keep 160 connections against 60 needed. Move reports to a replica when 1,600 an hour is not enough, keeping the cap. Gives up instant exports.
+
+    At least one relational database documents that a server-wide statement timeout is not recommended because it hits every session; set it per role. At least one pooler documents transaction pooling, which lends a server connection for one transaction only, so session settings and session locks do not carry over.
+
+    **How you would see it in production.** Alert when pooler client wait p99 is over 500 ms for 1 minute, or any tenant holds over 20 % of server connections for 2 minutes. A normal day has 60 of 200 busy, spread over thousands of tenants. Page: "pooler: tenant 4411 holds 140 of 200 server connections, client wait 3.2 s".
+
+    **What sets a senior answer apart.** Uses Little's law (busy = rate × hold time): 60 connections do the work. Tags each query with its tenant, since the pooler hides the client.
+
+    **Watch out for.** Raising the pooler to 1,000 server connections. Assume the database has 32 cores: 200 active queries is already six per core. The reports would take 360, and 1,000 active queries slow every query on the machine.
+
+- id: scale-schema-change-waits-and-blocks-every-query
+  q: "A clinic-booking app sends 3,000 queries a second to its appointments table from 40 instances with 20 connections each. At 10:00 a migration adds a nullable column, a change the database makes in milliseconds. The whole API, logins included, is down until 10:04. Walk through why, and make the next migration safe."
+  level: Senior
+  category: system-design-deep-dives
+  subcategory: database-under-pressure
+  topics:
+    - /system-design/patterns/online-migrations
+    - /system-design/patterns/concurrency-and-locking
+    - /system-design/databases/relational-databases
+  refs:
+    - title: "Zero-downtime Postgres migrations, the hard parts (GoCardless)"
+      url: https://gocardless.com/blog/zero-downtime-postgres-migrations-the-hard-parts/
+    - title: PostgreSQL client connection defaults
+      url: https://www.postgresql.org/docs/current/runtime-config-client.html
+  a: |-
+    **Short answer.** The column change waited for its lock behind a long analyst query, and every later query on the table queued behind the change. Run schema changes with a 100 ms lock timeout and jittered retries, and keep long queries off the primary with a statement timeout per role.
+
+    **What breaks first.** Assume an analyst started a 6-minute report on appointments at 09:58, on the primary. Assume queries take 4 ms, so 3,000 × 0.004 = 12 connections serve appointments, and 2,000 queries a second to other tables use 8 more. Assume the app waits 5 s for a pool connection. The fleet holds 40 × 20 = 800 connections, 780 of them free.
+
+    - **09:58.** The analyst query takes a shared lock, which reads and writes do not conflict with.
+    - **10:00:00.** The migration asks for an exclusive lock and waits. Each new query on appointments, even a plain read, conflicts with that waiting request and queues behind it, holding its connection.
+    - **10:00:00.26.** 780 ÷ 3,000 = 0.26 s and the pools are full. Per instance, 75 queries a second meet 20 connections.
+    - **10:00:05.** Logins and clinic pages, which never touch appointments, have waited 5 s for a connection and fail.
+    - **10:04.** The analyst query ends, the change runs in milliseconds, and the queue drains.
+
+    **Root cause.** Lock requests wait in arrival order. A waiting request blocks every later request that conflicts with it; at least one engineering team's write-up reports exactly this. The change was instant once it had the lock; getting it took 4 minutes. The shared pool spread the stall to every endpoint.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Short lock timeout, retry | Lock timeout 100 ms. While the change waits, 3,000 × 0.1 = 300 queries queue fleet-wide, 7.5 per instance of 20. On timeout it retries after a random 10 to 30 s, up to 30 times. | Each failed try delays about 300 queries by up to 100 ms. A table that always has a long reader never gets its change. Suits only changes that hold the lock briefly. |
+    | Cancel blockers, then wait | The tool cancels sessions holding locks on the table, then runs the change with no timeout. | Kills real work, which may restart. A new long query can start between the cancel and the change, and the wait is unbounded again. |
+
+    **What I would pick.** The lock timeout. It bounds the damage whatever is running: queued queries = rate × timeout, well under each pool. At least one relational database documents that this timeout fires only while waiting for a lock, so it never cuts a change that has started. Add a 60 s statement timeout for analyst roles on the primary (better, send analysts to a replica), and a pre-flight check that will not start while a transaction older than 30 s touches the table. Gives up a known finish time.
+
+    **How you would see it in production.** Alert when an exclusive lock request has waited over 1 s (normal: under 100 ms), or the oldest open transaction on the primary passes 5 minutes. It fires 4 s before logins start failing. Page: "DDL on appointments waiting 1 s, 780 queries behind it; blocker: analyst session, running 2 min".
+
+    **What sets a senior answer apart.** Sizes the timeout from the pool instead of picking "a few seconds": 2 s would queue 6,000 queries, 150 per instance, and repeat the outage on every try. Notes an idle open transaction blocks the same way as a running query.
+
+    **Watch out for.** "Run migrations at night." The 6-minute query may run at night too. At an assumed 300 queries a second, the pools still fill in 780 ÷ 300 = 2.6 s.
+
+- id: scale-query-plan-flips-at-120-million-rows
+  q: "A parcel-tracking API runs a '50 oldest open parcels for this depot' query 400 times a second; it takes 3 ms. On Tuesday, with no deploy, the table passes 120 million rows, database CPU jumps from 35 to 100 percent and that query takes over a second. Explain it, fix it, and say how you would know within minutes."
+  level: Senior
+  category: system-design-deep-dives
+  subcategory: database-under-pressure
+  topics:
+    - /system-design/databases/relational-databases
+    - /system-design/databases/b-trees
+  refs:
+    - title: Delayed start compute operations, triggering event (Neon)
+      url: https://neon.com/blog/delayed-start-compute-operations-triggering-event
+    - title: Troubleshoot query plan regressions (CockroachDB docs)
+      url: https://www.cockroachlabs.com/docs/dev/troubleshoot-query-plan-regressions
+  a: |-
+    **Short answer.** The planner switched plans as the table grew: it now walks the created_at index from the oldest parcel and filters, reading mostly closed parcels. Add an index on depot, status and created_at so one plan is clearly cheapest, put a 1 s statement timeout on the API role, and track plan id and rows read for every query fingerprint.
+
+    **What breaks first.** Assume 32 cores, 600 depots and 1 % of parcels open, so 1.2 million open parcels, about 2,000 per depot. The old plan read a depot's 2,000 open rows by an index on depot and status, then sorted them: 3 ms of CPU, so 400 × 0.003 = 1.2 cores. Normal load is 35 % of 32 = 11.2 cores. Assume the new plan reads about 500,000 rows and uses 150 ms of CPU per call on an idle machine.
+
+    The query now wants 400 × 0.15 = 60 cores against 32. CPU hits 100 % within seconds, every query on the database waits for a core, calls stretch past a second, and connections pile up in every app pool. One query changed; the database is down for everyone.
+
+    **Root cause.** A cost-based planner picks the plan with the lowest estimated cost, and the estimates come from statistics built on a sample of rows. The new plan walks parcels in created_at order and stops after 50 matches. That looks cheap if open parcels are spread evenly through time. They are not: they are the newest 1 %, so the walk reads through years of closed parcels first. As the counts grew, the estimates crossed the line where this plan looked cheaper. No code changed, so no deploy check could catch it. At least one published postmortem reports the same pattern: a plan using a worse index saturated CPU, and refreshing statistics brought the old plan back.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Index that matches filter and order | Index on depot, status and created_at: the query reads 50 entries in order and stops. | Assume 40 bytes per entry: 120 million × 40 = 4.8 GB. One more index write on every insert and status change. Hours to build online. Still a planner choice, not a promise. |
+    | Pin the plan | A hint or stored plan forces the old index. | Needs engine or extension support. Never adapts when data shifts. Hides the next flip instead of showing it. |
+
+    **What I would pick.** The matching index. The good plan then reads 50 entries and every other plan reads thousands, so no plausible estimate error flips it back. During the incident, refresh statistics, then set a 1 s statement timeout on the API role so a bad plan fails fast instead of taking 60 cores. That one screen errors for a while; the rest of the product recovers. Gives up 4.8 GB and some write cost.
+
+    **How you would see it in production.** Record, per query fingerprint, the plan id and rows read per call. At least one distributed database documents listing every distinct plan used for a fingerprint in a time window, with its statistics; elsewhere, sample the plans of slow calls. Alert when rows read per call is 10 times its 7-day median for 5 minutes, or a new plan id appears with mean latency 5 times baseline. A normal day moves rows read by under 2 times. Page: "depot_oldest_open: new plan, 500,000 rows read per call (median 2,000), 85 % of database time".
+
+    **What sets a senior answer apart.** Treats a plan change as an event to detect, not only an incident to fix. Explains why staging missed it: smaller tables, different statistics.
+
+    **Watch out for.** Adding CPU. At 64 cores, the bad plan's 60 plus the other 10 is 70 cores: still short.
+
+- id: scale-cleanup-falls-behind-transaction-id-limit
+  q: "An IoT platform stores readings in one 8 TB relational table. Write transactions grew from 2,000 to 9,000 a second this quarter. The table's oldest unfrozen transaction id is 1.4 billion transactions old. A cleanup pass started 24 hours ago and has read 1 of its 5 TB. Is this an outage, when, and what do you do?"
+  level: Senior
+  category: system-design-deep-dives
+  subcategory: database-under-pressure
+  topics:
+    - /system-design/fundamentals/capacity-planning
+    - /system-design/databases/relational-databases
+  refs:
+    - title: Transaction ID wraparound in Postgres (Sentry)
+      url: https://blog.sentry.io/transaction-id-wraparound-in-postgres/
+    - title: PostgreSQL routine vacuuming
+      url: https://www.postgresql.org/docs/current/routine-vacuuming.html
+  a: |-
+    **Short answer.** Yes: writes stop in about 22 hours, and the pass needs about 96 more. Today, run the pass unthrottled and batch 100 readings per transaction. This quarter, partition the table by day so a pass reads days of data, not terabytes.
+
+    **What breaks first.** Some engines keep old row versions and number transactions with a 32-bit counter. A cleanup pass (vacuum) "freezes" old rows so their ids can be reused. The table's age is how many transactions ago its oldest unfrozen id was, and it falls only when a full pass finishes. Assume about 2.1 billion of age is allowed before the engine stops taking writes; at least one relational database documents refusing new transaction ids once fewer than three million remain.
+
+    - **Ids left.** 2.1 B − 1.4 B = 700 million. At 9,000 a second: 700,000,000 ÷ 9,000 = 77,800 s, about 21.6 hours.
+    - **Pass speed.** 1 TB in 24 hours = 1,000,000 MB ÷ 86,400 s = 11.6 MB/s. The other 4 TB take 4,000,000 ÷ 11.6 = 345,000 s, about 96 hours.
+
+    The pass loses by about 74 hours. After that the table takes no writes until a pass completes.
+
+    **Root cause.** Cleanup is a capacity item with a rate, and nobody sized it. Assume a pass should start at age 200 million and finish before a safe line of 1.1 billion. At 2,000 transactions a second that window was 900 M ÷ 2,000 = 450,000 s, 5.2 days, so 5 TB needed 5,000,000 ÷ 450,000 = 11.1 MB/s: just under what it got. At 9,000 the window is 100,000 s, 27.8 hours, and needs 50 MB/s. Traffic grew 4.5 times; the cleanup throttle did not.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Batch writes, faster cleanup | Writers insert 100 readings per transaction: 90 transactions a second, so 700 M ids last about 90 days. Cleanup gets an assumed 150 MB/s of disk: 4 TB in 7.4 hours, or 9.3 hours if a restarted pass rereads all 5 TB. | Batching holds a reading up to 1 s and loses the buffer on a crash unless devices resend. Cleanup takes disk from queries. The need grows with table and traffic. |
+    | Partition by day | Each day is its own partition. Closed days are frozen once and never touched; expired days are dropped, not deleted row by row. A pass reads only recent days. | Moving 8 TB takes weeks. Queries without a time range read every partition. Unique keys must include the day. |
+
+    **What I would pick.** Batching and faster cleanup today: both fit inside 21.6 hours, 9.3 hours at worst. Partitioning this quarter, because the first fix only buys time while the table grows. First check that no forgotten open transaction holds back what the pass may freeze; if one does, the pass finishes and the age barely drops. Gives up some write latency and weeks of migration work.
+
+    **How you would see it in production.** Hours to write stop = (2.1 B − age) ÷ id rate. Hours the pass still needs = bytes left ÷ measured pass speed. Page when the first is under 1.5 times the second, or at age 1.5 billion. Today: 21.6 against 1.5 × 96 = 144, so it fires. On the old traffic a pass took 5 TB ÷ 11.6 MB/s = 120 hours, and t hours in the check compares 264 − t with 1.5 × (120 − t): it never fires.
+
+    **What sets a senior answer apart.** Turns cleanup into a required rate that grows with write rate and table size. Notes the age burns one id per write transaction, so batching is a lever.
+
+    **Watch out for.** Failing over to a replica. Assume physical replication: the replica carries the same ids, so the age is unchanged.
+
+- id: scale-backfill-outruns-replica-apply-at-peak
+  q: "A ride app backfills a new column across 1.2 billion trip rows at a fixed 20,000 rows a second, starting at 02:00. Replica lag stays under a second all night. At 08:00 live writes rise to 8,000 a second, and by 08:30 riders' trip history is minutes stale and the primary is overloaded. Explain and fix the backfill."
+  level: Mid
+  category: system-design-deep-dives
+  subcategory: database-under-pressure
+  topics:
+    - /system-design/databases/single-leader-replication
+    - /system-design/patterns/online-migrations
+    - /system-design/patterns/back-pressure
+  refs:
+    - title: gh-ost throttle documentation
+      url: https://github.com/github/gh-ost/blob/master/doc/throttle.md
+    - title: GitHub availability report, May 2026
+      url: https://github.blog/2026-06-11-github-availability-report-may-2026/
+  a: |-
+    **Short answer.** Each replica applies changes at a fixed maximum rate, and backfill plus live writes passed it at 08:00. Make the backfill copy in batches of 1,000 rows and pause whenever any replica lags more than 1 s, or the primary is busy.
+
+    **What breaks first.** Assume each replica applies at most 25,000 row changes a second, and live writes are 3,000 a second at night. Assume three asynchronous replicas serve 30,000 reads a second, the router drops a replica that lags over 30 s, and the primary is sized for its writes plus 10,000 reads a second.
+
+    - **Night.** 20,000 + 3,000 = 23,000 against 25,000: lag stays near zero.
+    - **08:00.** 20,000 + 8,000 = 28,000. Each replica falls behind by 3,000 changes a second. Lag in time = backlog ÷ apply rate, so it grows 3,000 ÷ 25,000 = 0.12 s every second.
+    - **08:04.** Lag passes 30 s after 30 ÷ 0.12 = 250 s. The router drops all three replicas together, since they lag alike. The primary gets 30,000 reads a second against room for 10,000: slow pages and errors.
+    - **08:30.** Backlog 3,000 × 1,800 = 5.4 million changes, 5.4 M ÷ 25,000 = 216 s behind. A rider who just finished a trip does not see it.
+    - **Stopping.** The backlog drains at 25,000 − 8,000 = 17,000 a second: 5.4 M ÷ 17,000 = 318 s, over 5 minutes more.
+
+    **Root cause.** The rate was chosen at night with no feedback. The narrowest link is replica apply, and its spare room shrinks as live writes grow. The router's lag check then turned stale reads into an overloaded primary.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Lag-driven throttle | Before each 1,000-row batch, read lag on every replica from a heartbeat row the primary writes every 100 ms. Pause above 1 s, resume below 0.5 s. Also pause when primary connections pass 70 %. Keeping 20 % of apply free, the room is 0.8 × 25,000 − 8,000 = 12,000 a second by day and 17,000 at night. | No known end time: 1.2 billion rows take 19.6 to 27.8 hours of running. Every replica must be in the check, and a broken one stalls the job until someone removes it on purpose. |
+    | Fixed rate in a night window | Run 20,000 a second from 00:00 to 06:00 only, and resume by row id. | 1.2 B ÷ 20,000 = 60,000 s, 16.7 hours, so three nights. No feedback: a night spike or a slower replica still lags. |
+
+    **What I would pick.** The lag throttle. It reacts to load nobody predicted, and lag is what users feel. At least one migration tool documents both parts: it throttles when any replica it watches lags beyond a set maximum, and while throttled it stops copying rows entirely, so its load really disappears. Gives up a known end time.
+
+    Each batch sets the new column only where it is still empty, by primary key range, and records the last id, so the job can stop at any moment and resume.
+
+    **How you would see it in production.** Alert when the highest replica lag, from the heartbeat, is over 10 s for 1 minute; a normal day stays under 1 s. Page: "replica r2 lag 12 s, rising 7 s a minute; backfill trips_fare_currency running at 20,000 rows/s". Also alert when a backfill stays paused over an hour.
+
+    **What sets a senior answer apart.** Measures lag with a heartbeat, which shows what readers see end to end. Counts the drain time after stopping. Adds primary connection use as a second brake, since a copy can also crowd out live traffic at peak.
+
+    **Watch out for.** Throttling on primary CPU only. The primary was fine at 08:00; the replicas were the narrow link.
