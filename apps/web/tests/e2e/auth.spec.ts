@@ -185,6 +185,13 @@ test.describe("sign-in with the database @core", () => {
     await expect(box).not.toBeChecked();
     await expect(button).toBeDisabled();
     await expect(page.getByText(/Under 13\? Ask a parent or guardian/)).toBeVisible();
+    // T-047: continuing means agreeing to the Terms (logged as `terms` and `privacy` when the account is created).
+    const statement = page.getByTestId("signup-terms");
+    await expect(statement).toHaveText(
+      "By continuing, you agree to our Terms of Service and confirm you've read our Privacy Policy."
+    );
+    await expect(statement.getByRole("link", { name: "Terms of Service" })).toHaveAttribute("href", "/legal/terms");
+    await expect(statement.getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "/legal/privacy");
 
     if (process.env.GOOGLE_CLIENT_ID) {
       // Never reach Google itself: capture the redirect instead.

@@ -1,9 +1,10 @@
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { consentLog, session } from "@/server/db/schema";
+import { consentLog, session, user } from "@/server/db/schema";
 import { testDatabaseAvailable } from "@/server/db/testing";
 import { CONSENT_VERSIONS } from "@/server/db/consent";
 import { testUserEmail } from "@/server/db/test-users";
+import { ageCookieName } from "./age-consent";
 import { authConfig } from "./config";
 import { call, cookieHeader, setupAuthTestEnv, TEST_KEY, testLoginAs } from "./test-helpers";
 import { TEST_LOGIN_HEADER } from "./test-login";
@@ -149,6 +150,36 @@ describe.skipIf(!available)("auth (integration)", () => {
       .where(and(eq(consentLog.userId, userId), eq(consentLog.kind, "age_confirmation")));
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ textVersion: CONSENT_VERSIONS.age_confirmation, country: "IN" });
+  });
+
+  it("logs terms and privacy (T-047) when an account is created through the sign-in step, and only then", async () => {
+    const { createAuth } = await import("./server");
+    const after = createAuth(env.tdb.db).options.databaseHooks?.user?.create?.after;
+    expect(after).toBeTypeOf("function");
+    const newUser = async (email: string) =>
+      (await env.tdb.db.insert(user).values({ name: "New", email }).returning())[0];
+    const cookieName = ageCookieName(authConfig().secureCookies);
+    const ctx = (cookie: string | null) => ({
+      getCookie: (name: string) => (name === cookieName ? cookie : null),
+      headers: new Headers({ "cf-ipcountry": "DE" }),
+    });
+    const consentsOf = (id: string) =>
+      env.tdb.db.select().from(consentLog).where(eq(consentLog.userId, id)).orderBy(consentLog.kind);
+
+    const signedUp = await newUser("new-signup@example.com");
+    await after!(signedUp as never, ctx(CONSENT_VERSIONS.age_confirmation) as never);
+    await after!(signedUp as never, ctx(CONSENT_VERSIONS.age_confirmation) as never); // once per version
+    expect((await consentsOf(signedUp.id)).map((c) => [c.kind, c.textVersion, c.country])).toEqual([
+      ["terms", CONSENT_VERSIONS.signup_terms, "DE"],
+      ["privacy", CONSENT_VERSIONS.signup_privacy, "DE"],
+    ]);
+
+    // Not through /sign-in (no age cookie, or another version), or no request at all (seeding): nothing logged.
+    const other = await newUser("seeded@example.com");
+    await after!(other as never, ctx(null) as never);
+    await after!(other as never, ctx("age-1999-01") as never);
+    await after!(other as never, null as never);
+    expect(await consentsOf(other.id)).toEqual([]);
   });
 
   it("rejects an age confirmation that isn't exactly `true`", async () => {
