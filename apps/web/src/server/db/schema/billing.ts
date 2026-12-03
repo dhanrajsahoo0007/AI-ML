@@ -67,13 +67,14 @@ export const customer = pgTable(
   ]
 );
 
+// Subscriptions are billing records (privacy page §6: kept 8 years): account deletion sets `user_id` to NULL instead
+// of deleting the row (governance review A2), and the retention job deletes such orphaned rows 8 years after their
+// last change (features/jobs/retention.ts). Every reader must accept a NULL user.
 export const subscription = pgTable(
   "subscription",
   {
     id: id(),
-    userId: uuid("user_id")
-      .notNull()
-      .references(() => user.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => user.id, { onDelete: "set null" }),
     provider: billingProvider("provider").notNull(),
     providerSubscriptionId: text("provider_subscription_id").notNull(),
     plan: plan("plan").notNull(),
@@ -133,7 +134,8 @@ export const entitlement = pgTable(
 );
 
 // Payments keep revenue reporting intact after an account is deleted: `user_id` is set to NULL (anonymised)
-// instead of deleting the row. Invoices themselves live with the merchant of record.
+// instead of deleting the row; the retention job deletes a payment 8 years after its last change. Invoices
+// themselves live with the merchant of record.
 export const payment = pgTable(
   "payment",
   {

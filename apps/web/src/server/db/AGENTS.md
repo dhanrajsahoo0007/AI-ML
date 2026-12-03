@@ -49,8 +49,9 @@ Route handlers don't create handles themselves: `route()` (`apps/web/src/server/
 - IDs are UUIDv7 generated in the app (Postgres 17 has none built in), so inserts stay index-friendly.
 - Payment card data never touches this DB (the MoR stores it); keep PII minimal (email, name, avatar URL).
 - `audit_log` is append-only for `app_rw`. The `current_entitlement` view is what entitlement reads use.
-- Billing tables (`customer`, `subscription`, `entitlement`, `payment`, `fx_rate`, `webhook_event`) exist; the
-  logic that writes them is stream L's billing feature (not merged yet).
+- Billing tables (`customer`, `subscription`, `entitlement`, `payment`, `fx_rate`, `webhook_event`) are written by
+  `apps/web/src/features/billing/` (its `AGENTS.md`). `subscription.user_id` and `payment.user_id` are nullable: both
+  outlive a deleted account as billing records.
 - **Connection string:** `client.ts` registers Hyperdrive as the source once per isolate; each request reads
   `env.HYPERDRIVE.connectionString` (bindings are per request) and falls back to `DATABASE_URL` when the binding is
   absent (`next dev`, `next start`, CI, and every Worker until the owner creates the Hyperdrive configs; the

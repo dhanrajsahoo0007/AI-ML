@@ -234,10 +234,10 @@ export interface LiveSubscription {
 }
 
 /**
- * Cancels a live subscription with the payment provider before the account is deleted.
- * TODO(stream L, billing): register the provider-backed canceller (`PaymentProvider.cancel(subId)`, plan §9.3)
- * with setSubscriptionCanceller. Until then a live subscription blocks deletion, so nobody is deleted while
- * still being charged.
+ * Cancels a live subscription with the payment provider before the account is deleted. The billing feature
+ * registers the provider-backed one (features/billing/register.ts, loaded with the billing index, which the account
+ * deletion route imports). Where none is registered (no provider configured), a live subscription blocks deletion,
+ * so nobody is deleted while still being charged.
  */
 export type SubscriptionCanceller = (sub: LiveSubscription) => Promise<void>;
 
@@ -256,8 +256,9 @@ const WITHDRAWN = "withdrawn";
 
 /**
  * Deletes the user. Most user-owned rows go with it (ON DELETE CASCADE): sessions, accounts, progress, bookmarks,
- * practice data, subscriptions, entitlement, customers. Payments stay for revenue reporting with `user_id` set to
- * NULL. T-045, privacy page §6: consent records and the newsletter suppression record stay without the identity:
+ * practice data, entitlement, customers. Payments and subscriptions stay as billing records (8 years, privacy page
+ * §6) with `user_id` set to NULL; the subscriptions just cancelled at the provider are marked cancelled first, and
+ * open refund or withdrawal requests are closed, so their 3-year retention starts. T-045, privacy page §6: consent records and the newsletter suppression record stay without the identity:
  * the address is replaced by its keyed hash (server/db/email-hash.ts), linked newsletter subscriptions are
  * unsubscribed (a withdrawal row is logged) and their Resend contact is queued for deletion, and the FKs set
  * `user_id` to NULL. The retention job (features/jobs/retention.ts) deletes the consent rows 3 years later. The
@@ -326,15 +327,38 @@ export async function deleteAccount(
       // The Resend contact (if it was ever pushed) is deleted by the list sync.
       await queueSync(tx, sub.id, now);
     }
+    // The live subscriptions were cancelled at the provider above (immediately): record it, so the orphaned rows
+    // are not live (reconciliation and the provider's own webhook can no longer reach them through a user).
+    if (live.length) {
+      await tx
+        .update(subscription)
+        .set({ status: "cancelled", providerCancelledAt: now, updatedAt: now })
+        .where(
+          inArray(
+            subscription.id,
+            live.map((s) => s.id)
+          )
+        );
+    }
     // Refund and withdrawal requests stay for the record (T-044, like payments): user_id goes NULL with the user
-    // row; the free-text note goes now, since it may hold personal data.
+    // row; the free-text note goes now, since it may hold personal data. A request still open is closed now: nobody
+    // can be answered any more, and its 3-year retention counts from closed_at (an open row would be kept for ever).
     await tx.update(refundRequest).set({ note: null }).where(eq(refundRequest.userId, userId));
+    const closedRequests = await tx
+      .update(refundRequest)
+      .set({ status: "closed", closedAt: now })
+      .where(and(eq(refundRequest.userId, userId), eq(refundRequest.status, "open")))
+      .returning({ id: refundRequest.id });
     await tx.delete(user).where(eq(user.id, userId));
     await tx.insert(auditLog).values({
       actor: userId,
       action: "account.delete",
       target: `user:${userId}`,
-      meta: { cancelledSubscriptions: live.length, newsletterAnonymised: linked.length },
+      meta: {
+        cancelledSubscriptions: live.length,
+        newsletterAnonymised: linked.length,
+        refundRequestsClosed: closedRequests.length,
+      },
     });
   });
   return { cancelled: live.length };

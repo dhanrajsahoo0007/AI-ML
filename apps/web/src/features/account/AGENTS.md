@@ -27,7 +27,9 @@ rate limit, and require `isFreshSession()` (signed in within 10 minutes), else 4
 - **Every query is filtered by the signed-in user's id**; nothing else is ever selected. Keep it that way: no admin
   or cross-user reads here.
 - Deletion relies on `ON DELETE CASCADE` for sessions, accounts, progress, bookmarks, practice ratings and stories,
-  subscriptions, entitlement and customers; `payment` rows stay for revenue reporting with `user_id` set to NULL.
+  entitlement and customers. `payment` and `subscription` rows are billing records (privacy page §6: 8 years) and
+  stay with `user_id` set to NULL; the live subscriptions cancelled at the provider are marked `cancelled` first.
+  The retention job deletes them 8 years after their last change.
   A new user-owned table needs a cascade (or an explicit delete) and a line in the export.
 - **Consent and newsletter suppression outlive the account without the identity** (T-045, privacy page §6): before
   the user row goes, `consent_log` rows get `subject_hash` (HMAC of the email, `apps/web/src/server/db/email-hash.ts`)
@@ -37,11 +39,13 @@ rate limit, and require `isFreshSession()` (signed in within 10 minutes), else 4
   always delete through `deleteAccount`. The retention job deletes the consent rows 3 years later.
 - The export includes the newsletter consents of linked subscriptions as well as the account's own, and the
   account's refund and withdrawal requests (`billing.refundRequests`).
-- **Refund requests outlive the account without the identity** (T-044): `deleteAccount` clears `refund_request.note`,
-  then the FK sets `user_id` to NULL; the retention job deletes the row 3 years after it was closed.
+- **Refund requests outlive the account without the identity** (T-044): `deleteAccount` clears `refund_request.note`
+  and closes a request still open (so its retention starts), then the FK sets `user_id` to NULL; the retention job
+  deletes the row 3 years after it was closed.
 - The deletion itself is written to `audit_log` without personal data.
-- **Live subscriptions block deletion** until billing registers a canceller with `setSubscriptionCanceller`
-  (stream L), so nobody is deleted while still being charged.
+- **Live subscriptions are cancelled at the provider first** by the canceller billing registers with
+  `setSubscriptionCanceller` (`apps/web/src/features/billing/register.ts`); without a configured provider it refuses,
+  so a live subscription blocks deletion and nobody is deleted while still being charged.
 - Delete needs the typed confirmation body `{ confirm: "DELETE" }`; the auth cookies are cleared on success.
 - These pages are dynamic and the only non-API code allowed to touch the database (golden rule 1).
 

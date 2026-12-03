@@ -4,8 +4,10 @@ import {
   consentLog,
   newsletterEvent,
   newsletterSubscriber,
+  payment,
   refundRequest,
   session,
+  subscription,
   verification,
   webhookEvent,
 } from "../../server/db/schema";
@@ -31,6 +33,11 @@ export const RETENTION = {
   consentAfterDeletionDays: 3 * 365,
   /** Refund and withdrawal requests (T-044), counted from when the request was closed. Open requests are kept. */
   refundRequestAfterCloseDays: 3 * 365,
+  /**
+   * Subscription and transaction records (tax and accounting law): a payment, and a subscription whose account was
+   * deleted, 8 years (with their two leap days) after the row last changed. A live account's subscriptions stay.
+   */
+  billingRecordDays: 8 * 365 + 2,
 } as const;
 
 const ago = (now: Date, days: number) => new Date(now.getTime() - days * DAY);
@@ -45,6 +52,8 @@ interface RetentionReport {
   newsletterEvents: number;
   consentRecords: number;
   refundRequests: number;
+  payments: number;
+  orphanedSubscriptions: number;
 }
 
 export async function runRetention(db: Db, now: Date = new Date()): Promise<RetentionReport> {
@@ -108,6 +117,17 @@ export async function runRetention(db: Db, now: Date = new Date()): Promise<Rete
       .returning({ id: refundRequest.id })
   );
 
+  const billingCutoff = ago(now, RETENTION.billingRecordDays);
+  const payments = count(
+    await db.delete(payment).where(lt(payment.updatedAt, billingCutoff)).returning({ id: payment.id })
+  );
+  const orphanedSubscriptions = count(
+    await db
+      .delete(subscription)
+      .where(and(isNull(subscription.userId), lt(subscription.updatedAt, billingCutoff)))
+      .returning({ id: subscription.id })
+  );
+
   return {
     expiredSessions,
     expiredVerifications,
@@ -118,5 +138,7 @@ export async function runRetention(db: Db, now: Date = new Date()): Promise<Rete
     newsletterEvents,
     consentRecords,
     refundRequests,
+    payments,
+    orphanedSubscriptions,
   };
 }

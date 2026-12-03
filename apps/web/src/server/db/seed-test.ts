@@ -52,6 +52,14 @@ export async function seedTestUsers(
     await tx.delete(payment).where(inArray(payment.userId, userIds));
     await tx.delete(refundRequest).where(inArray(refundRequest.userId, userIds));
     await tx.delete(subscription).where(inArray(subscription.userId, userIds));
+    // A seeded user deleted earlier leaves its subscription behind without a user (billing records outlive the
+    // account): drop it by its seeded provider id, or re-seeding would collide with it.
+    await tx.delete(subscription).where(
+      inArray(
+        subscription.providerSubscriptionId,
+        keys.map((key) => `sub_test_${key}`)
+      )
+    );
     await tx.delete(customer).where(inArray(customer.userId, userIds));
     await tx.delete(progress).where(inArray(progress.userId, userIds));
     await tx.delete(bookmark).where(inArray(bookmark.userId, userIds));

@@ -138,13 +138,20 @@ describe.skipIf(!available)("refund requests (integration)", () => {
     expect(row.status).toBe("open");
   });
 
-  it("account deletion keeps the request without the user reference or the note", async () => {
+  it("account deletion keeps the request without the user reference or the note, and closes it", async () => {
     const userId = env.ids.on_hold;
     const subId = await subscribe(userId);
     const created = await createRefundRequest(db, { userId, kind: "other", note: "my phone is 555-0100" });
     await db.update(subscription).set({ status: "cancelled" }).where(eq(subscription.providerSubscriptionId, subId));
     await deleteAccount(db, userId, { hashSecret: "vitest-privacy-hash-secret-0123456789abcdef" });
     const [row] = await db.select().from(refundRequest).where(eq(refundRequest.id, created.id));
-    expect(row).toMatchObject({ userId: null, note: null, kind: "other", status: "open" });
+    // Closed at deletion (governance review A2), so the 3-year retention after closing applies to it.
+    expect(row).toMatchObject({
+      userId: null,
+      note: null,
+      kind: "other",
+      status: "closed",
+      closedAt: expect.any(Date),
+    });
   });
 });
