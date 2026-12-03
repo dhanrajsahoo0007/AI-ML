@@ -41,6 +41,9 @@ interface CloudflareEnv {
   RL_VITALS?: WorkersRateLimitBinding;
   /** Secret: Resend API key; the email queue consumer reads it from the Worker env (src/features/email/). */
   RESEND_API_KEY?: string;
+  /** Vars: the Resend segments Broadcasts go to; the newsletter list sync (scheduled jobs) keeps them filled. */
+  RESEND_SEGMENT_ID?: string;
+  RESEND_PRO_SEGMENT_ID?: string;
   /** Queue producer for transactional email (src/features/email/queue.ts, wrangler.jsonc `queues`). Absent until
    *  the TODO(account) queues block is uncommented; enqueueEmail() then sends inline. Optional on purpose. */
   EMAIL_QUEUE?: Queue;

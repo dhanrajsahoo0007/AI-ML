@@ -7,7 +7,14 @@ import type { PaymentProvider } from "../billing/port";
 import { providerFor } from "../billing/provider";
 import { reconcile } from "../billing/reconcile";
 import { sendRenewalReminders } from "../billing/reminders";
-import { emailSenderFor, type EmailQueueProducer, type EmailSender } from "../email";
+import { contactsFor, emailSenderFor, type ContactsPort, type EmailQueueProducer, type EmailSender } from "../email";
+import {
+  failingSyncCount,
+  processNewsletterSync,
+  reconcileSegments,
+  segmentsFrom,
+  type Segments,
+} from "../newsletter/list-sync";
 
 // Scheduled jobs (T-042): the Worker's scheduled() handler (apps/web/worker.mjs, wiring only) calls
 // handleScheduled(), which maps the Cron Trigger that fired (wrangler.jsonc `triggers.crons`, per environment) to
@@ -28,9 +35,11 @@ import { emailSenderFor, type EmailQueueProducer, type EmailSender } from "../em
 
 /** The Cron Triggers, UTC. Keep in sync with `triggers.crons` in wrangler.jsonc (tests/unit/wrangler-config.test.ts). */
 export const CRON = {
-  /** Retries that shouldn't wait a day: cancellations at the provider after a refund (T-043). */
+  /** Retries that shouldn't wait a day: cancellations at the provider after a refund (T-043), and the
+   *  newsletter list sync to Resend (T-041). */
   hourly: "7 * * * *",
-  /** Renewal reminders (7 days ahead, so one run a day covers each renewal once) and reconciliation. */
+  /** Renewal reminders (7 days ahead, so one run a day covers each renewal once), billing and newsletter
+   *  reconciliation. */
   daily: "30 4 * * *",
 } as const;
 
@@ -55,6 +64,8 @@ export interface JobContext {
   sender: () => EmailSender;
   queue: EmailQueueProducer | null;
   siteUrl: string;
+  /** Resend contacts and the Broadcast segments, or null without RESEND_API_KEY / RESEND_SEGMENT_ID. */
+  newsletter: { contacts: ContactsPort; segments: Segments } | null;
 }
 
 type JobResult = Record<string, unknown>;
@@ -79,14 +90,31 @@ export const JOBS = {
   "billing.renewal-reminders": async ({ db, sender, queue, siteUrl, now }) => ({
     ...(await sendRenewalReminders(db, sender(), { now, siteUrl, queue })),
   }),
+  "newsletter.sync": async ({ db, newsletter, now, log }) => {
+    if (!newsletter) return skipped("no_resend");
+    const report = await processNewsletterSync(db, newsletter.contacts, newsletter.segments, { now });
+    const failing = await failingSyncCount(db);
+    if (failing > 0) log("warn", "newsletter sync rows failing", { failing });
+    return { ...report, failing };
+  },
+  "newsletter.reconcile": async ({ db, newsletter, now }) =>
+    newsletter
+      ? { ...(await reconcileSegments(db, newsletter.contacts, newsletter.segments, now)) }
+      : skipped("no_resend"),
 } satisfies Record<string, Job>;
 
 export type JobName = keyof typeof JOBS;
 
 /** Which jobs each Cron Trigger runs, in order. */
 export const SCHEDULE: Record<(typeof CRON)[keyof typeof CRON], readonly JobName[]> = {
-  [CRON.hourly]: ["billing.cancellations"],
-  [CRON.daily]: ["billing.cancellations", "billing.reconcile", "billing.renewal-reminders"],
+  [CRON.hourly]: ["billing.cancellations", "newsletter.sync"],
+  [CRON.daily]: [
+    "billing.cancellations",
+    "billing.reconcile",
+    "billing.renewal-reminders",
+    "newsletter.reconcile",
+    "newsletter.sync",
+  ],
 };
 
 export class UnknownCronError extends Error {
@@ -155,6 +183,8 @@ const workerEnvSchema = z.object({
   DATABASE_URL: optional,
   BETTER_AUTH_URL: optional,
   RESEND_API_KEY: optional,
+  RESEND_SEGMENT_ID: optional,
+  RESEND_PRO_SEGMENT_ID: optional,
   BILLING_PRIMARY: z.enum(["dodo"]).catch("dodo"),
   DODO_API_KEY: optional,
   DODO_WEBHOOK_SECRET: optional,
@@ -190,6 +220,8 @@ export async function handleScheduled(
   }
   const handle = createDb({ connectionString, appEnv: parsed.APP_ENV, label: `cron:${controller.cron}` });
   let sender: EmailSender | undefined;
+  const contacts = contactsFor(parsed);
+  const segments = segmentsFrom(parsed);
   try {
     const outcomes = await runScheduled(controller.cron, {
       db: handle.db,
@@ -201,6 +233,7 @@ export async function handleScheduled(
       sender: () => (sender ??= emailSenderFor({ RESEND_API_KEY: parsed.RESEND_API_KEY }, parsed.APP_ENV)),
       queue: env.EMAIL_QUEUE ?? null,
       siteUrl: (parsed.BETTER_AUTH_URL ?? SITE_URL).replace(/\/$/, ""),
+      newsletter: contacts && segments ? { contacts, segments } : null,
     });
     log("info", "scheduled run done", { cron: controller.cron, jobs: outcomes.map((o) => `${o.job}:${o.status}`) });
   } finally {

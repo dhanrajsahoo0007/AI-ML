@@ -41,6 +41,17 @@ variant)` → SVG string, pure, runs in Node and the browser), `cover/social-car
   Confirmation and welcome are email jobs (`newsletter.confirm`, `newsletter.welcome`) sent with `enqueueEmail()`:
   on the email queue when the Worker has the binding, inline otherwise (`apps/web/src/features/email/AGENTS.md`).
 - `send/send-issue.ts` + `send/plan.ts`: the send script run by `.github/workflows/newsletter-send.yml`.
+  `send/broadcast-guard.ts`: `claimBroadcast()` (one `newsletter_broadcast` row per issue slug + audience, written
+  before Resend hears of it) and `describeDiff()` (the segment mismatch, addresses masked).
+- `list-sync.ts` (T-041, no `server-only`): keeps Resend's contacts and segments equal to the confirmed subscribers.
+  `queueSync()` (a `newsletter_sync` row, written by `store-postgres.ts` in the same transaction as confirm,
+  signed-in subscribe or link, unsubscribe, bounce, complaint), `processNewsletterSync()` (pushes each queued
+  subscriber's current state through the `ContactsPort` in `apps/web/src/features/email/contacts.ts`; failures keep
+  the row with a backoff), `segmentDiff()` / `inSync()`, `reconcileSegments()` (daily: queues drifted subscribers,
+  takes unknown contacts out of the segment), `segmentsFrom()`. `server.ts` `pushNewsletterSync()` is the best-effort
+  push right after the confirm, unsubscribe, account and webhook requests; the scheduled jobs
+  (`apps/web/src/features/jobs/scheduled.ts`: `newsletter.sync` hourly and daily, `newsletter.reconcile` daily)
+  retry the rest.
 - `kit/slides.ts` (pure: the carousel's slides, their HTML, the UTM-tagged URL and the suggested post) and
   `kit/build-kit.ts` (`npm run newsletter:kit -w web -- <slug>`: renders the LinkedIn kit with Playwright into
   `apps/web/.build/newsletter-kit/<slug>/`, owner-only output, never deployed). Figure slides use each figure's
@@ -53,6 +64,13 @@ variant)` → SVG string, pure, runs in Node and the browser), `cover/social-car
 Sign-up form → `POST /api/newsletter/subscribe` (zod, honeypot, 5/h/IP) → store `pending` → confirmation email with
 a 48 h `confirm` token → static confirm page posts the token on click → `active` → welcome email. Unsubscribe links
 carry a non-expiring `unsubscribe` token; mail providers POST `List-Unsubscribe=One-Click`.
+
+List sync (T-041): `active` (and every later change) → `newsletter_sync` row → contact upserted at Resend and put in
+`RESEND_SEGMENT_ID` (and `RESEND_PRO_SEGMENT_ID` while the linked account has Pro). Resend → us: the Broadcast's
+unsubscribe link sets the contact unsubscribed, and the `contact.updated` / `contact.deleted` webhook unsubscribes
+the subscriber here (with the withdrawal in `consent_log`); Resend never re-subscribes anyone. A broadcast flushes
+the queue, then aborts unless the segment equals the database (`segmentDiff`), and claims its
+`newsletter_broadcast` row first, so a re-run can't send the same issue twice.
 
 ## Invariants and gotchas
 
@@ -91,6 +109,9 @@ carry a non-expiring `unsubscribe` token; mail providers POST `List-Unsubscribe=
   (warning); a scheduled or sent issue needs `issue` and `cover`.
 - Drafts and scheduled issues get a `noindex` review page outside production only.
 - A broadcast needs `status: scheduled`; marking an issue `sent` is a follow-up PR (the workflow can't push).
+- **Only confirmed subscribers reach Resend.** Pending sign-ups are never pushed; Postgres is the consent record,
+  Resend a copy. Contacts are addressed by their stored `resend_contact_id` once known.
+- **The broadcast needs the database** (`DATABASE_URL`, `APP_ENV`): without it, it refuses (fail closed).
 - **Issues don't use the email queue.** They are Resend Broadcasts to a segment, `audience: pro` included (to
   `RESEND_PRO_SEGMENT_ID`), so there are no per-recipient sends. If per-recipient issue mail is ever needed (e.g.
   per-reader content), it would be a new email kind whose job carries the issue slug, not its HTML, fanned out in
@@ -106,5 +127,6 @@ as an email kind (`apps/web/src/features/email/AGENTS.md`, "Extend it").
 ## Tests
 
 `kind.test.ts`, `content-model.test.ts`, `cover/cover.test.ts`, `service.test.ts`, `store.test.ts`, `token.test.ts`, `rss.test.ts`, `seo.test.ts`, `send-plan.test.ts`,
+`list-sync.test.ts` (sync both ways, outage and retry, segment diff, Pro segment, broadcast claim),
 `server.test.ts`, `unsubscribe-headers.test.ts`; E2E `apps/web/tests/e2e/newsletter.spec.ts` (subscribe → .eml →
 confirm → one-click unsubscribe).

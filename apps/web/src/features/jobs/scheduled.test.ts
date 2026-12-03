@@ -43,6 +43,7 @@ const ctxFor = (db: Db, over: Partial<JobContext> = {}): JobContext => ({
   },
   queue: null,
   siteUrl: "https://example.test",
+  newsletter: null,
   ...over,
 });
 
@@ -70,9 +71,12 @@ describe("runScheduled (dispatch)", () => {
     expect(calls).toEqual(SCHEDULE[CRON.daily].filter((n) => n !== "billing.cancellations"));
   });
 
-  it("skips provider jobs when no billing provider is configured", async () => {
+  it("skips provider jobs when no billing provider or Resend is configured", async () => {
     const outcomes = await runScheduled(CRON.hourly, ctxFor(lockFreeDb));
-    expect(outcomes).toEqual([{ job: "billing.cancellations", status: "ok", result: { skipped: "no_provider" } }]);
+    expect(outcomes).toEqual([
+      { job: "billing.cancellations", status: "ok", result: { skipped: "no_provider" } },
+      { job: "newsletter.sync", status: "ok", result: { skipped: "no_resend" } },
+    ]);
   });
 });
 
@@ -141,7 +145,7 @@ describe.skipIf(!available)("scheduled jobs (integration)", () => {
       const firstRun = runScheduled(CRON.hourly, ctxFor(tdb.db), slow);
       await inside;
       const overlap = await runScheduled(CRON.hourly, ctxFor(other.db), slow);
-      expect(overlap).toEqual([{ job: "billing.cancellations", status: "locked" }]);
+      expect(overlap[0]).toEqual({ job: "billing.cancellations", status: "locked" });
       release();
       expect((await firstRun)[0]).toMatchObject({ status: "ok" });
       // The lock is released: the next run gets it.

@@ -7,6 +7,7 @@ import {
   hasDatabase,
   NotConfiguredError,
   resendWebhookSecret,
+  pushNewsletterSync,
 } from "@/features/newsletter";
 import { HttpError } from "@/server/http";
 import { log } from "@/server/log";
@@ -57,6 +58,7 @@ export const POST = serverToServerRoute({
 
     const status = await processResendEvent(db(), { eventId: verified.id, event: parsed.data });
     log.info("resend webhook", { request_id: requestId, event_type: parsed.data.type, result: status });
+    if (status === "processed") await pushNewsletterSync(db);
     return { received: true, status };
   },
 });

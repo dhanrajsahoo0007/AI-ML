@@ -9,7 +9,9 @@
 // Reads DATABASE_URL, APP_ENV and the billing variables (src/server/env.ts) from the environment. Exit code 1 when
 // a job failed or is unknown, 2 when another run holds a job's lock.
 import { primaryProvider } from "../src/features/billing/provider";
+import { contactsFor } from "../src/features/email";
 import { JOBS, runJob, type JobLog, type JobName } from "../src/features/jobs/scheduled";
+import { segmentsFrom } from "../src/features/newsletter/list-sync";
 import { emailSender, emailQueue } from "../src/features/newsletter/server";
 import { SITE_URL } from "../src/config/business";
 import { withDb } from "../src/server/db/client";
@@ -22,6 +24,16 @@ const ALIASES: Record<string, JobName[]> = {
 
 const arg = process.argv[2] ?? "";
 const names: JobName[] | undefined = ALIASES[arg] ?? (arg in JOBS ? [arg as JobName] : undefined);
+
+function newsletterPorts() {
+  const env = process.env;
+  const contacts = contactsFor({ RESEND_API_KEY: env.RESEND_API_KEY || undefined });
+  const segments = segmentsFrom({
+    RESEND_SEGMENT_ID: env.RESEND_SEGMENT_ID || undefined,
+    RESEND_PRO_SEGMENT_ID: env.RESEND_PRO_SEGMENT_ID || undefined,
+  });
+  return contacts && segments ? { contacts, segments } : null;
+}
 
 const log: JobLog = (level, msg, fields) => console[level](JSON.stringify({ level, msg, ...fields }));
 
@@ -40,6 +52,7 @@ if (!names) {
         sender: emailSender,
         queue: emailQueue(),
         siteUrl: SITE_URL,
+        newsletter: newsletterPorts(),
       };
       const out = [];
       for (const name of names) out.push(await runJob(name, ctx));

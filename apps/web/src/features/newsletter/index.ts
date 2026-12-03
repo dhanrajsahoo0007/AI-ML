@@ -25,6 +25,7 @@ export {
   newsletterHref,
   newsletterStore,
   NotConfiguredError,
+  pushNewsletterSync,
   resendWebhookSecret,
 } from "./server";
 export {

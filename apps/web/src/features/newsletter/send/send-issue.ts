@@ -7,6 +7,11 @@
 // The issue's MDX is rendered to HTML and text here (build time), the issue is validated by the newsletter kind
 // first, and a broadcast needs status: scheduled. Env: RESEND_API_KEY, RESEND_SEGMENT_ID (everyone),
 // RESEND_PRO_SEGMENT_ID (audience: pro). Marking the issue `sent` is a follow-up PR (the workflow can't push).
+//
+// A broadcast also needs the database (DATABASE_URL, APP_ENV; T-041), and refuses to send unless:
+//   1. the queued list-sync pushes are flushed and the segment then holds exactly the confirmed subscribers of the
+//      issue's audience (any difference is printed, addresses masked, and aborts)
+//   2. a `newsletter_broadcast` row for (slug, audience) could be claimed: the same issue never goes out twice
 
 import fs from "node:fs";
 import path from "node:path";
@@ -18,6 +23,17 @@ import { DEFAULT_DEV_MAIL_DIR, toEml } from "../../email";
 import { renderIssueEmail } from "../email-issue";
 import { NEWSLETTER_FROM, NEWSLETTER_REPLY_TO } from "../emails";
 import { NEWSLETTER_KIND, newsletterKind } from "../kind";
+import { contactsFor } from "../../email";
+import { createDb } from "../../../server/db/connect";
+import { databaseUrl, readAppEnv } from "../../../server/db/config";
+import { inSync, processNewsletterSync, segmentDiff, segmentsFrom } from "../list-sync";
+import {
+  claimBroadcast,
+  describeDiff,
+  markBroadcastFailed,
+  markBroadcastSent,
+  markBroadcastUnconfirmed,
+} from "./broadcast-guard";
 import { loadIssues } from "../source";
 import {
   broadcastName,
@@ -35,15 +51,25 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-async function resend(apiKey: string, route: string, body: unknown): Promise<{ id: string }> {
+class ResendCallError extends Error {}
+
+async function resendCall(apiKey: string, route: string, body: unknown): Promise<{ id: string }> {
   const res = await fetch(`${RESEND}${route}`, {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   const text = await res.text();
-  if (!res.ok) fail(`Resend ${route} responded ${res.status}: ${text.slice(0, 300)}`);
+  if (!res.ok) throw new ResendCallError(`Resend ${route} responded ${res.status}: ${text.slice(0, 300)}`);
   return z.object({ id: z.string() }).parse(JSON.parse(text));
+}
+
+async function resend(apiKey: string, route: string, body: unknown): Promise<{ id: string }> {
+  try {
+    return await resendCall(apiKey, route, body);
+  } catch (e) {
+    return fail(e instanceof Error ? e.message : String(e));
+  }
 }
 
 async function main() {
@@ -122,19 +148,64 @@ async function main() {
 
   const segment = issue.audience === "pro" ? RESEND_PRO_SEGMENT_ID : RESEND_SEGMENT_ID;
   if (!segment) fail(issue.audience === "pro" ? "RESEND_PRO_SEGMENT_ID is not set" : "RESEND_SEGMENT_ID is not set");
-  // Resend Broadcasts: create, then send. The segment field name is re-verified in the Resend spike (plan §19).
-  const broadcast = await resend(RESEND_API_KEY, "/broadcasts", {
-    segment_id: segment,
-    from: NEWSLETTER_FROM,
-    reply_to: NEWSLETTER_REPLY_TO,
-    subject: issue.title,
-    html,
-    text,
-    name: broadcastName(issue),
-  });
-  await resend(RESEND_API_KEY, `/broadcasts/${broadcast.id}/send`, {});
-  console.log(`broadcast ${broadcast.id} for ${slug} sent to the ${issue.audience} segment`);
-  console.log(`::notice::Now set status: sent for ${slug} in a PR.`);
+  const segments = segmentsFrom({ RESEND_SEGMENT_ID, RESEND_PRO_SEGMENT_ID }) ?? fail("RESEND_SEGMENT_ID is not set");
+  const contacts = contactsFor({ RESEND_API_KEY })!;
+
+  let connectionString: string;
+  try {
+    connectionString = databaseUrl();
+  } catch {
+    return fail("DATABASE_URL is not set: a broadcast checks the segment against the database first");
+  }
+  const handle = createDb({ connectionString, appEnv: readAppEnv(), label: "newsletter:broadcast" });
+  try {
+    const db = handle.db;
+    // 1. Flush what is queued, then the segment must equal the confirmed subscribers of this audience.
+    const flushed = await processNewsletterSync(db, contacts, segments);
+    if (flushed.failed > 0) fail(`${flushed.failed} queued list-sync push(es) failed; fix Resend access and retry`);
+    const diff = await segmentDiff(db, contacts, segments, issue.audience);
+    if (!inSync(diff)) fail(describeDiff(diff));
+
+    // 2. One broadcast per issue and audience, recorded before Resend hears of it.
+    const claim = await claimBroadcast(db, slug, issue.audience);
+    if (!claim.ok) fail(claim.reason);
+
+    // Resend Broadcasts: create (segment_id, from, subject, html, text, name), then send.
+    let broadcastId: string;
+    try {
+      broadcastId = (
+        await resendCall(RESEND_API_KEY, "/broadcasts", {
+          segment_id: segment,
+          from: NEWSLETTER_FROM,
+          reply_to: NEWSLETTER_REPLY_TO,
+          subject: issue.title,
+          html,
+          text,
+          name: broadcastName(issue),
+        })
+      ).id;
+    } catch (e) {
+      // Nothing was sent: the claim may be retried.
+      await markBroadcastFailed(db, claim.id, e instanceof Error ? e.message : String(e));
+      return fail(e instanceof Error ? e.message : String(e));
+    }
+    try {
+      await resendCall(RESEND_API_KEY, `/broadcasts/${broadcastId}/send`, {});
+    } catch (e) {
+      // Unknown whether it went out: keep the claim, so a re-run refuses until someone checks the dashboard.
+      await markBroadcastUnconfirmed(db, claim.id, broadcastId, e instanceof Error ? e.message : String(e));
+      return fail(
+        `${e instanceof Error ? e.message : String(e)} (broadcast ${broadcastId}: check the Resend dashboard)`
+      );
+    }
+    await markBroadcastSent(db, claim.id, broadcastId, diff.expected);
+    console.log(
+      `broadcast ${broadcastId} for ${slug} sent to the ${issue.audience} segment (${diff.expected} subscribers)`
+    );
+    console.log(`::notice::Now set status: sent for ${slug} in a PR.`);
+  } finally {
+    await handle.close();
+  }
 }
 
 main().catch((e: unknown) => fail(e instanceof Error ? e.message : String(e)));
