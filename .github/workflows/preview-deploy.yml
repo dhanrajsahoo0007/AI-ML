@@ -12,6 +12,11 @@ name: Preview deploy
 # preview-only secret values (never production ones), and its Cloudflare token should be scoped to the preview
 # Worker's account (owner: a separate account, or at least a token without production access).
 #
+# Cloudflare Access (governance T-061): previews are meant to sit behind Cloudflare Access (AGENTS.md, Runbooks,
+# "Cloudflare Access for staging and previews"). When CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET both exist as
+# `preview` environment secrets, the smoke test sends them as CF-Access-Client-Id / CF-Access-Client-Secret; without
+# them it runs as before. Only the smoke step receives them.
+#
 # Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID as secrets of the `preview` GitHub environment (add required
 # reviewers there to approve each preview). Until they exist the job succeeds with a notice and uploads nothing.
 # First run: if the preview Worker doesn't exist yet it is created with one `wrangler deploy`.
@@ -143,11 +148,18 @@ jobs:
         if: steps.upload.outcome == 'success'
         env:
           BASE: ${{ steps.upload.outputs.url }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           [ -n "$BASE" ] || { echo "::error::wrangler returned no preview URL (is preview_urls on?)"; exit 1; }
           ua="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
-          code=$(curl -sS -A "$ua" --max-time 20 -o "$RUNNER_TEMP/body" -D "$RUNNER_TEMP/head" -w '%{http_code}' "$BASE/")
+          args=(-sS -A "$ua" --max-time 20)
+          # Cloudflare Access service token (T-061), only when both halves exist.
+          if [ -n "${CF_ACCESS_CLIENT_ID:-}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ]; then
+            args+=(-H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}" -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}")
+          fi
+          code=$(curl "${args[@]}" -o "$RUNNER_TEMP/body" -D "$RUNNER_TEMP/head" -w '%{http_code}' "$BASE/")
           [ "$code" = "200" ] || { echo "::error::/ returned ${code}"; exit 1; }
           grep -qi "^x-app-version: ${HEAD_SHA}" "$RUNNER_TEMP/head" || { echo "::error::wrong or missing x-app-version"; exit 1; }
           grep -q "<h1" "$RUNNER_TEMP/body" || { echo "::error::/ has no <h1>"; exit 1; }

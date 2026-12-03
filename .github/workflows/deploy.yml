@@ -27,6 +27,12 @@ name: Deploy
 # characters) as a `production` environment secret and with `wrangler secret put SMOKE_KEY --env production`
 # before pointing BETTER_AUTH_URL at the custom domain.
 #
+# Cloudflare Access (governance T-061): staging and the per-PR previews are meant to sit behind Cloudflare Access
+# (owner setup: AGENTS.md, Runbooks, "Cloudflare Access for staging and previews"). The smoke tests then present a
+# service token: when the CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET environment secrets both exist, every smoke
+# request carries them as CF-Access-Client-Id / CF-Access-Client-Secret. Without them nothing changes. Only the
+# smoke steps receive these secrets.
+#
 # Missing credentials (governance T-053): while CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID are missing the run
 # succeeds with a notice, unless the variable DEPLOY_REQUIRED is `true` for that environment (an environment
 # variable of `production` or `staging`, or a repository variable for both): then it fails. Owner: set it once the
@@ -258,6 +264,10 @@ jobs:
           args=(-sS -A "$ua" --max-time 20)
           [ -n "$pin" ] && args+=(-H "Cloudflare-Workers-Version-Overrides: ${WORKER}=\"${pin}\"")
           if [ -n "${SMOKE_KEY:-}" ]; then args+=(-H "x-smoke-key: ${SMOKE_KEY}"); fi
+          # Cloudflare Access service token (T-061), only when both halves exist.
+          if [ -n "${CF_ACCESS_CLIENT_ID:-}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ]; then
+            args+=(-H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}" -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}")
+          fi
           body="$RUNNER_TEMP/smoke-body"; head="$RUNNER_TEMP/smoke-head"; fails=0
           fetch() { curl "${args[@]}" -o "$body" -D "$head" -w '%{http_code}' "$base$1" || echo 000; }
           fail() { echo "::error title=Smoke test::$1"; fails=$((fails + 1)); }
@@ -327,6 +337,8 @@ jobs:
         env:
           WORKER: ${{ steps.live.outputs.worker }}
           SMOKE_KEY: ${{ secrets.SMOKE_KEY }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: '"$RUNNER_TEMP/smoke.sh" "${{ steps.live.outputs.url }}"'
 
       # ── Gradual rollout ──────────────────────────────────────────────────────────────────────────────
@@ -362,6 +374,8 @@ jobs:
         env:
           WORKER: ${{ steps.live.outputs.worker }}
           SMOKE_KEY: ${{ secrets.SMOKE_KEY }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: '"$RUNNER_TEMP/smoke.sh" "${{ steps.live.outputs.url }}" "${{ steps.upload.outputs.version }}"'
 
       - name: Deploy 100%
@@ -380,6 +394,8 @@ jobs:
         env:
           WORKER: ${{ steps.live.outputs.worker }}
           SMOKE_KEY: ${{ secrets.SMOKE_KEY }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: '"$RUNNER_TEMP/smoke.sh" "${{ steps.live.outputs.url }}"'
 
       - name: Roll back to the previous version

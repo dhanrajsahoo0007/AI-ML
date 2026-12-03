@@ -320,6 +320,20 @@ URL>`; it refuses a non-empty database or an unconfirmed remote host. Log the re
   `csp-enforce-production` in `governance/calendar.yaml`. Rollback: `npx wrangler rollback` to the version before the
   switch (**Rollback**), then a PR back to `report-only`. A blocked script is fixed in
   `apps/web/src/features/seo/document-csp.ts` and its tests, never by adding `'unsafe-inline'` or `'unsafe-eval'`.
+- **Cloudflare Access for staging and previews (T-061, owner, not enabled yet):** staging and the per-PR previews
+  are public today; the test login is already refused there except on previews (`apps/web/src/features/auth/config.ts`).
+  (1) Cloudflare Zero Trust (free plan is enough) → Access → Applications → add a self-hosted application for
+  `staging.<domain>` once that route exists, and turn on Access for the `tokenstoscale-staging` and
+  `tokenstoscale-preview` Workers' workers.dev and preview URLs (Workers → the Worker → Settings → Domains & Routes).
+  Policy: Allow, your own email (plus named testers), login by one-time PIN or Google. (2) Webhook paths must still
+  reach staging: add a Bypass policy (or a separate application) for `/api/billing/webhook/*` and
+  `/api/webhooks/resend`, which verify their own signatures. (3) Access → Service credentials → Service Tokens →
+  create `ci-smoke` (1 year), and add a Service Auth policy with it to each application. (4) Put its two halves into
+  the GitHub secrets `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` of the `staging` and `preview` environments;
+  the smoke tests in `.github/workflows/deploy.yml` and `.github/workflows/preview-deploy.yml` then send them (without
+  them nothing changes). Production stays public: its smoke tests use workers.dev with `SMOKE_KEY`. (5) Check:
+  `curl -sI https://<staging host>/` answers a redirect to the Access login; with the two `CF-Access-Client-*` headers
+  it answers 200. Record the token's expiry as `access-service-token` in `governance/calendar.yaml`.
 - **Incident / post-mortem:** triage → contain (kill switch, rotate secrets, revoke sessions) → assess data exposure
   → notify users and authorities within GDPR (72 h) and DPDP timelines → blameless post-mortem with dated action
   items, each a linked PR; turn lessons into rules in this file.

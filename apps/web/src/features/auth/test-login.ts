@@ -9,8 +9,8 @@ import { safeEqual } from "./safe-equal";
 // through `POST /api/test/login {userKey}` with the `x-test-login-key` header. It creates a real session (same
 // cookies, same session hooks, including the 3-session limit) for a user that `npm run db:seed:test` created.
 //
-// Registered only when authConfig().testLogin is set: APP_ENV local/test/preview/staging AND
-// ENABLE_TEST_LOGIN=1 AND TEST_LOGIN_KEY. Production builds can't register it (APP_ENV is inlined at build).
+// Registered only when authConfig().testLogin is set: APP_ENV local/test/preview AND ENABLE_TEST_LOGIN=1 AND
+// TEST_LOGIN_KEY. Staging and production builds can't register it (APP_ENV is inlined at build; T-061).
 // Any failure answers 404 so the endpoint can't be discovered.
 
 export const TEST_LOGIN_HEADER = "x-test-login-key";

@@ -421,3 +421,64 @@ describe("ci-gate is the one required check", () => {
     expect(development.rules.map((r) => r.type)).toEqual(expect.arrayContaining(["deletion", "non_fast_forward"]));
   });
 });
+
+// T-061: when staging and previews sit behind Cloudflare Access, the smoke tests present a service token. Only the
+// smoke steps get the two secrets, and the headers are sent only when both exist (nothing changes without them).
+describe("smoke tests send a Cloudflare Access service token when it exists (T-061)", () => {
+  type NamedStep = Step & { name?: string };
+  const stepsOf = (file: string, job: string) => (load(file).jobs[job]!.steps ?? []) as NamedStep[];
+
+  it.each([
+    ["deploy.yml", "deploy"],
+    ["preview-deploy.yml", "deploy"],
+  ])("%s gives CF_ACCESS_CLIENT_ID / _SECRET to the smoke steps only", (file, job) => {
+    const steps = stepsOf(file, job);
+    const withAccess = steps.filter((s) => JSON.stringify(s).includes("CF_ACCESS_CLIENT"));
+    expect(withAccess.length).toBeGreaterThan(0);
+    for (const s of withAccess) {
+      expect(s.name, file).toMatch(/^Smoke test|^Write the smoke test$/);
+      if (s.env) {
+        expect(s.env.CF_ACCESS_CLIENT_ID).toBe("${{ secrets.CF_ACCESS_CLIENT_ID }}");
+        expect(s.env.CF_ACCESS_CLIENT_SECRET).toBe("${{ secrets.CF_ACCESS_CLIENT_SECRET }}");
+      }
+    }
+    // Every smoke step of the job has them.
+    for (const s of steps.filter((x) => x.name?.startsWith("Smoke test"))) {
+      expect(s.env?.CF_ACCESS_CLIENT_ID, `${file}: ${s.name}`).toBeDefined();
+    }
+  });
+
+  /** The lines of a smoke script that build curl's `args`, run with `env`; returns the args. */
+  function curlArgs(script: string, env: Record<string, string>): string[] {
+    const lines = script.split("\n").map((l) => l.trim());
+    const start = lines.findIndex((l) => l.startsWith("args=("));
+    const end = lines.findIndex((l, i) => i > start && l.includes("CF-Access-Client-Secret")) + 1;
+    const block = lines.slice(start, end + 1).join("\n");
+    expect(block).toContain("fi");
+    const run = spawnSync("bash", ["-c", `set -euo pipefail\nua=UA\npin=""\n${block}\nprintf '%s\\n' "\${args[@]}"`], {
+      env: { PATH: process.env.PATH ?? "", ...env },
+      encoding: "utf8",
+    });
+    expect(run.status, run.stderr).toBe(0);
+    return run.stdout.trim().split("\n");
+  }
+
+  const scripts = {
+    "deploy.yml": () => stepsOf("deploy.yml", "deploy").find((s) => s.name === "Write the smoke test")!.run!,
+    "preview-deploy.yml": () =>
+      stepsOf("preview-deploy.yml", "deploy").find((s) => s.name === "Smoke test the preview")!.run!,
+  };
+
+  it.each(Object.keys(scripts) as (keyof typeof scripts)[])(
+    "%s adds both headers only when both secrets are set",
+    (file) => {
+      const script = scripts[file]();
+      const both = curlArgs(script, { CF_ACCESS_CLIENT_ID: "id.access", CF_ACCESS_CLIENT_SECRET: "s3cret" });
+      expect(both).toContain("CF-Access-Client-Id: id.access");
+      expect(both).toContain("CF-Access-Client-Secret: s3cret");
+      for (const env of [{}, { CF_ACCESS_CLIENT_ID: "id.access" }, { CF_ACCESS_CLIENT_SECRET: "s3cret" }]) {
+        expect(curlArgs(script, env).join(" "), JSON.stringify(env)).not.toContain("CF-Access");
+      }
+    }
+  );
+});
