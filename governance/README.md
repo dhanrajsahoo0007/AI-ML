@@ -143,3 +143,14 @@ The weekly run (`.github/workflows/governance-weekly.yml`) runs `scheduled` mode
 6. Run `npm run check:governance` (and `-- --mode release`). If existing violations must be accepted for a
    `baseline: true` check, run `npm run check:governance -- --only <id> --update-baseline --allow-grow` once, and
    justify the baseline in `risk-register.md`.
+
+## Local enforcement
+
+- `scripts/guard-release.sh` refuses a push or merge to `main` while the gate fails in release mode, `wrangler` against
+  staging or production, migrations against a remote database, and repository visibility changes.
+- `.claude/settings.json` runs it before every shell command of a Claude Code session in this repository (a
+  `PreToolUse` hook; exit code 2 blocks the command and shows the reason). Other agent tools should wire the same
+  script to their own pre-command hook.
+- `.pre-commit-config.yaml` runs the gate on `git push` for people (`pre-commit install --hook-type pre-push`).
+- GitHub is the backstop: the `main` ruleset in `.github/rulesets/` requires the `ci-gate` check, which includes
+  the `governance` job.
