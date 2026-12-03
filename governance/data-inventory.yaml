@@ -3,7 +3,9 @@
 # Schema: apps/web/scripts/governance/registers.ts (dataInventorySchema). G-PR-01 and G-PR-03 (T-013) compare it
 # with the code and the newest drizzle snapshot; add a key or table here in the same PR as the code.
 #
-# Storage keys verified by grep on 2026-12-03. Tables from apps/web/drizzle/meta/0002_snapshot.json.
+# Storage keys verified by grep on 2026-12-03. Tables from apps/web/drizzle/meta/0005_snapshot.json. Retention
+# periods enforced in code live in apps/web/src/features/jobs/retention.ts (RETENTION) and match the privacy page §6
+# (T-045, 2026-12-03); retention periods are marked for the owner's lawyer to confirm.
 
 storage:
   # Auth cookies are named by better-auth from `cookiePrefix` in apps/web/src/features/auth/server.ts, so they are
@@ -127,14 +129,15 @@ tables:
   - name: session
     purpose: "Sign-in sessions"
     personalData: [IP address, user agent]
-    retention: "Up to 30 days (session lifetime); deleted with the account"
+    retention: "Until the session expires (at most 30 days); the IP address is removed 30 days after sign-in; deleted with the account"
     onAccountDelete: delete
+    notes: "Daily retention job (features/jobs/retention.ts) deletes expired rows and nulls ip_address after 30 days."
   - name: verification
     purpose: "Short-lived sign-in verification values (better-auth)"
     personalData: [identifier]
     retention: "Until the value expires"
     onAccountDelete: keep
-    notes: "No user foreign key; rows expire on their own. No purge job prunes expired rows yet."
+    notes: "No user foreign key. The daily retention job deletes expired rows."
   - name: customer
     purpose: "Link between the account and the payment provider's customer"
     personalData: [payment provider customer id]
@@ -164,29 +167,40 @@ tables:
     retention: "Indefinitely (no personal data)"
     onAccountDelete: keep
   - name: webhook_event
-    purpose: "Payment provider webhooks, kept for idempotency and debugging"
-    personalData: [raw payload (may include email address and country)]
-    retention: "Not stated on the privacy page"
+    purpose: "Payment and email provider webhooks, kept for idempotency and debugging"
+    personalData: [trimmed payload (provider ids, country; no email address or name)]
+    retention: "90 days"
     onAccountDelete: keep
-    notes: "POLICY GAP: no user foreign key and no purge job; payloads can hold personal data with no stated retention."
+    notes: "No user foreign key. The daily retention job deletes rows received more than 90 days ago. Billing and Resend payloads are trimmed before they are stored (features/billing/apply.ts storedPayload, features/newsletter/resend-webhook.ts trimmed)."
   - name: newsletter_subscriber
     purpose: "Newsletter subscription and double opt-in state"
-    personalData: [email address, user reference, country]
-    retention: "Until unsubscribe; then a suppression record of the email is kept"
-    onAccountDelete: delete
-    notes: "POLICY GAP: cascades on account delete, so no suppression record survives, though the privacy page promises one."
+    personalData: [email address, keyed hash of the email address, user reference, country, Resend contact id]
+    retention: "Until unsubscribe; then a suppression record of the email is kept. Unconfirmed sign-ups: 30 days. After account deletion: the linked row is unsubscribed and keeps only a keyed hash of the email"
+    onAccountDelete: anonymise
+    notes: "user_id is ON DELETE SET NULL; deleteAccount (features/account/data.ts) unsubscribes linked rows, replaces email with email_hash (HMAC, PRIVACY_HASH_SECRET) and queues the Resend contact for deletion. The daily retention job deletes never-confirmed pending rows after 30 days."
   - name: newsletter_event
     purpose: "Newsletter sends, opens and clicks per subscriber"
     personalData: [subscriber reference]
-    retention: "Until unsubscribe"
-    onAccountDelete: delete
-    notes: "Cascades from newsletter_subscriber."
+    retention: "12 months"
+    onAccountDelete: keep
+    notes: "References the (anonymised) subscriber, not the account. The daily retention job deletes rows older than 12 months; rows cascade if their subscriber row is deleted."
+  - name: newsletter_sync
+    purpose: "Subscribers whose state still has to reach the Resend contact list (retry queue)"
+    personalData: [subscriber reference]
+    retention: "Until the push succeeds"
+    onAccountDelete: keep
+    notes: "No address stored; the push reads the subscriber row. Cascades if the subscriber row is deleted."
+  - name: newsletter_broadcast
+    purpose: "One row per issue and audience broadcast, so an issue is never sent twice"
+    personalData: []
+    retention: "Indefinitely (no personal data)"
+    onAccountDelete: keep
   - name: consent_log
     purpose: "Proof of consent (age, terms, newsletter) with the text version"
-    personalData: [user reference, subscriber reference, country]
-    retention: "As long as needed to prove consent, then 3 years after the account is deleted"
-    onAccountDelete: delete
-    notes: "POLICY GAP: cascades on account delete, but the privacy page promises 3 years after deletion."
+    personalData: [user reference, subscriber reference, keyed hash of the email address, country]
+    retention: "While the account exists, then 3 years after the account is deleted"
+    onAccountDelete: anonymise
+    notes: "user_id and subscriber_id are ON DELETE SET NULL; deleteAccount stores subject_hash (HMAC of the email) and subject_deleted_at first, and a check constraint refuses a row left with no subject. The daily retention job deletes rows 3 years after subject_deleted_at."
   - name: audit_log
     purpose: "Admin and billing actions; the account deletion itself is logged without personal data"
     personalData: [actor user id]

@@ -7,6 +7,7 @@ import {
   accountStatus,
   subscribeWithAccount,
   unsubscribeAccount,
+  pushNewsletterSync,
 } from "@/features/newsletter";
 
 // The signed-in user's newsletter subscription (plan §15.2 step 5).
@@ -42,6 +43,7 @@ export const POST = newsletterRoute({
             country: request.headers.get("cf-ipcountry"),
           })
         : await unsubscribeAccount(newsletterStore(db), auth.user);
+    await pushNewsletterSync(db);
     return { signedIn: true, ...result };
   },
 });

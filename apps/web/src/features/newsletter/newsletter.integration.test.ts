@@ -9,6 +9,7 @@ import type { NextRouteHandler } from "@/server/http";
 import { testDatabaseAvailable } from "@/server/db/testing";
 import { signWebhook } from "../email/webhook-signature";
 import { NEWSLETTER_KIND } from "./kind";
+import { pushNewsletterSync } from "./server";
 
 // The newsletter API end to end against Docker Postgres (`npm run db:up -w web`; skipped without it): the
 // anonymous double opt-in with consent_log, the signed-in one click, the Resend webhook (signature, idempotency,
@@ -125,6 +126,69 @@ describe.skipIf(!available)("newsletter API (integration)", () => {
     });
     expect(again.status).toBe(409);
     expect(await again.json()).toMatchObject({ error: { code: "not_pending" } });
+  });
+
+  it("confirming queues the address for Resend; the push after the request never fails it (T-041)", async () => {
+    const email = "sync-route@example.com";
+    await call(await api.subscribe(), "/api/newsletter/subscribe", {
+      method: "POST",
+      body: { email },
+      headers: { "x-forwarded-for": "198.18.0.9" },
+    });
+    const confirmToken = tokenFrom(mail("confirm-subscription", email), "confirm");
+    // No RESEND_API_KEY in this test env: the confirm succeeds and the row waits in the queue.
+    const res = await call(await api.confirm(), "/api/newsletter/confirm", {
+      method: "POST",
+      body: { token: confirmToken },
+    });
+    expect(res.status).toBe(200);
+    const row = await subscriberRow(email);
+    const queuedRows = () =>
+      rows<{ attempts: number; last_error: string | null }>(
+        sql`select attempts, last_error from newsletter_sync where subscriber_id = ${row.id}`
+      );
+    expect(await queuedRows()).toEqual([{ attempts: 0, last_error: null }]);
+
+    // With Resend configured but down, the push records the failure and returns normally.
+    const resendEnv = {
+      RESEND_API_KEY: "re_test_not_real",
+      RESEND_SEGMENT_ID: "seg_all",
+    } as unknown as NodeJS.ProcessEnv;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("{}", { status: 503 }))
+    );
+    await expect(pushNewsletterSync(db, resendEnv)).resolves.toBeUndefined();
+    expect(await queuedRows()).toEqual([{ attempts: 1, last_error: expect.stringMatching(/503/) }]);
+
+    // Back up: the scheduled retry pushes it (PATCH 404 → create → add to the segment).
+    const seen: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? "GET";
+        seen.push(`${method} ${new URL(url).pathname}`);
+        if (method === "PATCH") return new Response("{}", { status: 404 });
+        if (method === "GET") return Response.json({ object: "list", data: [], has_more: false });
+        return Response.json({ object: "contact", id: "ct_route" });
+      })
+    );
+    try {
+      await db().execute(sql`update newsletter_sync set next_attempt_at = now() - interval '1 minute'`);
+      const { processNewsletterSync } = await import("./list-sync");
+      const { ResendContacts } = await import("@/features/email");
+      await processNewsletterSync(db(), new ResendContacts("re_test_not_real"), { all: "seg_all", pro: null });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // (The earlier test's unsubscribed reader is pushed too: a PATCH by address that finds no contact.)
+    expect(seen.filter((line) => !line.includes("anon%40"))).toEqual([
+      `PATCH /contacts/${encodeURIComponent(email)}`,
+      "POST /contacts",
+      "GET /contacts/ct_route/segments",
+      "POST /contacts/ct_route/segments/seg_all",
+    ]);
+    expect(await queuedRows()).toEqual([]);
   });
 
   it("the subscribe API refuses cross-origin posts, unknown fields and bad emails", async () => {

@@ -5,6 +5,7 @@ import {
   newsletterHref,
   unsubscribeWithToken,
   isOneClick,
+  pushNewsletterSync,
 } from "@/features/newsletter";
 import { HttpError } from "@/server/http";
 
@@ -55,6 +56,8 @@ export const POST = serverToServerRoute({
     if (!token) throw new HttpError(400, "invalid_request", "Send the unsubscribe token");
     const result = await unsubscribeWithToken(newsletterDeps(newsletterHref()!, db), token);
     if (result.kind !== "unsubscribed") throw new HttpError(400, "invalid_token", "This link is not valid");
+    // Also unsubscribe the Resend contact, so a Broadcast already scheduled doesn't reach them (best effort).
+    await pushNewsletterSync(db);
     return { status: "unsubscribed" };
   },
 });

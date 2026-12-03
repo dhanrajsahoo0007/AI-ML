@@ -1,5 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { POST as webhookPOST } from "@/app/api/billing/webhook/[provider]/route";
 import { POST as checkoutPOST } from "@/app/api/billing/checkout/route";
 import { POST as refreshPOST } from "@/app/api/entitlements/refresh/route";
@@ -19,6 +19,7 @@ import {
   testWebhookSecret,
 } from "../../../tests/fixtures/billing/dodo";
 import { processBillingEvent } from "./apply";
+import { cancelRevokedSubscriptions, retryAfterMs } from "./cancellation";
 import { CHECKOUT_CONSENTS } from "./consent";
 import type { BillingEvent } from "./events";
 import { parseDodoEvent } from "./providers/dodo";
@@ -310,6 +311,205 @@ describe.skipIf(!available)("billing (integration)", () => {
       .from(auditLog)
       .where(and(eq(auditLog.action, "billing.access_revoked"), eq(auditLog.target, `user:${userId}`)));
     expect(revoked.length).toBeGreaterThanOrEqual(2);
+  });
+
+  describe("a refund or lost dispute cancels the subscription at the provider (T-043)", () => {
+    type Snap = Extract<BillingEvent, { kind: "subscription" }>["subscription"];
+    // Earlier tests leave refunded subscriptions with a pending cancel: settle them so each test sees only its own.
+    beforeEach(async () => {
+      await db
+        .update(subscription)
+        .set({ providerCancelledAt: new Date() })
+        .where(and(isNotNull(subscription.providerCancelRequestedAt), isNull(subscription.providerCancelledAt)));
+    });
+    /** A provider double: records cancel calls, reports `status` for every subscription, can be made to fail. */
+    const fakeProvider = (status: Snap["status"] = "active") => {
+      const state = { status, cancels: [] as string[], fail: false };
+      const provider = {
+        id: "dodo" as const,
+        getSubscription: async (id: string) => {
+          if (state.fail) throw new Error("Dodo GET /subscriptions failed with 503");
+          return { providerSubscriptionId: id, status: state.status } as Snap;
+        },
+        cancel: async (id: string) => {
+          if (state.fail) throw new Error("Dodo PATCH /subscriptions failed with 503");
+          state.cancels.push(id);
+          state.status = "cancelled";
+        },
+      };
+      return { state, provider };
+    };
+    const subscribeAndPay = async (userId: string) => {
+      const id = uid("sub");
+      await process(parse("subscription.active", dodoSubscription({ subscriptionId: id, userId, periodEndDays: 30 })));
+      const pay = uid("pay");
+      await process(parse("payment.succeeded", dodoPayment({ paymentId: pay, subscriptionId: id })));
+      return { id, pay };
+    };
+
+    it("a guarantee refund revokes access, requests the cancel, and cancels exactly once", async () => {
+      const userId = await freshUser();
+      const { id, pay } = await subscribeAndPay(userId);
+      await process(parse("refund.succeeded", dodoRefund({ refundId: uid("re"), paymentId: pay })));
+      expect((await ent(userId)).tier).toBe("free");
+      const row = await sub(id);
+      expect(row.accessRevokedAt).not.toBeNull();
+      expect(row.providerCancelRequestedAt).not.toBeNull();
+      expect(row.providerCancelledAt).toBeNull();
+
+      const { state, provider } = fakeProvider();
+      expect(await cancelRevokedSubscriptions(db, provider)).toEqual({ cancelled: 1, alreadyEnded: 0, failed: 0 });
+      expect(state.cancels).toEqual([id]);
+      expect((await sub(id)).providerCancelledAt).not.toBeNull();
+      // Idempotent: a second run (the scheduled retry) calls nothing.
+      expect(await cancelRevokedSubscriptions(db, provider)).toEqual({ cancelled: 0, alreadyEnded: 0, failed: 0 });
+      expect(state.cancels).toEqual([id]);
+      const audits = await db
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.target, `subscription:${row.id}`));
+      expect(audits.map((a) => a.action)).toContain("billing.provider_cancelled");
+    });
+
+    it("the provider's own cancelled webhook can't hand back Pro for the refunded period", async () => {
+      const userId = await freshUser();
+      const { id, pay } = await subscribeAndPay(userId);
+      await process(parse("refund.succeeded", dodoRefund({ refundId: uid("re"), paymentId: pay })));
+      // Dodo reports the cancellation with the period end still 30 days ahead.
+      await process(
+        parse(
+          "subscription.cancelled",
+          dodoSubscription({ subscriptionId: id, userId, status: "cancelled", periodEndDays: 30 })
+        )
+      );
+      expect(await ent(userId)).toMatchObject({ tier: "free" });
+      const row = await sub(id);
+      expect(row.status).toBe("cancelled");
+      // The webhook confirmed the cancellation: nothing is left for the job to call.
+      expect(row.providerCancelledAt).not.toBeNull();
+      const { state, provider } = fakeProvider();
+      await cancelRevokedSubscriptions(db, provider);
+      expect(state.cancels).toEqual([]);
+      // A late renewal snapshot of the revoked subscription doesn't grant Pro either.
+      await process(parse("subscription.renewed", dodoSubscription({ subscriptionId: id, userId, periodEndDays: 60 })));
+      expect((await ent(userId)).tier).toBe("free");
+    });
+
+    it("a lost dispute cancels too; a subscription already ended at the provider is not cancelled again", async () => {
+      const userId = await freshUser();
+      const { id, pay } = await subscribeAndPay(userId);
+      await process(parse("dispute.opened", dodoDispute({ disputeId: uid("dp"), paymentId: pay })));
+      expect((await sub(id)).providerCancelRequestedAt).toBeNull();
+      await process(parse("dispute.lost", dodoDispute({ disputeId: uid("dp"), paymentId: pay })));
+      expect((await sub(id)).providerCancelRequestedAt).not.toBeNull();
+      const { state, provider } = fakeProvider("cancelled");
+      expect(await cancelRevokedSubscriptions(db, provider)).toEqual({ cancelled: 0, alreadyEnded: 1, failed: 0 });
+      expect(state.cancels).toEqual([]);
+      expect((await sub(id)).providerCancelledAt).not.toBeNull();
+    });
+
+    it("a provider failure keeps the revocation, is recorded, and is retried after the backoff", async () => {
+      const userId = await freshUser();
+      const { id, pay } = await subscribeAndPay(userId);
+      await process(parse("refund.succeeded", dodoRefund({ refundId: uid("re"), paymentId: pay })));
+      const { state, provider } = fakeProvider();
+      state.fail = true;
+      const t0 = new Date();
+      expect(await cancelRevokedSubscriptions(db, provider, { now: t0 })).toMatchObject({ failed: 1 });
+      expect((await ent(userId)).tier).toBe("free");
+      expect(await sub(id)).toMatchObject({ providerCancelAttempts: 1, providerCancelledAt: null });
+      expect((await sub(id)).providerCancelError).toMatch(/503/);
+      // The webhook route only tries fresh rows; the scheduled job waits for the backoff.
+      state.fail = false;
+      expect(await cancelRevokedSubscriptions(db, provider, { now: t0, onlyFresh: true })).toMatchObject({
+        cancelled: 0,
+      });
+      expect(await cancelRevokedSubscriptions(db, provider, { now: new Date(t0.getTime() + 1000) })).toMatchObject({
+        cancelled: 0,
+      });
+      const later = new Date(t0.getTime() + retryAfterMs(1) + 1000);
+      expect(await cancelRevokedSubscriptions(db, provider, { now: later })).toMatchObject({ cancelled: 1 });
+      expect(state.cancels).toEqual([id]);
+      expect(await sub(id)).toMatchObject({ providerCancelAttempts: 2, providerCancelError: null });
+    });
+
+    it("a refund that arrives before its payment requests the cancel once the payment links the subscription", async () => {
+      const userId = await freshUser();
+      const id = uid("sub");
+      await process(parse("subscription.active", dodoSubscription({ subscriptionId: id, userId, periodEndDays: 30 })));
+      const pay = uid("pay");
+      await process(parse("refund.succeeded", dodoRefund({ refundId: uid("re"), paymentId: pay })));
+      expect((await sub(id)).providerCancelRequestedAt).toBeNull();
+      await process(parse("payment.succeeded", dodoPayment({ paymentId: pay, subscriptionId: id })));
+      expect((await ent(userId)).tier).toBe("free");
+      expect((await sub(id)).providerCancelRequestedAt).not.toBeNull();
+      const { provider } = fakeProvider();
+      await cancelRevokedSubscriptions(db, provider);
+    });
+
+    it("the webhook route cancels at the provider after the refund commits", async () => {
+      const userId = await freshUser();
+      const { id, pay } = await subscribeAndPay(userId);
+      vi.stubEnv("DODO_API_KEY", "test_key_not_real");
+      vi.stubEnv("DODO_API_BASE_URL", "http://127.0.0.1:9");
+      const calls: [string, string][] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          calls.push([init?.method ?? "GET", url]);
+          return init?.method === "PATCH"
+            ? Response.json({})
+            : Response.json(dodoSubscription({ subscriptionId: id, userId, periodEndDays: 30 }));
+        })
+      );
+      try {
+        const body = envelope("refund.succeeded", dodoRefund({ refundId: uid("re"), paymentId: pay }));
+        const res = await call(webhookPOST, "/api/billing/webhook/dodo", {
+          method: "POST",
+          body,
+          origin: null,
+          headers: await signedHeaders(WEBHOOK_SECRET, body),
+          params: { provider: "dodo" },
+        });
+        expect(res.status).toBe(200);
+        expect(calls.filter(([m]) => m === "PATCH").map(([, u]) => u)).toEqual([
+          `http://127.0.0.1:9/subscriptions/${id}`,
+        ]);
+        expect((await sub(id)).providerCancelledAt).not.toBeNull();
+      } finally {
+        vi.unstubAllGlobals();
+        vi.stubEnv("DODO_API_KEY", "");
+        vi.stubEnv("DODO_API_BASE_URL", "");
+      }
+    });
+
+    it("a provider outage during the webhook still answers 200 and leaves the cancel for the retry", async () => {
+      const userId = await freshUser();
+      const { id, pay } = await subscribeAndPay(userId);
+      vi.stubEnv("DODO_API_KEY", "test_key_not_real");
+      vi.stubEnv("DODO_API_BASE_URL", "http://127.0.0.1:9");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response("down", { status: 503 }))
+      );
+      try {
+        const body = envelope("dispute.lost", dodoDispute({ disputeId: uid("dp"), paymentId: pay }));
+        const res = await call(webhookPOST, "/api/billing/webhook/dodo", {
+          method: "POST",
+          body,
+          origin: null,
+          headers: await signedHeaders(WEBHOOK_SECRET, body),
+          params: { provider: "dodo" },
+        });
+        expect(res.status).toBe(200);
+        expect((await ent(userId)).tier).toBe("free");
+        expect(await sub(id)).toMatchObject({ providerCancelledAt: null, providerCancelAttempts: 1 });
+      } finally {
+        vi.unstubAllGlobals();
+        vi.stubEnv("DODO_API_KEY", "");
+        vi.stubEnv("DODO_API_BASE_URL", "");
+      }
+    });
   });
 
   it("a refund that arrives before its payment keeps the refunded status", async () => {

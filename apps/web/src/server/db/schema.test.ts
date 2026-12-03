@@ -148,7 +148,7 @@ describe.skipIf(!available)("database schema", () => {
     expect(tierOf(lapsed.id)).toBe("free");
   });
 
-  it("deleting a user cascades to their rows and anonymises payments", async () => {
+  it("deleting a user cascades to their rows, anonymises payments and keeps anonymised consent", async () => {
     const u = await newUser();
     const [s] = await tdb.db.insert(t.subscription).values(sub(u.id)).returning();
     await tdb.db.insert(t.entitlement).values({ userId: u.id, tier: "pro", subscriptionId: s!.id });
@@ -163,13 +163,26 @@ describe.skipIf(!available)("database schema", () => {
       amountMinor: 900,
     });
     await tdb.db.insert(t.bookmark).values({ userId: u.id, contentKey: "cloud/aws/s3" });
-    await tdb.db.insert(t.consentLog).values({ userId: u.id, kind: "age_confirmation", textVersion: "v1" });
+    const [consent] = await tdb.db
+      .insert(t.consentLog)
+      .values({ userId: u.id, kind: "age_confirmation", textVersion: "v1" })
+      .returning();
 
+    // T-045: a consent row must be anonymised (subject_hash) before its user goes; a raw delete is refused, so no
+    // code path can drop the identity without keeping the proof (features/account/data.ts deleteAccount does both).
+    await expect(tdb.db.delete(t.user).where(eq(t.user.id, u.id))).rejects.toThrow();
+    await tdb.db
+      .update(t.consentLog)
+      .set({ subjectHash: "h1:test", subjectDeletedAt: new Date() })
+      .where(eq(t.consentLog.id, consent!.id));
     await tdb.db.delete(t.user).where(eq(t.user.id, u.id));
 
     for (const table of [t.subscription, t.entitlement, t.customer, t.bookmark, t.consentLog]) {
       expect(await tdb.db.select().from(table).where(eq(table.userId, u.id))).toEqual([]);
     }
+    // The consent row stays, without the user.
+    const [kept] = await tdb.db.select().from(t.consentLog).where(eq(t.consentLog.id, consent!.id));
+    expect(kept).toMatchObject({ userId: null, subjectHash: "h1:test" });
     const [p] = await tdb.db
       .select()
       .from(t.payment)

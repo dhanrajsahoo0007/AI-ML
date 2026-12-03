@@ -85,10 +85,22 @@ export const subscription = pgTable(
     country: char("country", { length: 2 }),
     priceTier: priceTier("price_tier"),
     providerPriceId: text("provider_price_id"),
+    // T-043: a refund or lost dispute revokes access (`access_revoked_at`) and asks for the subscription to be
+    // cancelled at the provider, so the customer is not charged again. The call happens after the webhook's
+    // transaction (features/billing/cancellation.ts); a failure is recorded here and retried by the scheduled jobs.
+    accessRevokedAt: tz("access_revoked_at"),
+    providerCancelRequestedAt: tz("provider_cancel_requested_at"),
+    providerCancelledAt: tz("provider_cancelled_at"),
+    providerCancelAttempts: integer("provider_cancel_attempts").notNull().default(0),
+    providerCancelAttemptedAt: tz("provider_cancel_attempted_at"),
+    providerCancelError: text("provider_cancel_error"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
+    index("subscription_provider_cancel_pending_idx")
+      .on(t.providerCancelRequestedAt)
+      .where(sql`${t.providerCancelRequestedAt} is not null and ${t.providerCancelledAt} is null`),
     uniqueIndex("subscription_provider_subscription_key").on(t.provider, t.providerSubscriptionId),
     index("subscription_user_status_idx").on(t.userId, t.status),
     // At most one live subscription per user (on_hold is the dunning grace period, still live). The billing

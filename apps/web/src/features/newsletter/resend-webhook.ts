@@ -1,8 +1,8 @@
 import "server-only";
-import { eq, and } from "drizzle-orm";
+import { eq, and, or } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/server/db/client";
-import { newsletterEvent, webhookEvent } from "@/server/db/schema";
+import { newsletterEvent, newsletterSubscriber, webhookEvent } from "@/server/db/schema";
 import { normalizeEmail, type SuppressReason } from "./store";
 import { PostgresNewsletterStore, subscribersByEmail } from "./store-postgres";
 
@@ -10,7 +10,10 @@ import { PostgresNewsletterStore, subscribersByEmail } from "./store-postgres";
 //
 //   email.delivered | email.opened | email.clicked   → an event row for each known subscriber among the recipients
 //   email.bounced (hard) | email.complained          → suppress the address (creating it if unknown), then the row
-//   anything else (email.sent, email.delivery_delayed, contact.*, …) → stored for idempotency, otherwise ignored
+//   contact.updated with unsubscribed: true          → unsubscribe the subscriber (T-041: someone used Resend's
+//   contact.deleted                                    unsubscribe link, or the contact was removed at Resend), with
+//                                                      the withdrawal in consent_log; never re-subscribes anyone
+//   anything else (email.sent, email.delivery_delayed, contact.created, …) → stored for idempotency, otherwise ignored
 //
 // Idempotent like billing (plan §9.3): `webhook_event` (provider `resend`, event_id = svix-id) is claimed with
 // INSERT … ON CONFLICT DO NOTHING in the same transaction as the effects, so a retry after a failure re-runs the
@@ -44,6 +47,10 @@ export const resendEventSchema = z.object({
       to: z.union([z.array(z.string().max(320)).max(100), z.string().max(320)]).optional(),
       tags: tagsSchema.optional(),
       bounce: z.object({ type: z.string().max(64).optional(), subType: z.string().max(64).optional() }).optional(),
+      // contact.* events (Resend's contact payload): the contact's id, address and global unsubscribe status.
+      id: z.string().max(200).optional(),
+      email: z.string().max(320).optional(),
+      unsubscribed: z.boolean().optional(),
     })
     .default({}),
 });
@@ -101,8 +108,14 @@ function trimmed(event: ResendEvent) {
     tags: event.data.tags ?? null,
     bounce: event.data.bounce ?? null,
     recipients: recipients(event).length,
+    ...(event.type.startsWith("contact.")
+      ? { contact_id: event.data.id ?? null, unsubscribed: event.data.unsubscribed ?? null }
+      : {}),
   };
 }
+
+const CONTACT_UNSUBSCRIBES = (event: ResendEvent) =>
+  event.type === "contact.deleted" || (event.type === "contact.updated" && event.data.unsubscribed === true);
 
 export async function processResendEvent(
   db: Db,
@@ -122,6 +135,25 @@ export async function processResendEvent(
         .update(webhookEvent)
         .set({ processedAt: new Date() })
         .where(and(eq(webhookEvent.provider, RESEND_PROVIDER), eq(webhookEvent.eventId, eventId)));
+
+    if (CONTACT_UNSUBSCRIBES(event)) {
+      const email = event.data.email ? normalizeEmail(event.data.email) : null;
+      const match = [
+        ...(event.data.id ? [eq(newsletterSubscriber.resendContactId, event.data.id)] : []),
+        ...(email ? [eq(newsletterSubscriber.email, email)] : []),
+      ];
+      const found = match.length
+        ? await tx
+            .select({ id: newsletterSubscriber.id })
+            .from(newsletterSubscriber)
+            .where(or(...match))
+        : [];
+      const store = new PostgresNewsletterStore(tx);
+      let changed = false;
+      for (const s of found) changed = Boolean((await store.unsubscribe(s.id))?.changed) || changed;
+      await markProcessed();
+      return changed ? "processed" : "ignored";
+    }
 
     const type = EVENT_TYPES[event.type as keyof typeof EVENT_TYPES];
     if (!type) {

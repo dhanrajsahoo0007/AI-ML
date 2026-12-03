@@ -139,7 +139,8 @@ only). Build outputs (src/generated/, .build-cache/, public/\_a/) are gitignored
 **Data model at a glance** (Postgres, `apps/web/src/server/db/schema/`): auth `user`, `session`, `account`,
 `verification`; billing `customer`, `subscription`, `entitlement`, `payment`, `fx_rate`, `webhook_event`, view
 `current_entitlement`; account data `consent_log`, `progress`, `bookmark`, `audit_log`; newsletter
-`newsletter_subscriber`, `newsletter_event`. IDs are UUIDv7 made in the app.
+`newsletter_subscriber`, `newsletter_event`, `newsletter_sync` (Resend push queue), `newsletter_broadcast` (one send
+per issue and audience). IDs are UUIDv7 made in the app.
 
 **Where logic lives:**
 
@@ -153,6 +154,7 @@ only). Build outputs (src/generated/, .build-cache/, public/\_a/) are gitignored
 | Edge (middleware imports only this)       | `apps/web/src/server/edge/`                                                                        |
 | API wrapper, env, logs                    | `apps/web/src/server/http.ts`, `apps/web/src/server/env.ts`, `apps/web/src/server/log.ts`          |
 | Database client, schema, migrations       | `apps/web/src/server/db/`, `apps/web/drizzle/`                                                     |
+| Scheduled jobs (Cron Triggers), retention | `apps/web/src/features/jobs/`                                                                      |
 | Sign-in, sessions, account, progress      | `apps/web/src/features/auth/`, `apps/web/src/features/account/`, `apps/web/src/features/progress/` |
 | Practice ratings and interview stories    | `apps/web/src/features/practice/`, `apps/web/src/lib/practice-sync.ts`                             |
 | SEO, headers, OG, JSON-LD                 | `apps/web/src/features/seo/`                                                                       |
@@ -263,7 +265,9 @@ answer MoR KYC; set prices and free articles.
 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`; test only: `ENABLE_TEST_LOGIN`, `TEST_LOGIN_KEY`. Edge:
 `ENTITLEMENT_SECRET`, `ENTITLEMENT_SECRET_PREVIOUS`, `SECTIONS_KILL`, `SMOKE_KEY` (deploy smoke tests reach
 production on workers.dev; every other non-canonical host redirects to `BETTER_AUTH_URL`). Newsletter/email: `NEWSLETTER_TOKEN_SECRET`,
-`RESEND_API_KEY`, `RESEND_SEGMENT_ID`, `RESEND_PRO_SEGMENT_ID`. Observability (all optional, off when unset):
+`RESEND_API_KEY`, `RESEND_SEGMENT_ID`, `RESEND_PRO_SEGMENT_ID`, `RESEND_WEBHOOK_SECRET`. Privacy:
+`PRIVACY_HASH_SECRET` (keyed hash of addresses in anonymised consent and suppression records; never rotate). The
+Worker's scheduled jobs read `DATABASE_URL` as a Worker secret until the Hyperdrive binding exists. Observability (all optional, off when unset):
 `NEXT_PUBLIC_SENTRY_DSN`, `SENTRY_DSN`, `NEXT_PUBLIC_POSTHOG_KEY`, `NEXT_PUBLIC_POSTHOG_HOST`,
 `NEXT_PUBLIC_CF_BEACON_TOKEN`, `SENTRY_AUTH_TOKEN`. Deploy: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` (GitHub
 environments).

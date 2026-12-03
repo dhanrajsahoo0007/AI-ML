@@ -2,6 +2,7 @@ import "server-only";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/server/db/client";
 import { consentLog, newsletterSubscriber } from "@/server/db/schema";
+import { queueSync } from "./list-sync";
 import {
   isSuppressed,
   nextConfirmation,
@@ -19,7 +20,9 @@ import {
 // NewsletterStore over Postgres (plan §15.2 "Data"): `newsletter_subscriber` (unique lower-cased email) and
 // `consent_log` (kind `newsletter_opt_in`). Every transition is one transaction with a row lock, so two
 // concurrent requests for the same address can't both win, and a status change and its consent row are
-// written together. Same contract as MemoryNewsletterStore (store.contract.ts runs against both).
+// written together. Same contract as MemoryNewsletterStore (store.contract.ts runs against both). Every change
+// that affects who gets Broadcasts also queues the subscriber for the Resend list sync in the same transaction
+// (list-sync.ts, T-041), so the request never waits on Resend.
 
 /** A drizzle database or an open transaction (the webhook processor runs the store inside its own). */
 type Queryable = Db | Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -37,7 +40,8 @@ const cleanCountry = (c: string | null | undefined) =>
 function toSubscriber(row: Row): Subscriber {
   return {
     id: row.id,
-    email: row.email,
+    // An anonymised row (account deleted) has no address; it is never returned for an address lookup.
+    email: row.email ?? "",
     status: row.status,
     source: row.source,
     userId: row.userId,
@@ -48,10 +52,29 @@ function toSubscriber(row: Row): Subscriber {
 }
 
 export class PostgresNewsletterStore implements NewsletterStore {
+  /**
+   * @param hashEmail the keyed hash of server/db/email-hash.ts (T-045). With it, a sign-up from an address whose
+   *   bounced or complained row was anonymised (account deleted) is still suppressed.
+   */
   constructor(
     private readonly db: Queryable,
-    private readonly now: () => Date = () => new Date()
+    private readonly now: () => Date = () => new Date(),
+    private readonly hashEmail?: (email: string) => Promise<string>
   ) {}
+
+  /** The anonymised suppression row for an address, if any (T-045). */
+  private async suppressedByHash(tx: Queryable, email: string): Promise<Row | undefined> {
+    if (!this.hashEmail) return undefined;
+    const hash = await this.hashEmail(email);
+    const [row] = await tx
+      .select()
+      .from(newsletterSubscriber)
+      .where(
+        and(eq(newsletterSubscriber.emailHash, hash), inArray(newsletterSubscriber.status, ["bounced", "complained"]))
+      )
+      .limit(1);
+    return row;
+  }
 
   private async lockByEmail(tx: Queryable, email: string): Promise<Row | undefined> {
     const [row] = await tx
@@ -94,6 +117,8 @@ export class PostgresNewsletterStore implements NewsletterStore {
   async upsertPending(input: PendingInput) {
     const email = normalizeEmail(input.email);
     return this.db.transaction(async (tx) => {
+      const hashed = await this.suppressedByHash(tx, email);
+      if (hashed) return { subscriber: { ...toSubscriber(hashed), email }, outcome: "suppressed" as const };
       const created = await this.insertIfNew(tx, {
         email,
         status: "pending",
@@ -146,6 +171,7 @@ export class PostgresNewsletterStore implements NewsletterStore {
         textVersion: consent.consentVersion,
         country: row.country,
       });
+      await queueSync(tx, id, this.now());
       return { subscriber: toSubscriber(updated!), changed: true };
     });
   }
@@ -153,6 +179,8 @@ export class PostgresNewsletterStore implements NewsletterStore {
   async subscribeVerified(input: VerifiedInput): Promise<Transition> {
     const email = normalizeEmail(input.email);
     return this.db.transaction(async (tx) => {
+      const hashed = await this.suppressedByHash(tx, email);
+      if (hashed) return { subscriber: { ...toSubscriber(hashed), email }, changed: false };
       const created = await this.insertIfNew(tx, {
         email,
         status: "active",
@@ -169,6 +197,7 @@ export class PostgresNewsletterStore implements NewsletterStore {
           textVersion: input.consentVersion,
           country: input.country,
         });
+        await queueSync(tx, created.id, this.now());
         return { subscriber: toSubscriber(created), changed: true };
       }
 
@@ -181,6 +210,8 @@ export class PostgresNewsletterStore implements NewsletterStore {
           .set({ userId: input.userId })
           .where(eq(newsletterSubscriber.id, existing.id))
           .returning();
+        // The link can change Pro segment membership.
+        await queueSync(tx, existing.id, this.now());
         return { subscriber: toSubscriber(linked!), changed: false };
       }
       const [updated] = await tx
@@ -200,6 +231,7 @@ export class PostgresNewsletterStore implements NewsletterStore {
         textVersion: input.consentVersion,
         country: input.country,
       });
+      await queueSync(tx, existing.id, this.now());
       return { subscriber: toSubscriber(updated!), changed: true };
     });
   }
@@ -216,18 +248,22 @@ export class PostgresNewsletterStore implements NewsletterStore {
         .where(eq(newsletterSubscriber.id, id))
         .returning();
       await this.logConsent(tx, { subscriberId: id, userId: row.userId, textVersion: WITHDRAWN_VERSION });
+      await queueSync(tx, id, this.now());
       return { subscriber: toSubscriber(updated!), changed: true };
     });
   }
 
   async suppress(email: string, reason: SuppressReason): Promise<Subscriber> {
     const normalized = normalizeEmail(email);
-    const [row] = await this.db
-      .insert(newsletterSubscriber)
-      .values({ email: normalized, status: reason, source: "suppression", createdAt: this.now() })
-      .onConflictDoUpdate({ target: newsletterSubscriber.email, set: { status: reason } })
-      .returning();
-    return toSubscriber(row!);
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(newsletterSubscriber)
+        .values({ email: normalized, status: reason, source: "suppression", createdAt: this.now() })
+        .onConflictDoUpdate({ target: newsletterSubscriber.email, set: { status: reason } })
+        .returning();
+      await queueSync(tx, row!.id, this.now());
+      return toSubscriber(row!);
+    });
   }
 
   async findByEmail(email: string): Promise<Subscriber | null> {

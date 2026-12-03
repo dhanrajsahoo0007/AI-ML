@@ -21,6 +21,7 @@ export async function setupAuthTestEnv(extra: Record<string, string> = {}) {
     BETTER_AUTH_SECRET: "vitest-secret-0123456789abcdef0123456789abcdef",
     ENABLE_TEST_LOGIN: "1",
     TEST_LOGIN_KEY: TEST_KEY,
+    PRIVACY_HASH_SECRET: "vitest-privacy-hash-secret-0123456789abcdef",
     ...extra,
   };
   for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);

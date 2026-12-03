@@ -2,14 +2,17 @@ import "server-only";
 import { z } from "zod";
 import { SITE_URL } from "../../config/business";
 import type { EmailQueueProducer, EmailSender } from "../email";
-import { EmailNotConfiguredError, emailSenderFor } from "../email";
+import { contactsFor, EmailNotConfiguredError, emailSenderFor } from "../email";
 import { publicNav, SUBSCRIBE_KIND as NEWSLETTER_KIND } from "../sections/public";
 import { APP_ENVS, type AppEnv } from "../sections/schema";
 import type { Db } from "@/server/db/client";
 import { databaseUrl } from "@/server/db/config";
+import { emailHash, privacyHashSecret, PrivacyHashNotConfiguredError } from "@/server/db/email-hash";
 import { cloudflareBindings } from "@/server/env";
 import { parseKillList } from "@/server/edge/sections-gate";
 import { checkRateLimit } from "@/server/http";
+import { log } from "@/server/log";
+import { processNewsletterSync, segmentsFrom } from "./list-sync";
 import type { RateLimiter } from "./rate-limit";
 import type { NewsletterDeps } from "./service";
 import { MemoryNewsletterStore, type NewsletterStore } from "./store";
@@ -127,7 +130,19 @@ export function hasDatabase(): boolean {
  * only APP_ENV=local accepts (NotConfiguredError → 503 elsewhere).
  */
 export function newsletterStore(db?: () => Db, appEnv: AppEnv = currentAppEnv()): NewsletterStore {
-  return db && hasDatabase() ? new PostgresNewsletterStore(db()) : memoryStore(appEnv);
+  return db && hasDatabase()
+    ? new PostgresNewsletterStore(db(), undefined, (email) => emailHash(email, hashSecret(appEnv)))
+    : memoryStore(appEnv);
+}
+
+/** PRIVACY_HASH_SECRET (T-045); missing in staging or production → NotConfiguredError (503), as for the token secret. */
+function hashSecret(appEnv: AppEnv): string {
+  try {
+    return privacyHashSecret(process.env, appEnv);
+  } catch (e) {
+    if (e instanceof PrivacyHashNotConfiguredError) throw new NotConfiguredError(e.message);
+    throw e;
+  }
 }
 
 export function newsletterDeps(href: string, db?: () => Db): NewsletterDeps {
@@ -153,4 +168,24 @@ export function newsletterDeps(href: string, db?: () => Db): NewsletterDeps {
       };
     },
   };
+}
+
+/**
+ * T-041: a best-effort push of the subscribers this request just queued to Resend's contact list, right after the
+ * request's own transaction. Without RESEND_API_KEY / RESEND_SEGMENT_ID, or without a database, it does nothing;
+ * a failure is logged (no address) and left to the scheduled retry. Never throws: the request already succeeded.
+ */
+export async function pushNewsletterSync(db: () => Db, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const contacts = contactsFor({ RESEND_API_KEY: env.RESEND_API_KEY || undefined });
+  const segments = segmentsFrom({
+    RESEND_SEGMENT_ID: env.RESEND_SEGMENT_ID || undefined,
+    RESEND_PRO_SEGMENT_ID: env.RESEND_PRO_SEGMENT_ID || undefined,
+  });
+  if (!contacts || !segments || !hasDatabase()) return;
+  try {
+    const report = await processNewsletterSync(db(), contacts, segments, { onlyFresh: true, limit: 3 });
+    if (report.failed > 0) log.warn("newsletter sync push failed; queued for retry", { failed: report.failed });
+  } catch (err) {
+    log.error("newsletter sync push failed", { error: err instanceof Error ? err.name : "unknown" });
+  }
 }

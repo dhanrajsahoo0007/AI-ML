@@ -6,13 +6,19 @@ handlers and the account pages. Code-owner review required (`.github/CODEOWNERS`
 ## Public API
 
 - `client.ts`: `createDb()` → `DbHandle` (one lazy, one-connection pool per request; always closed), `withDb(fn)`,
-  `Db` type, `onQuery()` query-log hook, `hyperdriveConnectionString()` (registered as the connection-string source
-  when the module loads).
+  `Db` type, `hyperdriveConnectionString()` (registered as the connection-string source
+  when the module loads). The handle itself (and the `onQuery()` query-log hook) is in `connect.ts` (no
+  `server-only`, no env helpers), which only the
+  Worker's scheduled jobs import directly (`apps/web/src/features/jobs/scheduled.ts`), passing the connection
+  string from the Worker env; everything else imports `client.ts`.
 - `config.ts`: `readAppEnv()`, `databaseUrl()`, `assertDatabaseAllowed()` (boot guard), `assertLocalDatabase()`,
   `setConnectionStringSource()` (Hyperdrive hook), `databaseHost()`.
 - `schema/`: every table, enum and view (`schema/index.ts` re-exports `auth`, `billing`, `newsletter`,
   `account-data`, `views`); `schema/columns.ts` shared column helpers.
 - `consent.ts`: `CONSENT_VERSIONS`, `recordConsentOnce()`. `uuid.ts`: `uuidv7()` (all primary keys).
+- `email-hash.ts`: `emailHash(email, secret)` (`h1:` + HMAC-SHA256 of the normalised address) and
+  `privacyHashSecret()` (`PRIVACY_HASH_SECRET`; a dev value only for local, test and preview). Used for anonymised
+  consent and suppression records (T-045). No previous-key slot: rotating it orphans every stored hash.
 - `migrate.ts`: `npm run db:migrate -w web` applies `apps/web/drizzle/*.sql` in order.
 - `testing.ts`: `testDatabaseAvailable()`, `createTestDatabase()` for integration tests.
 - `test-users.ts` + `seed-test.ts`: seeded users per role (`free`, `pro_monthly`, `pro_yearly`, `pro_expired`,

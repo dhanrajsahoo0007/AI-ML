@@ -10,3 +10,4 @@ export {
   type SubscriptionCanceller,
 } from "./data";
 export { describeDevice } from "./device";
+export { PrivacyHashNotConfiguredError } from "@/server/db/email-hash";
