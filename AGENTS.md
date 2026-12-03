@@ -5,7 +5,8 @@ Instructions for coding agents working in this repo. Humans start with `README.m
 `.claude/skills/*/SKILL.md` doesn't exist. Things not built yet go under a **Planned** heading, which the check skips.
 
 Deeper guides live next to the code: `apps/web/content/AGENTS.md`, `apps/web/assets/AGENTS.md`,
-`apps/web/src/server/db/AGENTS.md`, `apps/web/src/server/edge/AGENTS.md` and `apps/web/src/features/<x>/AGENTS.md`.
+`apps/web/src/server/db/AGENTS.md`, `apps/web/src/server/edge/AGENTS.md` and `apps/web/src/features/<x>/AGENTS.md`
+(billing: `apps/web/src/features/billing/AGENTS.md`).
 Step-by-step skills are in `.claude/skills/` (`add-article`, `add-section`, `release-section`, `add-asset`,
 `add-api-route`, `add-migration`, `add-dsa-problem`, `write-newsletter-issue`, `review-before-merge`,
 `governance-check`).
@@ -435,8 +436,8 @@ as data in `governance/` (registers such as `governance/vendors.yaml`, `governan
 
 **Not built yet**; the AGENTS.md check skips this section. Move an item up when it lands.
 
-- `AGENTS.md` guides for the billing, entitlements and paywall features (`apps/web/src/features/billing/`,
-  `apps/web/src/features/entitlements/`, `apps/web/src/features/paywall/`), which exist without one.
+- `AGENTS.md` guides for the entitlements and paywall features (`apps/web/src/features/entitlements/`,
+  `apps/web/src/features/paywall/`), which exist without one.
 - A standby merchant of record behind `BILLING_PRIMARY` (none chosen yet).
 - DSA stage C judge; R2 media buckets and a regional cache; creating the Hyperdrive configs, Analytics Engine
   datasets and email queues (owner; the code already reads those bindings when present).

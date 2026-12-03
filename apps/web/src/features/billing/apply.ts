@@ -1,13 +1,15 @@
-import { and, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/server/db/client";
 import { auditLog, customer, entitlement, fxRate, payment, subscription, user, webhookEvent } from "@/server/db/schema";
 import type { BillingEvent, Plan, ProviderId, SubscriptionSnapshot, SubscriptionStatus } from "./events";
 import { priceTierFor } from "./plans";
 import {
+  accessAfterMoneyBack,
+  coveredByAnotherPayment,
   isLive,
+  isMoneyBack,
   needsProviderCancel,
   paymentStatusAfter,
-  revokesAccess,
   subscriptionTransition,
   type PaymentStatus,
   type StoredEntitlementRow,
@@ -354,10 +356,83 @@ async function linkEarlyPayments(
   for (const p of linked) {
     const target = `payment:${ctx.provider}:${p.providerPaymentId}`;
     await audit(tx, ctx.actor, "billing.payment_linked", target, { subscription: subscriptionId });
-    if (p.userId && revokesAccess(p.status as PaymentStatus)) {
-      await revoke(tx, ctx, p.userId, p.status, target, { subscriptionId, providerSubscriptionId });
+    if (p.userId && isMoneyBack(p.status as PaymentStatus)) {
+      await settleMoneyBack(tx, ctx, {
+        providerPaymentId: p.providerPaymentId,
+        status: p.status as PaymentStatus,
+        userId: p.userId,
+        link: { subscriptionId, providerSubscriptionId },
+      });
     }
   }
+}
+
+/**
+ * A refund or lost dispute was recorded for a payment of `userId`: end access and cancel the subscription, or keep
+ * both, by accessAfterMoneyBack (./state-machine.ts). Keeping access is written to audit_log with the reason.
+ */
+async function settleMoneyBack(
+  tx: Exec,
+  ctx: ApplyContext,
+  input: { providerPaymentId: string; status: PaymentStatus; userId: string; link: PaymentLink }
+) {
+  const { providerPaymentId, status, userId, link } = input;
+  const target = `payment:${ctx.provider}:${providerPaymentId}`;
+  const [row] = await tx
+    .select({ id: payment.id, createdAt: payment.createdAt })
+    .from(payment)
+    .where(and(eq(payment.provider, ctx.provider), eq(payment.providerPaymentId, providerPaymentId)))
+    .limit(1);
+  // The other payments of the same subscription (by our row, else the provider's id; with neither, the user's
+  // unlinked payments and those of the live subscriptions revoke() would cancel), to tell a duplicate or older
+  // charge from the one paying for the current period.
+  const scope = link.subscriptionId
+    ? eq(payment.subscriptionId, link.subscriptionId)
+    : link.providerSubscriptionId
+      ? eq(payment.providerSubscriptionId, link.providerSubscriptionId)
+      : and(
+          eq(payment.userId, userId),
+          or(
+            isNull(payment.subscriptionId),
+            inArray(
+              payment.subscriptionId,
+              tx
+                .select({ id: subscription.id })
+                .from(subscription)
+                .where(
+                  and(
+                    eq(subscription.userId, userId),
+                    eq(subscription.provider, ctx.provider),
+                    inArray(subscription.status, ["active", "on_hold"])
+                  )
+                )
+            )
+          )
+        );
+  const others =
+    status === "refunded"
+      ? await tx
+          .select({ status: payment.status, createdAt: payment.createdAt })
+          .from(payment)
+          .where(and(eq(payment.provider, ctx.provider), scope, ne(payment.id, row.id)))
+      : [];
+  const decision = accessAfterMoneyBack(
+    status,
+    coveredByAnotherPayment(
+      { status, createdAt: row.createdAt },
+      others.map((o) => ({ status: o.status as PaymentStatus, createdAt: o.createdAt }))
+    )
+  );
+  if (!decision) return;
+  if (decision.end) {
+    await revoke(tx, ctx, userId, decision.reason, target, link);
+    return;
+  }
+  await audit(tx, ctx.actor, "billing.refund_access_kept", `user:${userId}`, {
+    reason: decision.reason,
+    payment: target,
+    subscription: link.subscriptionId,
+  });
 }
 
 async function applyMoneyEvent(
@@ -422,6 +497,7 @@ async function applyMoneyEvent(
         providerSubscriptionId,
         status,
         ...money,
+        createdAt: ctx.now,
       })
       .onConflictDoUpdate({
         target: [payment.provider, payment.providerPaymentId],
@@ -435,9 +511,14 @@ async function applyMoneyEvent(
   } else {
     // The refund or dispute arrived before its payment: keep the status; the payment event fills the rest.
     const m = event.kind === "refund" ? event.refund : event.dispute;
-    await tx
-      .insert(payment)
-      .values({ provider: ctx.provider, providerPaymentId, status, currency: m.currency, amountMinor: m.amountMinor });
+    await tx.insert(payment).values({
+      provider: ctx.provider,
+      providerPaymentId,
+      status,
+      currency: m.currency,
+      amountMinor: m.amountMinor,
+      createdAt: ctx.now,
+    });
   }
 
   const target = `payment:${ctx.provider}:${providerPaymentId}`;
@@ -448,9 +529,17 @@ async function applyMoneyEvent(
         ? "billing.refund"
         : `billing.dispute.${event.type}`;
   await audit(tx, ctx.actor, action, target, { event: event.id, from: existing?.status ?? null, to: status });
-  const newlyFinal = revokesAccess(status) && !(existing && revokesAccess(existing.status as PaymentStatus));
-  if (userId && (newlyFinal || (revokesAccess(status) && event.kind === "payment" && !existing?.userId))) {
-    await revoke(tx, ctx, userId, status, target, { subscriptionId, providerSubscriptionId });
+  // Decide once per change into a refund or dispute status, or when the payment event first tells us whose payment
+  // an earlier refund or dispute was for.
+  const changed = existing?.status !== status;
+  const userJustKnown = event.kind === "payment" && !existing?.userId;
+  if (userId && isMoneyBack(status) && (changed || userJustKnown)) {
+    await settleMoneyBack(tx, ctx, {
+      providerPaymentId,
+      status,
+      userId,
+      link: { subscriptionId, providerSubscriptionId },
+    });
   }
 }
 
