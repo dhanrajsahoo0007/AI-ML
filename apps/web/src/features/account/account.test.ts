@@ -49,6 +49,12 @@ describe.skipIf(!available)("account data (integration)", () => {
       cookie: theirs,
     });
 
+    // A refund request of each user (T-044): only the user's own is exported.
+    await env.tdb.db.insert(t.refundRequest).values([
+      { userId: env.ids.pro_monthly, kind: "guarantee", guaranteeEligible: true, note: "my own note" },
+      { userId: env.ids.pro_yearly, kind: "other", guaranteeEligible: false, note: "secret-other-user note" },
+    ]);
+
     const res = await call(exportRoute, "/api/account/export", { cookie: mine });
     expect(res.status).toBe(200);
     expect(res.headers.get("content-disposition")).toMatch(/^attachment; filename="tokenstoscale-export-/);
@@ -57,6 +63,7 @@ describe.skipIf(!available)("account data (integration)", () => {
     expect(data.profile.email).toBe("pro-monthly@users.tokenstoscale.test");
     expect(data.progress.map((p: { contentKey: string }) => p.contentKey)).toEqual(["system-design/caching/cdn"]);
     expect(data.billing.subscriptions).toHaveLength(1);
+    expect(data.billing.refundRequests).toMatchObject([{ kind: "guarantee", note: "my own note", status: "open" }]);
     expect(data.consents[0].kind).toBe("age_confirmation");
     // Nothing that identifies another user, and no secrets.
     for (const key of ["free", "pro_yearly", "pro_expired", "on_hold", "admin"] as const) {

@@ -8,6 +8,8 @@
 interface CloudflareEnv {
   /** `vars.APP_ENV` per environment (also inlined at build by next.config.ts). */
   APP_ENV?: "local" | "preview" | "staging" | "production";
+  /** `vars.CSP_MODE` per environment: `report-only` or `enforce` for the HTML documents' CSP (T-060). */
+  CSP_MODE?: string;
   /** Secret: comma-separated section keys served as a 503 maintenance page (plan §5.1.1). */
   SECTIONS_KILL?: string;
   /** Secrets: `<kid>:<base64url key>` for the `tts_ent` cookie (plan §11.3). */
@@ -39,6 +41,7 @@ interface CloudflareEnv {
   RL_EMAIL_LINK?: WorkersRateLimitBinding;
   RL_CSP?: WorkersRateLimitBinding;
   RL_VITALS?: WorkersRateLimitBinding;
+  RL_REFUND?: WorkersRateLimitBinding;
   /** Secret: Resend API key; the email queue consumer reads it from the Worker env (src/features/email/). */
   RESEND_API_KEY?: string;
   /** Vars: the Resend segments Broadcasts go to; the newsletter list sync (scheduled jobs) keeps them filled. */

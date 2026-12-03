@@ -29,7 +29,9 @@
   // APP_ENV is also inlined at build by next.config.ts (section states are resolved per build); the
   // runtime value labels logs. SECTIONS_KILL (the §5.1.1 kill switch) is a secret, not a var, so a
   // deploy never resets it: `wrangler secret put SECTIONS_KILL --env production` (e.g. "dsa,cloud").
-  "vars": { "APP_ENV": "local" },
+  // CSP_MODE: `report-only` or `enforce`, the one switch for the HTML documents' Content-Security-Policy
+  // (src/features/seo/csp.worker.ts; rollout in AGENTS.md, Runbooks, "Enforce the CSP"). Every environment sets it.
+  "vars": { "APP_ENV": "local", "CSP_MODE": "report-only" },
 
   // Cron Triggers (UTC) for the scheduled jobs (T-042): src/features/jobs/scheduled.ts maps each expression to its
   // jobs (CRON / SCHEDULE there; tests/unit/wrangler-config.test.ts keeps both in sync). Hourly: cancellations at the
@@ -63,6 +65,7 @@
     { "name": "RL_EMAIL_LINK", "namespace_id": "1011", "simple": { "limit": 30, "period": 60 } },
     { "name": "RL_CSP", "namespace_id": "1012", "simple": { "limit": 30, "period": 60 } },
     { "name": "RL_VITALS", "namespace_id": "1013", "simple": { "limit": 60, "period": 60 } },
+    { "name": "RL_REFUND", "namespace_id": "1014", "simple": { "limit": 5, "period": 60 } },
   ],
 
   // ── Account-bound bindings (uncomment per environment once the resources exist) ──────────────────
@@ -101,7 +104,7 @@
     "preview": {
       "workers_dev": true,
       "preview_urls": true,
-      "vars": { "APP_ENV": "preview" },
+      "vars": { "APP_ENV": "preview", "CSP_MODE": "report-only" },
       // No scheduled jobs for per-PR previews: they would email real reminders from a preview database.
       "triggers": { "crons": [] },
       "ratelimits": [
@@ -118,6 +121,7 @@
         { "name": "RL_EMAIL_LINK", "namespace_id": "2011", "simple": { "limit": 30, "period": 60 } },
         { "name": "RL_CSP", "namespace_id": "2012", "simple": { "limit": 30, "period": 60 } },
         { "name": "RL_VITALS", "namespace_id": "2013", "simple": { "limit": 60, "period": 60 } },
+        { "name": "RL_REFUND", "namespace_id": "2014", "simple": { "limit": 5, "period": 60 } },
       ],
       // TODO(account): r2_buckets as above (preview names), and:
       // "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "<hyperdrive-config-id-preview>" }],
@@ -135,7 +139,7 @@
     "staging": {
       "workers_dev": true,
       "preview_urls": false,
-      "vars": { "APP_ENV": "staging" },
+      "vars": { "APP_ENV": "staging", "CSP_MODE": "report-only" },
       "triggers": { "crons": ["7 * * * *", "30 4 * * *"] },
       "ratelimits": [
         { "name": "RL_AUTH", "namespace_id": "3001", "simple": { "limit": 10, "period": 60 } },
@@ -151,6 +155,7 @@
         { "name": "RL_EMAIL_LINK", "namespace_id": "3011", "simple": { "limit": 30, "period": 60 } },
         { "name": "RL_CSP", "namespace_id": "3012", "simple": { "limit": 30, "period": 60 } },
         { "name": "RL_VITALS", "namespace_id": "3013", "simple": { "limit": 60, "period": 60 } },
+        { "name": "RL_REFUND", "namespace_id": "3014", "simple": { "limit": 5, "period": 60 } },
       ],
       // TODO(account): r2_buckets as above (staging names), and:
       // "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "<hyperdrive-config-id-staging>" }],
@@ -170,7 +175,9 @@
     "production": {
       "workers_dev": true,
       "preview_urls": false,
-      "vars": { "APP_ENV": "production" },
+      // CSP_MODE stays `off` (the Worker does not rewrite HTML) until staging has run `report-only` on a real Worker
+      // without errors; then `report-only`, then `enforce` (AGENTS.md, Runbooks, "Enforce the CSP").
+      "vars": { "APP_ENV": "production", "CSP_MODE": "off" },
       "triggers": { "crons": ["7 * * * *", "30 4 * * *"] },
       "ratelimits": [
         { "name": "RL_AUTH", "namespace_id": "4001", "simple": { "limit": 10, "period": 60 } },
@@ -186,6 +193,7 @@
         { "name": "RL_EMAIL_LINK", "namespace_id": "4011", "simple": { "limit": 30, "period": 60 } },
         { "name": "RL_CSP", "namespace_id": "4012", "simple": { "limit": 30, "period": 60 } },
         { "name": "RL_VITALS", "namespace_id": "4013", "simple": { "limit": 60, "period": 60 } },
+        { "name": "RL_REFUND", "namespace_id": "4014", "simple": { "limit": 5, "period": 60 } },
       ],
       // TODO(account): r2_buckets as above (production names), and:
       // "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "<hyperdrive-config-id-production>" }],

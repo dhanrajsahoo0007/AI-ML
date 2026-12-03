@@ -10,6 +10,7 @@ const STATIC_PATHS = [
   "/pricing",
   "/contact",
   "/security",
+  "/accessibility",
   "/legal/terms",
   "/legal/privacy",
   "/legal/refunds",

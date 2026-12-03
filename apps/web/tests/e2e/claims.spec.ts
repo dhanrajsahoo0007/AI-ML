@@ -5,7 +5,8 @@ import { builtAppEnv, buildSections } from "./support/registry";
 //   - the plans on /pricing name only sections that are `on` in the build under test (CI runs this against a
 //     preview-profile and a production-profile build; states come from content/sections.yaml, never from here);
 //   - no outcome promise in the footer, and the trademark and non-affiliation notice on every page;
-//   - company questions are described as publicly reported, never as what a company asks.
+//   - company tags say "Reported at" only with a source; our own questions are "Practice for" / "Selected for"
+//     (src/lib/company-tags.ts, check G-IP-04), never what a company asks.
 
 const env = builtAppEnv();
 const sections = buildSections(env);
@@ -59,12 +60,17 @@ test.describe(`claims, APP_ENV=${env} @core`, () => {
     await expect(main).not.toContainText(/job-ready/i);
   });
 
-  test("company questions are described as publicly reported", async ({ page }) => {
+  test("company questions are split into reported and selected, and never said to be asked", async ({ page }) => {
     const directory = visible.find((s) => s.kind === "directory");
     test.skip(!directory, "no directory section is on in this build");
     await page.goto(directory!.href);
     const main = page.locator("main");
-    await expect(main).toContainText(/publicly reported/i);
-    await expect(main).not.toContainText(/Asked at|Asked in interviews/);
+    await expect(main.locator('[data-company-list="representative"]')).toContainText("Selected for company interviews");
+    await expect(main).not.toContainText(/Asked at|Asked in interviews|publicly reported to ask/);
+    // A representative tag is never labelled as reported.
+    const practice = main.locator('span[data-company-basis="representative"]');
+    if ((await practice.count()) > 0) {
+      await expect(practice.first()).toHaveText("Practice for");
+    }
   });
 });

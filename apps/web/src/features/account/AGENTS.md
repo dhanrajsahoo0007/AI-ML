@@ -35,7 +35,10 @@ rate limit, and require `isFreshSession()` (signed in within 10 minutes), else 4
   `email_hash`, and queued so the list sync deletes the Resend contact. The FKs then set `user_id` to NULL. A check
   constraint refuses a consent row with no subject, so a raw `DELETE FROM "user"` fails while consent rows exist:
   always delete through `deleteAccount`. The retention job deletes the consent rows 3 years later.
-- The export includes the newsletter consents of linked subscriptions as well as the account's own.
+- The export includes the newsletter consents of linked subscriptions as well as the account's own, and the
+  account's refund and withdrawal requests (`billing.refundRequests`).
+- **Refund requests outlive the account without the identity** (T-044): `deleteAccount` clears `refund_request.note`,
+  then the FK sets `user_id` to NULL; the retention job deletes the row 3 years after it was closed.
 - The deletion itself is written to `audit_log` without personal data.
 - **Live subscriptions block deletion** until billing registers a canceller with `setSubscriptionCanceller`
   (stream L), so nobody is deleted while still being charged.

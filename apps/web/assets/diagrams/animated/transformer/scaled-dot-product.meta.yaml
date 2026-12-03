@@ -1,15 +1,17 @@
 title: Scaled dot-product attention
 alt: >-
-  On the left, a small copy of the whole Transformer with the encoder's self-attention block ringed in orange, marked
-  "you are here". On the right, an orange dotted panel zooms into that block and reads from the bottom up. Queries Q
-  (blue) and keys K (teal) enter a lavender MatMul that compares every query with every key. A yellow-green Scale block
-  divides the scores by the square root of d_k, which is 8 when d_k is 64. A pink Mask block, marked optional, sets the
-  positions a token must not see to minus infinity. A green SoftMax turns each row of scores into weights that sum to
-  1. A second lavender MatMul multiplies the weights by the values V (lavender), which climb the right side and enter
-  from the side, and gives the output, Attention(Q, K, V).
+  A strip of small matrices for the three-token sentence "I love tea", read left to right in five steps. A small map
+  of the two-lane Transformer overview at the top left rings all three attention boxes, with the note that the same
+  arithmetic runs in every one. Blue queries Q and teal keys K, each 3 rows by 64, combine as Q times K transposed
+  into an orange 3 by 3 score table: 16, 4, 8; 4, 20, 12; 8, 12, 24. An arrow labelled "divide by the square root of
+  64, which is 8" gives the scaled scores 2.0, 0.5, 1.0; 0.5, 2.5, 1.5; 1.0, 1.5, 3.0. A softmax on each row gives
+  green weights that sum to 1: 0.63, 0.14, 0.23; 0.09, 0.67, 0.24; 0.10, 0.16, 0.74. Multiplying by the lavender
+  values V gives an orange 3 by 64 output. In the last step a branch below shows the decoder case: the scaled table
+  with minus infinity above the diagonal, whose softmax gives 1, 0, 0; 0.12, 0.88, 0; 0.10, 0.16, 0.74, so no token
+  puts weight on a later one.
 caption: >-
-  Queries are compared with keys, the scores are scaled, optionally masked and turned into weights, and the weights
-  mix the values. Adapted from Vaswani et al. (2017), Figure 2.
+  Every query meets every key in one table; the table is divided by √d_k, each row becomes weights that sum to 1, and
+  the weights mix the values. The decoder masks the future before the softmax.
 tags: [transformer, attention, scaled-dot-product, genai]
-source: vaswani-2017-attention
+source: original
 created: 2026-11-15

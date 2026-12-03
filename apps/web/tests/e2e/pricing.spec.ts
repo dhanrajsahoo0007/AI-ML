@@ -47,7 +47,7 @@ test.describe("regional pricing @core", () => {
         if (samplePrices) {
           await expect(heading).toContainText(`${c.monthly}/month`);
           await expect(heading).toContainText(`${c.yearly}/year`);
-          await expect(page.getByTestId("price-estimate")).toContainText("confirmed at checkout");
+          await expect(page.getByTestId("price-estimate")).toContainText("plus applicable taxes, shown at checkout");
         } else {
           await expect(heading).toHaveText("Price announced at launch");
         }

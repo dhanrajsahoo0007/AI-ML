@@ -3,9 +3,10 @@ import { desc, eq } from "drizzle-orm";
 import type { Db } from "@/server/db/client";
 import { currentEntitlement, payment, subscription } from "@/server/db/schema";
 import { isGuaranteeEligible } from "./guarantee";
+import { openRefundRequest } from "./refund-request";
 
 // What /account/billing shows (plan §9.3): the latest subscription, the effective entitlement, recent payments and
-// whether the 7-day money-back guarantee can still be requested.
+// whether the 7-day money-back guarantee still applies, and any open refund or withdrawal request (T-044).
 
 export async function billingOverview(db: Db, userId: string) {
   const [sub] = await db
@@ -39,5 +40,6 @@ export async function billingOverview(db: Db, userId: string) {
     validUntil: ent?.validUntil ?? null,
     payments: payments.slice(0, 12),
     guarantee: isGuaranteeEligible(payments),
+    refundRequest: await openRefundRequest(db, userId),
   };
 }

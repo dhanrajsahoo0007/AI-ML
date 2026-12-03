@@ -166,7 +166,7 @@ TOKENS.forEach((t, k) => {
   );
 });
 
-// The sine circle marks the positional encoding, as in Figure 1 of the paper.
+// A wave marker labels the positional-encoding column.
 shapes.push({
   id: "pe-sine",
   type: "circle",

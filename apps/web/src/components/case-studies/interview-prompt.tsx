@@ -3,7 +3,8 @@ import { z } from "zod";
 import { CompanyChip } from "@/components/company-logo";
 import { parseProps } from "@/components/teach/parse-props";
 import { InvalidProps } from "@/components/teach/props";
-import { getCompany, getQuestions } from "@/lib/question-bank";
+import { companyTagBasis, getCompany, getQuestions } from "@/lib/question-bank";
+import { companyTagChipLabel } from "@/lib/company-tags";
 
 // The interview question at the top of a case study (plan §6.2), as the interviewer asks it:
 //
@@ -17,8 +18,9 @@ import { getCompany, getQuestions } from "@/lib/question-bank";
 //     outOfScope={["Resale", "Dynamic pricing"]}
 //   />
 //
-// `bankId` names a question in content/question-bank/*.yaml; the companies tagged on it show as "Reported at" chips. Company
-// names come only from the bank, never from the page. Server component: the bank is read at build time.
+// `bankId` names a question in content/question-bank/*.yaml; the companies tagged on it show as chips, labelled by the
+// tag's basis (lib/company-tags.ts: reported, or a practice pick). Company names come only from the bank, never from
+// the page. Server component: the bank is read at build time.
 
 const schema = z
   .object({
@@ -67,7 +69,9 @@ export function InterviewPrompt(props: z.input<typeof schema>) {
         <span className={chip}>{p.minutes}-minute round</span>
         {companies.length > 0 && (
           <>
-            <span className="ml-1 text-[12.5px] text-muted-foreground">Reported at</span>
+            <span className="ml-1 text-[12.5px] text-muted-foreground">
+              {companyTagChipLabel(bank ? companyTagBasis(bank) : "representative")}
+            </span>
             {companies.map((c) => (
               <CompanyChip key={c.slug} company={c} />
             ))}

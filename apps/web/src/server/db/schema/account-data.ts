@@ -25,6 +25,8 @@ export const consentKind = pgEnum("consent_kind", [
   "eu_withdrawal_waiver",
   // Newsletter double opt-in confirmed (plan §15.2). Suffixed so the value is not a section-key literal.
   "newsletter_opt_in",
+  // T-044: the separate automatic-renewal box at checkout ("I agree to be charged <price> every <interval>").
+  "auto_renewal",
 ]);
 
 // Proof of consent. Newsletter consent can come from someone without an account, so `user_id` or `subscriber_id`

@@ -10,6 +10,6 @@ export default function CompaniesOpengraphImage() {
   const section = routeSection("directory");
   return ogImage({
     title: section.label,
-    subtitle: "Interview questions publicly reported at top AI companies, with our answers.",
+    subtitle: "Interview questions by company, with our answers: reported by public sources, or picked as practice.",
   });
 }

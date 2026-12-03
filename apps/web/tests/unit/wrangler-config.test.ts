@@ -7,13 +7,12 @@ import { readWranglerConfig } from "./wrangler-config";
 // the deploy smoke tests; middleware redirects it to the canonical host (src/server/edge/host-guard.ts).
 
 type Triggers = { crons?: string[] };
+type Vars = { APP_ENV?: string; CSP_MODE?: string };
 const config = readWranglerConfig() as {
   preview_urls?: boolean;
   triggers?: Triggers;
-  env: Record<
-    string,
-    { workers_dev?: boolean; preview_urls?: boolean; vars?: { APP_ENV?: string }; triggers?: Triggers }
-  >;
+  vars?: Vars;
+  env: Record<string, { workers_dev?: boolean; preview_urls?: boolean; vars?: Vars; triggers?: Triggers }>;
 };
 
 describe("wrangler.jsonc exposure", () => {
@@ -41,5 +40,14 @@ describe("wrangler.jsonc cron triggers", () => {
 
   it("per-PR previews set no crons (triggers are inherited, so it must be explicit)", () => {
     expect(config.env.preview?.triggers).toEqual({ crons: [] });
+  });
+});
+
+// T-060: CSP_MODE is the one switch between a report-only and an enforced document CSP (src/features/seo/csp.worker.ts).
+// `vars` are not inherited, so every environment states it; a typo would silently mean report-only.
+describe("wrangler.jsonc CSP_MODE", () => {
+  it.each(["local", "preview", "staging", "production"])("%s sets CSP_MODE to off, report-only or enforce", (name) => {
+    const vars = name === "local" ? config.vars : config.env[name]?.vars;
+    expect(["off", "report-only", "enforce"]).toContain(vars?.CSP_MODE);
   });
 });

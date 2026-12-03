@@ -1,9 +1,9 @@
 import type { LayoutShape, LayoutSpec, LayoutTone } from "@/components/diagrams/types";
 import { ROLE_TONE } from "@/components/diagrams/presets/transformer";
 
-// Two heads of the same layer learn different jobs: our own counterpart of Figures 4 and 5 in "Attention Is All You
-// Need" (Vaswani et al., 2017), which show heads whose attention patterns follow different structure in the
-// sentence. Our sentence, drawn once per head: "The server dropped the request because it was overloaded".
+// Two heads of the same layer learn different jobs. Vaswani et al. (2017) report trained heads whose patterns follow
+// different structure in a sentence; the layout, sentence and weights here are ours. Our sentence, drawn once per
+// head: "The server dropped the request because it was overloaded".
 //
 // Head A (orange, top) resolves the pronoun. Its arcs run from the query "it" to every other word; thickness and
 // opacity are the weight (the engine maps weight w to stroke width 1 + 3w and opacity 0.25 + 0.75w). Its row for

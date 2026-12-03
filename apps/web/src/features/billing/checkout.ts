@@ -3,11 +3,12 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/server/db/client";
 import { auditLog, consentLog, customer, subscription } from "@/server/db/schema";
 import { HttpError } from "@/server/http";
-import { CHECKOUT_CONSENTS, CHECKOUT_CONSENT_KEYS } from "./consent";
+import { checkoutConsents } from "./consent";
 import type { Plan, ProviderId } from "./events";
 import type { PaymentProvider } from "./port";
 
-// Starting a checkout (plan §9.3): the consents are logged first, then the provider's hosted checkout is created
+// Starting a checkout (plan §9.3): every consent box (consent.ts: adult, terms, automatic renewal with its price,
+// withdrawal waiver, refund policy) is re-checked against the versions the buyer ticked and logged first, then the provider's hosted checkout is created
 // with our user ID in its metadata (set here from the session, never from the request). Returns its URL.
 
 export interface StartCheckoutInput {
@@ -15,14 +16,20 @@ export interface StartCheckoutInput {
   plan: Plan;
   /** The text versions the buyer saw and ticked. */
   consents: Record<string, string>;
+  /**
+   * The price estimate the checkout page showed this visitor (checkout-summary.ts, recomputed by the API from the
+   * same request), or null while prices aren't announced. The automatic-renewal box's version depends on it.
+   */
+  price: string | null;
   country: string | null;
   locale?: string;
   returnUrl: string;
 }
 
 export async function startCheckout(db: Db, provider: PaymentProvider, input: StartCheckoutInput) {
-  for (const key of CHECKOUT_CONSENT_KEYS) {
-    if (input.consents[key] !== CHECKOUT_CONSENTS[key].version) {
+  const consents = checkoutConsents(input.plan, input.price);
+  for (const c of consents) {
+    if (input.consents[c.key] !== c.version) {
       throw new HttpError(409, "consent_outdated", "The checkout terms changed; reload the page and agree again");
     }
   }
@@ -34,10 +41,10 @@ export async function startCheckout(db: Db, provider: PaymentProvider, input: St
   if (live) throw new HttpError(409, "already_subscribed", "You already have Pro; manage it from Account → Billing");
 
   await db.insert(consentLog).values(
-    CHECKOUT_CONSENT_KEYS.map((key) => ({
+    consents.map((c) => ({
       userId: input.user.id,
-      kind: CHECKOUT_CONSENTS[key].kind,
-      textVersion: CHECKOUT_CONSENTS[key].version,
+      kind: c.kind,
+      textVersion: c.version,
       country: input.country,
     }))
   );

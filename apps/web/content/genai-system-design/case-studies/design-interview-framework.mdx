@@ -13,10 +13,10 @@ This page is the script for the 45 minutes, step by step, with a worked example 
 ## Overview
 
 - The round has ten steps, in this order: requirements, baseline, request-order architecture, context and data, model choice and routing, guardrails, evaluation, scale and cost, failure modes, deep dives.
-- The order follows how a real GenAI system grows: one model call first, then context, guardrails, a router and caches, as in Chip Huyen's platform write-up (2024).
+- The order follows how a real GenAI system grows: one model call first, then each part added only when the baseline misses a target.
 - Each step below gives what to say, the numbers to write on the board, a worked example quoted from a case study, the [principle](/genai-system-design/case-studies/design-principles) it applies, the common mistake and the next probe.
 - The classic script on the [System Design Interview Framework](/system-design/fundamentals/interview-framework) page still holds: clarify before drawing, estimate briefly, deep dive late, keep minutes for the wrap-up. This page adds the GenAI parts.
-- Model training (data, features, loss) is a large part of the ML frameworks from Hello Interview and ByteByteGo; in most GenAI rounds it shrinks to "which model, and do we tune it", covered in step 5.
+- Classic ML interview frameworks spend much of the round on model training (data, features, loss); in most GenAI rounds it shrinks to "which model, and do we tune it", covered in step 5.
 
 <KeyIdea>
   Every box you draw answers one of three numbers: the quality target, the latency target or the cost per request. A box that moves none of them is decoration.
@@ -49,7 +49,7 @@ The minutes are a budget, not a law: when the interviewer steers, follow and tak
 | 43–45 | Wrap-up | The first bottleneck, the riskiest assumption, what you would build next |
 
 - **In a 60-minute slot:** introductions and your own questions take the extra time; the design still fits in 45.
-- **When the interviewer pulls a deep dive early** (Educative's course puts it at minute 17): go, and compress steps 6 to 9 into one sentence each at the end.
+- **When the interviewer pulls a deep dive early:** go, and compress steps 6 to 9 into one sentence each at the end.
 - **Product prompts** (support agent, assistant) spend more on steps 3 and 6; **platform prompts** (gateway, chat service) spend more on step 8.
 
 ## Step 1: Requirements with quality, latency and cost targets
@@ -287,10 +287,9 @@ Run each as a timed 45 minutes against the time plan, then compare your board wi
 
 ## Further reading
 
-- [Building a Generative AI Platform](https://huyenchip.com/2024/07/25/genai-platform.html) (Chip Huyen, 2024): the order in which a GenAI system grows from one model call.
+- [Building a Generative AI Platform](https://huyenchip.com/2024/07/25/genai-platform.html) (Chip Huyen, 2024): the components of a GenAI platform, one at a time.
 - [ML System Design delivery framework](https://www.hellointerview.com/learn/ml-system-design/in-a-hurry/delivery) (Hello Interview): a 45-minute ML round, baseline first.
 - [Generative AI System Design Interview, introduction](https://bytebytego.com/courses/genai-system-design-interview/introduction-and-overview) (Aminian and Sheng, ByteByteGo, 2024): a seven-step, model-centred framework.
-- [Is the GenAI system design book still enough?](https://prachub.com/resources/generative-ai-system-design-interview-book-review-2026-is-it-still-enough) (PracHub, 2026): what interviewers now expect beyond the model.
 - Related pages: [GenAI Design Principles](/genai-system-design/case-studies/design-principles) · [System Design Interview Framework](/system-design/fundamentals/interview-framework) · [GenAI Interview Roadmap](/ai-system-design/genai-system-design/genai-interview-roadmap)
 
 <InterviewQuestions>

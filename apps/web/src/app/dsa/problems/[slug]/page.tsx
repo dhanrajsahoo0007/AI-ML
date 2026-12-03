@@ -25,6 +25,7 @@ import {
 import { ProblemWorkspace } from "@/features/dsa/problem-workspace.client";
 import { withParentImages } from "@/features/seo/public";
 import { JsonLd } from "@/features/seo";
+import { companyTagChipLabel } from "@/lib/company-tags";
 
 export const dynamicParams = false;
 
@@ -73,7 +74,7 @@ export default async function ProblemPage({ params }: { params: ProblemParams })
           <LeetCodeLink slug={fm.leetcode} id={fm.leetcodeId} />
         </div>
         <Tags label="Patterns" items={labels.patterns} />
-        <Tags label="Reported at" items={labels.companies} />
+        <Tags label={companyTagChipLabel("representative")} items={labels.companies} />
       </header>
 
       <article className="prose-editorial" data-dsa-statement>

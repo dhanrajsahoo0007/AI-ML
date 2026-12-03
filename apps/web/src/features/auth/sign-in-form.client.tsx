@@ -1,8 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useId, useState } from "react";
 
-// The whole sign-in UI (plan §8.3): one "Continue with Google" button behind the age / parental-consent box.
+// The whole sign-in UI (plan §8.3): one "Continue with Google" button behind the age / parental-consent box, with
+// the sign-up statement under it (T-047: a new account agrees to the Terms; server.ts logs `terms` and `privacy`
+// with the statement's text version, CONSENT_VERSIONS.signup_* in server/db/consent.ts; change both together).
 // No auth client library: two same-origin fetches keep this page's JavaScript tiny.
 
 export function SignInForm({ googleEnabled, next }: { googleEnabled: boolean; next: string }) {
@@ -77,6 +80,17 @@ export function SignInForm({ googleEnabled, next }: { googleEnabled: boolean; ne
         </svg>
         {busy ? "Opening Google…" : "Continue with Google"}
       </button>
+      <p className="text-center text-[13px] leading-relaxed text-muted-foreground" data-testid="signup-terms">
+        By continuing, you agree to our{" "}
+        <Link href="/legal/terms" className="underline underline-offset-2 hover:text-ink">
+          Terms of Service
+        </Link>{" "}
+        and confirm you&apos;ve read our{" "}
+        <Link href="/legal/privacy" className="underline underline-offset-2 hover:text-ink">
+          Privacy Policy
+        </Link>
+        .
+      </p>
 
       {!googleEnabled && (
         <p id={`${id}-google-off`} className="text-center text-[13px] text-muted-foreground">

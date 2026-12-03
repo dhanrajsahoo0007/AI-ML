@@ -46,6 +46,28 @@ describe("authConfig", () => {
     expect(isGoogleConfigured({ GOOGLE_CLIENT_ID: "id", GOOGLE_CLIENT_SECRET: "x" })).toBe(true);
   });
 
+  // T-061: staging and production are public; the switch only works on local, test and per-PR preview runs.
+  it("enables the test login only in local, test and preview, whatever variables are set", () => {
+    const env = {
+      ENABLE_TEST_LOGIN: "1",
+      TEST_LOGIN_KEY: "k".repeat(32),
+      BETTER_AUTH_SECRET: SECRET,
+      BETTER_AUTH_URL: "https://example.com",
+    };
+    for (const appEnv of ["local", "test", "preview"] as const) {
+      expect(authConfig(env, appEnv).testLogin, appEnv).toEqual({ key: "k".repeat(32) });
+    }
+    for (const appEnv of ["staging", "production"] as const) {
+      expect(authConfig(env, appEnv).testLogin, appEnv).toBeNull();
+      expect(authConfig({ ...env, ENABLE_TEST_LOGIN: "true" }, appEnv).testLogin, appEnv).toBeNull();
+    }
+    // The build-time APP_ENV decides, not a variable: a staging build ignores APP_ENV=preview set at run time.
+    expect(authConfig({ ...env, APP_ENV: "preview" }, "staging").testLogin).toBeNull();
+    // And elsewhere the switch must be exactly "1" with a key.
+    expect(authConfig({ ...env, ENABLE_TEST_LOGIN: "true" }, "preview").testLogin).toBeNull();
+    expect(authConfig({ ...env, TEST_LOGIN_KEY: undefined }, "preview").testLogin).toBeNull();
+  });
+
   it("never enables the test login in production, and needs a long key elsewhere", () => {
     const env = { ENABLE_TEST_LOGIN: "1", TEST_LOGIN_KEY: "k".repeat(16), BETTER_AUTH_SECRET: SECRET };
     expect(authConfig({ ...env, BETTER_AUTH_URL: "https://example.com" }, "production").testLogin).toBeNull();

@@ -9,6 +9,9 @@ const AGE_COOKIE = "tts_age_ok";
 const AGE_COOKIE_PATH = "/api/auth";
 const AGE_COOKIE_MAX_AGE = 15 * 60;
 export const AGE_TEXT_VERSION = CONSENT_VERSIONS.age_confirmation;
+/** T-047: the sign-up statement's text versions (terms and privacy), logged when a new account is created. */
+export const SIGNUP_TERMS_VERSION = CONSENT_VERSIONS.signup_terms;
+export const SIGNUP_PRIVACY_VERSION = CONSENT_VERSIONS.signup_privacy;
 
 export function ageCookie(secure: boolean): string {
   return [

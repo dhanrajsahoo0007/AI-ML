@@ -22,6 +22,7 @@ const fixture: LibraryQuestion = {
   category: "fixture",
   subcategory: "fixture",
   companies: [],
+  reportedVia: [],
   topics: [],
   refs: [],
   source: "original",
@@ -183,12 +184,12 @@ describe("TopicQuestions", () => {
     expect(await renderHtml(createElement(TopicQuestions, { href: "/system-design/patterns/caching" }))).toBe("");
   });
 
-  it("lists the tagged questions under 'Reported in interviews', locked where asked", async () => {
+  it("lists the tagged questions under a neutral heading, locked where asked", async () => {
     topicQuestions.list = [parent];
     const open = await renderHtml(createElement(TopicQuestions, { href: "/system-design/patterns/caching" }));
-    expect(open).toContain("Reported in interviews");
-    // The heading never claims a company asked the question.
-    expect(open).not.toContain("Asked in interviews");
+    expect(open).toContain("Practice questions on this topic");
+    // The heading never claims a company asked or reported the question.
+    expect(open).not.toMatch(/Asked in interviews|Reported in interviews/);
     expect(open).toContain("Design a chat app");
     expect(open).toContain(SECRET);
     const locked = await renderHtml(
@@ -227,5 +228,42 @@ describe("practice mode", () => {
     const out = await html(false);
     expect(out).not.toContain("data-qa-practice=");
     expect(out).not.toContain("data-qa-practice-bar");
+  });
+});
+
+// Company tags (governance T-030): a tag says "Reported at" only with a basis in the data, the licensed Outcome School
+// source or reportedVia links; every other tag reads "Practice for" and never "reported".
+describe("company tag basis", () => {
+  // A real company from content/companies/companies.yaml, which questionItems resolves.
+  const tagged: LibraryQuestion = { ...fixture, id: "tagged", companies: ["anthropic"] };
+  const render = (questions: LibraryQuestion[]) =>
+    renderHtml(createElement(InterviewQuestions, null, questionItems(questions)));
+
+  it("words our own question as practice, never as reported", async () => {
+    const html = await render([tagged]);
+    expect(html).toContain("Practice for");
+    expect(html).not.toMatch(/reported|asked at/i);
+    expect(html).toContain('data-company-basis="representative"');
+  });
+
+  it("keeps 'Reported at' for an Outcome School question", async () => {
+    const html = await render([{ ...tagged, source: "outcome-school" }]);
+    expect(html).toContain("Reported at");
+    expect(html).not.toContain("Practice for");
+  });
+
+  it("shows the reportedVia links of a reported question", async () => {
+    const report = { title: "Acme interview write-up", url: "https://blog.example.com/acme" };
+    const html = await render([{ ...tagged, reportedVia: [report] }]);
+    expect(html).toContain("Reported at");
+    expect(html).toContain("Reported via:");
+    expect(html).toContain(report.url);
+  });
+
+  it("labels each follow-up by its own basis", async () => {
+    const follow: LibraryQuestion = { ...followUp, companies: ["anthropic"], parent: { id: "tagged", q: tagged.q } };
+    const html = await render([{ ...tagged, source: "outcome-school", followUps: [follow] }, follow]);
+    expect(html).toContain("Reported at");
+    expect(html).toContain("Practice for");
   });
 });

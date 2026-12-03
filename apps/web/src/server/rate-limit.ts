@@ -6,8 +6,8 @@ import { cloudflareBindings } from "./env";
 //      the Workers Rate Limiting binding of each limit (wrangler.jsonc `ratelimits`, counted per Cloudflare
 //      location) when the Worker has it, else a per-isolate memory counter (below);
 //   2. Better Auth's own limiter on /api/auth/* (features/auth/server.ts), per isolate, defence in depth;
-//   3. Cloudflare zone rate-limit rules on /api/* (owner, in the dashboard), which also cover the hourly limits a
-//      binding can't express (its period is 10 or 60 seconds only).
+//   3. Cloudflare zone rate-limit rules, which cover the hourly limits a binding can't express (its period is 10 or
+//      60 seconds only): kept as code in cloudflare/rate-limit-rules.json, applied by the owner (cloudflare/README.md).
 //
 // The memory fallback exists so `next start`, `next dev`, E2E and unit tests behave like production (429 after
 // the limit). It is NOT a production control: every Workers isolate has its own Map, and under `next start`
@@ -28,6 +28,8 @@ export const RATE_LIMITS = {
   checkout: { binding: "RL_CHECKOUT", limit: 5, periodSeconds: 60 },
   /** Plan: 10/min/user. */
   portal: { binding: "RL_PORTAL", limit: 10, periodSeconds: 60 },
+  /** Refund or withdrawal requests from Account → Billing (T-044), per user. One open request per subscription anyway. */
+  refund: { binding: "RL_REFUND", limit: 5, periodSeconds: 60 },
   /** Plan: 30/min/user. */
   entitlements: { binding: "RL_ENTITLEMENTS", limit: 30, periodSeconds: 60 },
   /** Test-login (never in production builds): generous, since E2E signs in from one IP; the key is ≥ 16 chars. */

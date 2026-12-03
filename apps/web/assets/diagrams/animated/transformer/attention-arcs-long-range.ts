@@ -1,9 +1,9 @@
 import type { LayoutShape, LayoutSpec, LayoutTone } from "@/components/diagrams/types";
 import { ROLE_TONE } from "@/components/diagrams/presets/transformer";
 
-// One attention head following a long-range dependency: our own counterpart of Figure 3 in "Attention Is All You
-// Need" (Vaswani et al., 2017), which draws one head's attention from a single word to every other word as lines
-// whose strength shows the weight. Our sentence: "The server dropped the request because it was overloaded". The
+// One attention head following a long-range dependency. Vaswani et al. (2017) visualise trained heads doing this;
+// the layout here (arcs over one row of words, with the weights in cells below), the sentence and the weights are
+// ours. Our sentence: "The server dropped the request because it was overloaded". The
 // query word is "it"; an orange arc runs from "it" to every other word, and the arc's thickness and opacity are the
 // attention weight (the engine maps weight w to stroke width 1 + 3w and opacity 0.25 + 0.75w).
 //

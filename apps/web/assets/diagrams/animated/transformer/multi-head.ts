@@ -1,149 +1,101 @@
 import type { LayoutShape, LayoutSpec, LayoutTone } from "@/components/diagrams/types";
-import { ROLE_TONE, block } from "@/components/diagrams/presets/transformer";
+import { ROLE_TONE, block, vector } from "@/components/diagrams/presets/transformer";
 
-// Figure 2 (right) of "Attention Is All You Need" (Vaswani et al., 2017), redrawn in the site's colour legend:
-// multi-head attention, read from the bottom up. V, K and Q each go through h = 8 learned Linear projections (drawn
-// as a stack of three offset copies, standing for all eight), each head runs scaled dot-product attention, the eight
-// head outputs are concatenated and a last Linear mixes them.
-//
-// Numbers on the arrows (per token), checked against the paper (arXiv 1706.03762 v7):
+// Multi-head attention as "split, attend, rejoin" for one token, "love", read left to right in four steps: the
+// 512-wide vector is projected into a query, a key and a value, each drawn as a bar of eight 64-wide slices; head i
+// attends with slice i of all three; the eight 64-wide head outputs are laid end to end and W_O mixes them back to
+// 512. The composition and labels are ours; the facts follow Vaswani et al. (2017, arXiv 1706.03762 v7), cited in
+// the page text:
 // - §3.2.2: MultiHead(Q, K, V) = Concat(head_1, …, head_h) W^O, head_i = Attention(Q W_i^Q, K W_i^K, V W_i^V).
-// - §3.2.2: h = 8 parallel heads; d_k = d_v = d_model / h = 512 / 8 = 64. So each projection maps 512 → 64.
-// - §3.2.2: W^O ∈ R^(h·d_v × d_model) = R^(512 × 512): the concat is 8 × 64 = 512 wide and the output is 512.
-// - §3.2.2: "the total computational cost is similar to that of single-head attention with full dimensionality".
-// - Weights per attention layer (no biases), whatever h is: W^Q, W^K, W^V are h slices of 512 × 64 = one 512 × 512 each,
-//   and W^O is 512 × 512, so 4 × 512 × 512 = 1,048,576 ≈ 1.05M. With h = 1 the same four 512 × 512 matrices exist.
+// - §3.2.2: h = 8 heads; d_k = d_v = d_model / h = 512 / 8 = 64. Head i's projections map 512 → 64; side by side
+//   the eight make one 512 × 512 matrix, which is how the bars are drawn (W_Q is the eight W_i^Q together).
+// - §3.2.2: W^O is (h · d_v) × d_model = 512 × 512.
+// - Weights per attention layer (no biases), whatever h is: 4 × 512 × 512 = 1,048,576.
 
-const STACK = 10; // offset of each copy behind the front one: up and to the right, as in the paper
-const COPIES = 3;
-
-/**
- * A block with two outline copies behind it, offset up and to the right: the paper's "h parallel layers". The copies
- * are paths (shapes may not overlap); each draws only the part of its outline the copy in front does not cover.
- */
-function stack(b: LayoutShape): LayoutShape[] {
-  const w = b.w!;
-  const h = b.h!;
-  const ghosts: LayoutShape[] = [];
-  for (let i = 1; i < COPIES; i++) {
-    const x = b.x + i * STACK;
-    const y = b.y - i * STACK;
-    ghosts.push({
-      id: `${b.id}-copy${i}`,
-      type: "path",
-      x: 0,
-      y: 0,
-      tone: b.tone,
-      points: roundedOutline(x, y, w, h),
-    });
-  }
-  return [...ghosts, b];
-}
-
-/**
- * The visible part of a copy's outline, clockwise from the left edge (just above the copy in front) over the top and
- * down the right edge to the bottom, with corners rounded like a box (radius 10, sampled every 22.5°).
- */
-function roundedOutline(x: number, y: number, w: number, h: number): [number, number][] {
-  const r = 10;
-  const arc = (cx: number, cy: number, from: number): [number, number][] =>
-    [0, 1, 2, 3, 4].map((i) => {
-      const a = ((from + i * 22.5) * Math.PI) / 180;
-      return [Math.round((cx + r * Math.cos(a)) * 10) / 10, Math.round((cy + r * Math.sin(a)) * 10) / 10];
-    });
-  return [
-    [x, y + STACK],
-    ...arc(x + r, y + r, 180),
-    ...arc(x + w - r, y + r, 270),
-    ...arc(x + w - r, y + h - r, 0),
-    [x + w - STACK, y + h],
-  ];
-}
-
-// Columns: the three projection stacks (front blocks) are centred on LC; arrows leave from the middle of each stack.
-const LW = 120;
-const LC = [160, 310, 460];
-const MID = (c: number) => c + ((COPIES - 1) * STACK) / 2;
-const CX = MID(340); // centre line of the attention stack, Concat and the last Linear
-
-const Y = {
-  out: 16,
-  linear: 84,
-  concat: 172,
-  attn: 308,
-  proj: 450,
-  inputs: 540,
-};
-const STACK_TOP = (y: number) => y - (COPIES - 1) * STACK;
-const CELL = 30;
-
-const text = (id: string, x: number, y: number, w: number, label: string, h = 34, tone: LayoutTone = "neutral") =>
-  ({ id, type: "text", x, y, w, h, label, tone }) as LayoutShape;
-const line = (id: string, x: number, from: number, to: number, label?: string): LayoutShape => ({
-  id,
-  type: "arrow",
-  x,
-  y: from,
-  w: 0,
-  h: to - from,
-  label,
-});
-
-const lanes = [
-  { id: "v", label: "V", tone: ROLE_TONE.value, word: "values" },
-  { id: "k", label: "K", tone: ROLE_TONE.key, word: "keys" },
-  { id: "q", label: "Q", tone: ROLE_TONE.query, word: "queries" },
+const HEADS = 8;
+const SLICE = 22; // one 64-wide slice of a bar
+const BAR_X = 270;
+const ROWS: { id: "q" | "k" | "v"; label: string; tone: LayoutTone; y: number }[] = [
+  { id: "q", label: "query", tone: ROLE_TONE.query, y: 84 },
+  { id: "k", label: "key", tone: ROLE_TONE.key, y: 194 },
+  { id: "v", label: "value", tone: ROLE_TONE.value, y: 304 },
 ];
+const HEAD_X = 520;
+const HEAD_Y = 56;
+const HEAD_GAP = 37;
+const JOIN_X = 680;
 
-const attn = block("attn", "attention", CX - 165 - STACK, Y.attn, { w: 330, label: "Scaled Dot-Product\nAttention" });
+const text = (id: string, x: number, y: number, w: number, label: string, step: number, h = 20, tone?: LayoutTone) =>
+  ({ id, type: "text", x, y, w, h, label, tone: tone ?? ROLE_TONE.masked, step }) as LayoutShape;
+const slices = (id: string, x: number, y: number, tone: LayoutTone, step: number) =>
+  vector(id, x, y, HEADS, tone, {
+    cell: SLICE,
+    step,
+    labels: Array.from({ length: HEADS }, (_, i) => String(i + 1)),
+  });
 
 const shapes: LayoutShape[] = [
-  // Inputs and their h projections.
-  ...lanes.flatMap((l, i): LayoutShape[] => [
-    {
-      id: `in-${l.id}`,
-      type: "cell",
-      x: LC[i] - CELL / 2,
-      y: Y.inputs,
-      w: CELL,
-      h: CELL,
-      label: l.label,
-      tone: l.tone,
-      fill: "pastel",
-    },
-    text(`in-${l.id}-word`, LC[i] - 40, Y.inputs + CELL + 4, 80, l.word, 18, l.tone),
-    line(`in-${l.id}>proj`, LC[i], Y.inputs - 4, Y.proj + 34, "512"),
-    ...stack(block(`proj-${l.id}`, "linear", LC[i] - LW / 2, Y.proj, { w: LW, h: 30, label: "Linear" })),
-    line(`proj-${l.id}>attn`, MID(LC[i]), STACK_TOP(Y.proj) - 4, Y.attn + 48, "64"),
+  // Step 1: one token's vector is projected three ways.
+  block("x", "embedding", 20, 179, { w: 96, h: 60, label: '"love"', sub: "512 wide", step: 1 }),
+  ...ROWS.flatMap((r): LayoutShape[] => [
+    block(`w-${r.id}`, "linear", 150, r.y - 15, {
+      w: 92,
+      h: 50,
+      label: `W_${r.id.toUpperCase()}`,
+      sub: "512 → 512",
+      step: 1,
+    }),
+    { id: `x>w-${r.id}`, type: "arrow", x: 0, y: 0, from: "x", to: `w-${r.id}`, step: 1 },
+    text(`${r.id}-label`, BAR_X, r.y - 26, HEADS * SLICE, `${r.label}, 8 slices of 64`, 1, 20, r.tone),
+    ...slices(r.id, BAR_X, r.y, r.tone, 1),
+    { id: `w-${r.id}>${r.id}`, type: "arrow", x: 246, y: r.y + SLICE / 2, w: BAR_X - 250, h: 0, step: 1 },
   ]),
-  // Eight heads in parallel, then Concat and the output Linear.
-  ...stack(attn),
-  line("attn>concat", CX, STACK_TOP(Y.attn) - 4, Y.concat + 34, "8 × 64 = 512"),
-  block("concat", "concat", CX - 100, Y.concat, { w: 200, h: 30, label: "Concat" }),
-  block("linear", "linear", CX - 75, Y.linear, { h: 30, label: "Linear" }),
-  { id: "concat>linear", type: "arrow", x: 0, y: 0, from: "concat", to: "linear", label: "512" },
-  text("out", CX - 90, Y.out, 180, "MultiHead(Q, K, V)", 20),
-  { id: "linear>out", type: "arrow", x: 0, y: 0, from: "linear", to: "out" },
-  text("heads", attn.x + attn.w! + 2 * STACK + 8, Y.attn - 16, 90, "× 8 heads", 20, ROLE_TONE.attention),
-];
 
-// Plain-words notes in a column on the right, level with each stage.
-const NOTE_X = 610;
-const NOTE_W = 200;
-const notes: LayoutShape[] = [
-  text("n-linear", NOTE_X, Y.linear - 2, NOTE_W, "a last Linear mixes\nthe heads: 512 → 512"),
-  text("n-concat", NOTE_X, Y.concat - 2, NOTE_W, "join the 8 head outputs\nside by side: 8 × 64 = 512"),
-  text("n-attn", NOTE_X, Y.attn + 5, NOTE_W, "each head attends on its own,\nall 8 at the same time"),
-  text("n-proj", NOTE_X, Y.proj - 2, NOTE_W, "each head has its own Linear\nper input: 512 → 64"),
-  text("n-in", NOTE_X, Y.inputs - 2, NOTE_W, "every token's vector is\n512 wide (d_model)"),
+  // Step 2: head i attends with slice i of the query, key and value.
+  ...Array.from({ length: HEADS }, (_, i) =>
+    block(`head-${i + 1}`, "attention", HEAD_X, HEAD_Y + i * HEAD_GAP, {
+      w: 110,
+      h: 30,
+      label: `head ${i + 1}: 64 → 64`,
+      step: 2,
+    })
+  ),
+  ...ROWS.map((r): LayoutShape => ({
+    id: `${r.id}>heads`,
+    type: "arrow",
+    x: BAR_X + HEADS * SLICE + 6,
+    y: r.y + SLICE / 2,
+    w: HEAD_X - (BAR_X + HEADS * SLICE) - 14,
+    h: 0,
+    step: 2,
+  })),
+  text("split-note", BAR_X - 20, 354, 230, "head 1 takes slice 1 of each bar,\nhead 2 slice 2, and so on", 2, 40),
+
+  // Step 3: the eight head outputs, end to end.
+  text("join-label", JOIN_X - 10, 102, HEADS * SLICE + 20, "joined: 8 × 64 = 512", 3, 20, ROLE_TONE.concat),
+  ...slices("join", JOIN_X, 128, ROLE_TONE.attention, 3),
+  { id: "heads>join", type: "arrow", x: HEAD_X + 116, y: 139, w: JOIN_X - HEAD_X - 122, h: 0, step: 3 },
+
+  // Step 4: W_O mixes the slices into one 512-wide output.
+  block("w-o", "linear", JOIN_X + 42, 196, { w: 92, h: 50, label: "W_O", sub: "512 → 512", step: 4 }),
+  { id: "join>w-o", type: "arrow", x: JOIN_X + 88, y: 154, w: 0, h: 38, step: 4 },
+  block("out", "attention", JOIN_X + 22, 290, { w: 132, h: 50, label: "output", sub: "512 wide, mixed", step: 4 }),
+  { id: "w-o>out", type: "arrow", x: 0, y: 0, from: "w-o", to: "out", step: 4 },
 ];
 
 const spec: LayoutSpec = {
   kind: "layout",
   title: "Multi-head attention",
-  width: 830,
-  height: 600,
-  shapes: [...shapes, ...notes],
+  width: 880,
+  height: 410,
+  groups: [{ id: "heads", title: "8 heads", tone: ROLE_TONE.attention, x: HEAD_X - 12, y: 20, w: 134, h: 340 }],
+  shapes,
+  steps: [
+    { title: "Project the token three ways" },
+    { title: "Each head takes one slice" },
+    { title: "Lay the head outputs end to end" },
+    { title: "W_O mixes them back to 512" },
+  ],
 };
 
 export default spec;

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { and, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
 import { POST as webhookPOST } from "@/app/api/billing/webhook/[provider]/route";
 import { POST as checkoutPOST } from "@/app/api/billing/checkout/route";
 import { POST as refreshPOST } from "@/app/api/entitlements/refresh/route";
@@ -20,7 +20,8 @@ import {
 } from "../../../tests/fixtures/billing/dodo";
 import { processBillingEvent } from "./apply";
 import { cancelRevokedSubscriptions, retryAfterMs } from "./cancellation";
-import { CHECKOUT_CONSENTS } from "./consent";
+import { checkoutConsents } from "./consent";
+import { checkoutSummary } from "./checkout-summary";
 import type { BillingEvent } from "./events";
 import { parseDodoEvent } from "./providers/dodo";
 import { reconcile } from "./reconcile";
@@ -661,7 +662,10 @@ describe.skipIf(!available)("billing (integration)", () => {
   });
 
   describe("checkout route", () => {
-    const consents = Object.fromEntries(Object.entries(CHECKOUT_CONSENTS).map(([k, c]) => [k, c.version]));
+    // APP_ENV=test: no prices announced, so the automatic-renewal box is the price-free text.
+    const versionsFor = (plan: "pro_monthly" | "pro_yearly", price: string | null = null) =>
+      Object.fromEntries(checkoutConsents(plan, price).map((c) => [c.key, c.version]));
+    const consents = versionsFor("pro_monthly");
 
     it("logs the consents and returns the provider's checkout URL (stubbed provider)", async () => {
       vi.stubEnv("DODO_API_KEY", "test_key_not_real");
@@ -675,7 +679,7 @@ describe.skipIf(!available)("billing (integration)", () => {
       const res = await call(checkoutPOST, "/api/billing/checkout", {
         method: "POST",
         cookie,
-        body: { plan: "pro_yearly", consents },
+        body: { plan: "pro_yearly", consents: versionsFor("pro_yearly") },
         headers: { "cf-ipcountry": "DE" },
       });
       expect(res.status).toBe(200);
@@ -684,8 +688,55 @@ describe.skipIf(!available)("billing (integration)", () => {
       expect(sent.metadata.user_id).toBe(env.ids.free);
       expect(sent.billing_address).toEqual({ country: "DE" });
       const logged = await db.select().from(consentLog).where(eq(consentLog.userId, env.ids.free));
-      expect(logged.map((c) => c.textVersion)).toEqual(expect.arrayContaining(Object.values(consents)));
+      expect(logged.map((c) => c.textVersion)).toEqual(
+        expect.arrayContaining(Object.values(versionsFor("pro_yearly")))
+      );
       expect(logged.find((c) => c.kind === "eu_withdrawal_waiver")?.country).toBe("DE");
+      // T-044 / T-049: the automatic-renewal box (its own kind) and the adult box (age_confirmation, own version).
+      expect(logged.find((c) => c.kind === "auto_renewal")?.textVersion).toBe(
+        "auto-renewal-2026-12/pro_yearly/unpriced"
+      );
+      expect(logged.filter((c) => c.kind === "age_confirmation").map((c) => c.textVersion)).toContain(
+        "checkout-adult-2026-12"
+      );
+    });
+
+    it("re-checks the automatic-renewal box against the price estimate for the visitor's region", async () => {
+      vi.stubEnv("DODO_API_KEY", "test_key_not_real");
+      vi.stubEnv("DODO_API_BASE_URL", "http://127.0.0.1:9");
+      vi.stubEnv("APP_ENV", "preview"); // sample prices ($9 / $90 base), as the pricing page shows them
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Response.json({ session_id: "cks_2", checkout_url: "https://test.checkout.example/cks_2" }))
+      );
+      try {
+        // Its own user: the checkout limit (5/min per user) is shared with the tests around it.
+        const cookie = await testLoginAs("admin");
+        const india = checkoutSummary("pro_yearly", { regionCookie: "IN", country: "US" }, { appEnv: "preview" });
+        const us = checkoutSummary("pro_yearly", { country: "US" }, { appEnv: "preview" });
+        expect(us.price).toBe("$90");
+        expect(india.tier).toBe("C");
+        expect(india.price).not.toBe(us.price);
+        const post = (versions: Record<string, string>) =>
+          call(checkoutPOST, "/api/billing/checkout", {
+            method: "POST",
+            cookie: `${cookie}; tts_region=IN`,
+            body: { plan: "pro_yearly", consents: versions },
+            headers: { "cf-ipcountry": "US" },
+          });
+        // The page showed the tier-A price, but this request comes with the India region cookie: refused.
+        expect((await post(versionsFor("pro_yearly", us.price))).status).toBe(409);
+        expect((await post(versionsFor("pro_yearly", india.price))).status).toBe(200);
+        const [row] = await db
+          .select()
+          .from(consentLog)
+          .where(and(eq(consentLog.userId, env.ids.admin), eq(consentLog.kind, "auto_renewal")))
+          .orderBy(desc(consentLog.at))
+          .limit(1);
+        expect(row.textVersion).toBe(`auto-renewal-2026-12/pro_yearly/usd-${india.price!.slice(1)}`);
+      } finally {
+        vi.stubEnv("APP_ENV", "test");
+      }
     });
 
     it("refuses outdated consent texts, missing consents, existing subscribers and signed-out users", async () => {

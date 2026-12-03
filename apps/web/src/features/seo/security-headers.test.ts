@@ -158,3 +158,16 @@ describe("observability hosts in the CSP", () => {
     expect(observabilityCspHosts({ NEXT_PUBLIC_POSTHOG_HOST: "https://eu.i.posthog.com" }).connectSrc).toEqual([]);
   });
 });
+
+describe("Turnstile hosts in the CSP (newsletter sign-up)", () => {
+  const off = observabilityCspHosts({});
+
+  it("allows the widget's script and frame only when Turnstile is on", () => {
+    const on = directives(contentSecurityPolicy({ observability: off, turnstile: true }));
+    expect(on.get("script-src")).toContain("https://challenges.cloudflare.com");
+    expect(on.get("frame-src")).toEqual(["https://challenges.cloudflare.com"]);
+    const none = directives(contentSecurityPolicy({ observability: off, turnstile: false }));
+    expect(none.get("script-src")).not.toContain("https://challenges.cloudflare.com");
+    expect(none.has("frame-src")).toBe(false);
+  });
+});

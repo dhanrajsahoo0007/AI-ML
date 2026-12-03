@@ -1097,9 +1097,11 @@ Arrow fields:
 group appears once any box, cell, circle or text inside it does.
 
 Transformer figures build their shapes with the helpers in `src/components/diagrams/presets/transformer.ts`
-(`block`, `vector`, `matrix`, `residual`, `architectureShapes`, `miniMap`) instead of writing coordinates and tones by
-hand, so every figure keeps the same legend and proportions. `assets/diagrams/animated/transformer/architecture.ts` is
-the reference spec.
+(`block`, `vector`, `matrix`, `residual`, `laneShapes`, `laneMap`) instead of writing coordinates and tones by
+hand, so every figure keeps the same legend and proportions. `laneShapes` draws our two-lane encoder-decoder overview
+(`assets/diagrams/animated/transformer/architecture.ts`, the reference spec) and `laneMap` its small locator. Lay
+figures out from our own teaching story: do not redraw a paper's figure layout, even in our colours; cite the paper
+in the page text instead.
 
 RAG figures (`assets/diagrams/animated/rag/`) build theirs with `src/components/diagrams/presets/rag.ts`: the legend
 `RAG_TONE`, the running example (the Brightpost help centre: `CORPUS`, `QUESTIONS`, `RESULTS`, `METRICS`, `TOP_K`,
@@ -1383,15 +1385,20 @@ Answers are **MDX** in both places they come from, and the same text renders on 
 </InterviewQuestions>
 ```
 
-| Prop        | Required (authoring rule) | Values                                                                  |
-| ----------- | ------------------------- | ----------------------------------------------------------------------- |
-| `question`  | yes                       | the question as the interviewer would ask it, in double quotes          |
-| `level`     | yes                       | `"Junior"`, `"Mid"` or `"Senior"`                                       |
-| `category`  | yes                       | a short topic chip label: `"Consistency"`, `"Data modeling"`, `"Cloud"` |
-| `companies` | no                        | names that exist in `content/companies/companies.yaml`                  |
+| Prop          | Required (authoring rule) | Values                                                                  |
+| ------------- | ------------------------- | ----------------------------------------------------------------------- |
+| `question`    | yes                       | the question as the interviewer would ask it, in double quotes          |
+| `level`       | yes                       | `"Junior"`, `"Mid"` or `"Senior"`                                       |
+| `category`    | yes                       | a short topic chip label: `"Consistency"`, `"Data modeling"`, `"Cloud"` |
+| `companies`   | no                        | names that exist in `content/companies/companies.yaml`                  |
+| `reportedVia` | no                        | `{[{ title: "…", url: "https://…" }]}`: public reports of the question  |
 
 - `companies` takes company **names** (`"Meta"`, not `"meta"`); they become company tags on the page and in the
   library. An unknown name fails content-check.
+- A company tag reads **Practice for** (our own question, picked to fit the company's loop) unless `reportedVia`
+  links a public report that the company asked it; then it reads **Reported at** and the links are shown. Use only
+  public, non-NDA pages that really say so. Write the list inline with string literals (check G-IP-04 reads it).
+  The same `reportedVia` list works on questions and follow-ups in `question-bank/*.yaml`.
 - Indent the body by any amount: the library removes the common indentation and keeps line breaks, so lists, tables
   and code fences work. Leave a blank line between blocks.
 - Order inside an answer: **Short answer.** → **Why.** → diagram (optional) → **Follow-ups the interviewer may ask.** →

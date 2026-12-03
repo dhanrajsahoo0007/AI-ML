@@ -2,6 +2,7 @@ import yaml from "js-yaml";
 import { describe, expect, it } from "vitest";
 import { interviewRedirects, SPLIT_SUBSECTIONS } from "@/features/interviews/redirects";
 import {
+  companyTagBasis,
   getCategories,
   getQuestions,
   getQuestionsForTopic,
@@ -179,6 +180,41 @@ describe("parseYamlQuestions", () => {
     expect(bad.errors.join("\n")).toMatch(/bad level Expert/);
     expect(bad.errors.join("\n")).toMatch(/unknown company Nope/);
     expect(parse({ ...base, followUps: "x" }).errors.join()).toMatch(/followUps must be a list/);
+  });
+
+  // Governance T-030: a company tag is "reported" only with a basis in the data.
+  describe("reportedVia and the company tag basis", () => {
+    const report = { title: "Meta interview write-up", url: "https://engineering.example.com/meta-loop" };
+
+    it("keeps valid https reports on a question and a follow-up, and makes their tags reported", () => {
+      const { questions, errors } = parse({
+        ...base,
+        companies: ["Meta"],
+        reportedVia: [report],
+        followUps: [{ q: "Why?", a: "Because.", level: "Mid", companies: ["Meta"], reportedVia: [report] }],
+      });
+      expect(errors).toEqual([]);
+      expect(questions.map((q) => q.reportedVia)).toEqual([[report], [report]]);
+      expect(questions.map(companyTagBasis)).toEqual(["reported", "reported"]);
+    });
+
+    it("treats a tag without source or report as representative, and Outcome School as reported", () => {
+      const own = parse({ ...base, companies: ["Meta"], followUps: [{ q: "Why?", a: "B.", level: "Mid" }] });
+      expect(own.questions.map(companyTagBasis)).toEqual(["representative", "representative"]);
+      const adapted = parse({ ...base, companies: ["Meta"], source: "outcome-school" });
+      expect(companyTagBasis(adapted.questions[0])).toBe("reported");
+    });
+
+    it("rejects http, a bare string, a missing title, an empty list and a report without companies", () => {
+      const bad = (reportedVia: unknown, companies: unknown = ["Meta"]) =>
+        parse({ ...base, companies, reportedVia }).errors.join("\n");
+      expect(bad([{ title: "x", url: "http://example.com/a" }])).toMatch(/https/);
+      expect(bad("https://example.com/a")).toMatch(/reportedVia/);
+      expect(bad([{ url: "https://example.com/a" }])).toMatch(/title/);
+      expect(bad([])).toMatch(/at least one report/);
+      expect(bad([{ ...report, extra: 1 }])).toMatch(/reportedVia/);
+      expect(bad([report], [])).toMatch(/reportedVia without companies/);
+    });
   });
 });
 

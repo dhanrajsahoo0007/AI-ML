@@ -1,0 +1,54 @@
+{
+  "x-about": "Zone WAF custom rules (phase http_request_firewall_custom). Applied in this order by cloudflare/apply.mjs, which strips every x- key and REPLACES the phase's whole rule list. Keys starting with x- are documentation for people and tests only.",
+  "phase": "http_request_firewall_custom",
+  "rules": [
+    {
+      "ref": "tts-smoke-tests-skip",
+      "description": "Deploy smoke tests: skip the remaining custom rules, rate limiting and Super Bot Fight Mode",
+      "expression": "any(http.request.headers[\"x-smoke-key\"][*] eq \"{{SMOKE_KEY}}\")",
+      "action": "skip",
+      "action_parameters": {
+        "ruleset": "current",
+        "phases": ["http_ratelimit", "http_request_sbfm"]
+      },
+      "enabled": true,
+      "x-why": "The smoke tests in .github/workflows/deploy.yml send x-smoke-key (SMOKE_KEY). They mostly use workers.dev, which zone rules never see; this rule keeps them working against the custom domain too. apply.mjs fills {{SMOKE_KEY}} from the SMOKE_KEY environment variable and leaves the rule out when it is unset. Bot Fight Mode (free plan) cannot be skipped by any rule."
+    },
+    {
+      "ref": "tts-ai-crawlers-block",
+      "description": "Block AI and training crawlers (apps/web/src/config/crawlers.ts AI_CRAWLERS), except robots.txt",
+      "expression": "http.request.uri.path ne \"/robots.txt\" and (cf.verified_bot_category in {\"AI Crawler\" \"AI Search\" \"AI Assistant\"} or lower(http.user_agent) contains \"gptbot\" or lower(http.user_agent) contains \"chatgpt-user\" or lower(http.user_agent) contains \"oai-searchbot\" or lower(http.user_agent) contains \"ccbot\" or lower(http.user_agent) contains \"claudebot\" or lower(http.user_agent) contains \"claude-user\" or lower(http.user_agent) contains \"claude-searchbot\" or lower(http.user_agent) contains \"anthropic-ai\" or lower(http.user_agent) contains \"google-extended\" or lower(http.user_agent) contains \"perplexitybot\" or lower(http.user_agent) contains \"perplexity-user\" or lower(http.user_agent) contains \"bytespider\" or lower(http.user_agent) contains \"applebot-extended\" or lower(http.user_agent) contains \"meta-externalagent\" or lower(http.user_agent) contains \"meta-externalfetcher\" or lower(http.user_agent) contains \"facebookbot\" or lower(http.user_agent) contains \"amazonbot\" or lower(http.user_agent) contains \"diffbot\" or lower(http.user_agent) contains \"cohere-ai\" or lower(http.user_agent) contains \"cohere-training-data-crawler\" or lower(http.user_agent) contains \"imagesiftbot\" or lower(http.user_agent) contains \"omgilibot\" or lower(http.user_agent) contains \"omgili\" or lower(http.user_agent) contains \"youbot\" or lower(http.user_agent) contains \"ai2bot\" or lower(http.user_agent) contains \"ai2bot-dolma\" or lower(http.user_agent) contains \"duckassistbot\" or lower(http.user_agent) contains \"mistralai-user\" or lower(http.user_agent) contains \"timpibot\")",
+      "action": "block",
+      "enabled": true,
+      "x-why": "robots.txt refuses these user agents (apps/web/src/app/robots.ts); this enforces it for the ones that ignore it. robots.txt itself stays reachable so they can read the refusal. Keep the list equal to AI_CRAWLERS (tests/unit/cloudflare-edge-rules.test.ts checks it)."
+    },
+    {
+      "ref": "tts-search-bots-skip",
+      "description": "Verified search engine crawlers: skip the remaining custom rules, rate limiting and Super Bot Fight Mode",
+      "expression": "cf.client.bot and cf.verified_bot_category eq \"Search Engine Crawler\"",
+      "action": "skip",
+      "action_parameters": {
+        "ruleset": "current",
+        "phases": ["http_ratelimit", "http_request_sbfm"]
+      },
+      "enabled": true,
+      "x-why": "Googlebot and Bingbot (SEARCH_CRAWLERS) send readers; Cloudflare verifies them by IP, so a spoofed user agent does not match. Runs after the AI block, so an AI crawler is never let through here."
+    },
+    {
+      "ref": "tts-csp-report-guard",
+      "description": "/api/csp-report: only POSTed CSP reports, no query string",
+      "expression": "http.request.uri.path eq \"/api/csp-report\" and (http.request.method ne \"POST\" or http.request.uri.query ne \"\" or not (starts_with(lower(http.request.headers[\"content-type\"][0]), \"application/csp-report\") or starts_with(lower(http.request.headers[\"content-type\"][0]), \"application/reports+json\") or starts_with(lower(http.request.headers[\"content-type\"][0]), \"application/json\")))",
+      "action": "block",
+      "enabled": true,
+      "x-why": "Browsers send reports as POST with these content types (apps/web/src/app/api/csp-report/route.ts answers 415 to anything else). Blocking at the edge keeps junk off the Worker and out of the logs; the route still caps the body at 8 KB and rate-limits per IP."
+    },
+    {
+      "ref": "tts-vitals-guard",
+      "description": "/api/vitals: only POSTed beacons (text/plain or JSON), no query string",
+      "expression": "http.request.uri.path eq \"/api/vitals\" and (http.request.method ne \"POST\" or http.request.uri.query ne \"\" or not (starts_with(lower(http.request.headers[\"content-type\"][0]), \"text/plain\") or starts_with(lower(http.request.headers[\"content-type\"][0]), \"application/json\")))",
+      "action": "block",
+      "enabled": true,
+      "x-why": "apps/web/src/features/observability/vitals.client.ts sends a string with sendBeacon (text/plain) or fetch with application/json. Anything else is not our beacon."
+    }
+  ]
+}

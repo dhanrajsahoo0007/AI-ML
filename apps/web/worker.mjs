@@ -3,7 +3,9 @@
 // (`npm run preview -w web` and the deploy workflows do). Wrangler bundles this file with that output.
 //
 // - fetch: OpenNext's handler; Sentry starts per request only when the SENTRY_DSN secret is set
-//   (src/features/observability/sentry.worker.ts), otherwise requests go straight through.
+//   (src/features/observability/sentry.worker.ts), otherwise requests go straight through. HTML documents then get
+//   the per-response nonce and the document CSP, report-only or enforced by `CSP_MODE`
+//   (src/features/seo/csp.worker.ts, governance T-060).
 // - queue: the transactional email consumer, handleEmailQueue (src/features/email/queue-consumer.ts), for the
 //   `queues.consumers` block in wrangler.jsonc. Until that block is uncommented no queue is bound, nothing is ever
 //   delivered here, and enqueueEmail() sends inline instead. Route by `batch.queue` if a second queue is added.
@@ -20,9 +22,10 @@ import openNext from "./.open-next/worker.js";
 import { handleEmailQueue } from "./src/features/email/queue-consumer.ts";
 import { handleScheduled } from "./src/features/jobs/scheduled.ts";
 import { withWorkerSentry } from "./src/features/observability/sentry.worker.ts";
+import { withDocumentCsp } from "./src/features/seo/csp.worker.ts";
 
 export default withWorkerSentry({
-  fetch: openNext.fetch,
+  fetch: withDocumentCsp(openNext.fetch),
   queue: handleEmailQueue,
   scheduled: handleScheduled,
 });

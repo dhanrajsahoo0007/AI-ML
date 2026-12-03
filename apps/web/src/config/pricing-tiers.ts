@@ -153,6 +153,14 @@ export function tierForCountry(country: string | null | undefined): PriceTier {
 }
 
 /**
+ * The visitor's tier, as middleware picks the /pricing variant and the checkout step shows its estimate: a valid
+ * `tts_region` override cookie wins, then the IP country, then A.
+ */
+export function visitorTier(input: { regionCookie?: string | null; country?: string | null }): PriceTier {
+  return tierForCountry(normalizeCountry(input.regionCookie) ?? input.country);
+}
+
+/**
  * The displayed price for a tier, from the base (tier A) USD price. Tier A is the base, unrounded. B and C round to a
  * price point: whole dollars below $100, multiples of $5 from $100 up; ties round down (in the buyer's favour), and
  * the result is never below $1 or above the base.

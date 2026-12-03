@@ -103,6 +103,86 @@ Owner tasks from the plan (sections 6 and 7.1). Agents never do these; they are 
   `deploy.yml` and `preview.yml` (`npm run worker:size -w web`), budget 9 MB gzipped because no local OpenNext
   build existed to measure; calendar items `worker-size-budget` (tighten to 1.2 x the first measured size) and
   `spending-alerts` (Cloudflare, Neon, Resend). Not run on a real bundle yet.
+- **T-060 Document CSP** (branch `feature/governance-security`, 1ed2b536, 2026-12-03): the Worker
+  (`apps/web/worker.mjs` → `apps/web/src/features/seo/csp.worker.ts`) reads each HTML response, gives a fresh nonce
+  to every inline script it trusts (`document-csp.ts`: Next's payload pushes, Next's bootstrap and icon script,
+  React's streaming runtime by SHA-256, the theme script, our speculation rules) and drops `'unsafe-inline'` from
+  script-src. Pages stay prerendered (Next's own nonces would force per-request rendering; per-script hashes would
+  not fit a header on the largest pages). `CSP_MODE` per environment in `wrangler.jsonc` (all `report-only`);
+  enforced adds `upgrade-insecure-requests`. Turnstile's host joins script-src and frame-src when its site key is set.
+  Styles keep `'unsafe-inline'`. Tests: `document-csp.test.tsx` (every tool on, light and dark, React runtime from
+  Next's bundled React, a guard on new `<script>` in `src/`), `csp.worker.test.ts`, E2E `csp-enforced.spec.ts` (real
+  pages under the enforced policy). Owner: runbook "Enforce the CSP", calendar `csp-enforce-staging` /
+  `csp-enforce-production`. Not seen on a real Worker yet.
+- **T-061 Staging exposure** (same branch, d4b9e1aa): test login only for APP_ENV local, test, preview (staging
+  builds compile `/api/test/login` to a 404); smoke tests in `deploy.yml` and `preview-deploy.yml` send
+  `CF-Access-Client-Id` / `-Secret` when `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` both exist. Owner: runbook
+  "Cloudflare Access for staging and previews", calendar `access-service-token`.
+- **T-062 Edge rules as code** (same branch, 95c5e8a7): `cloudflare/` (WAF custom rules, hourly rate caps, bot
+  settings, README, `apply.mjs` dry run by default, `npm run edge-rules`), tested against `crawlers.ts`,
+  `RATE_LIMITS` and the API routes; never run with `--apply`. Turnstile required in production while the newsletter
+  is on: a missing `TURNSTILE_SECRET_KEY` fails the config check and sign-ups fail closed (503). Owner: apply the
+  rules (hourly periods may need `--max-period` on the zone's plan); JavaScript detections stay off until checked
+  against the CSP.
+- **T-063 Documents** (same branch, 8ab3bbc9): `SECURITY.md`, `governance/threat-model.md`,
+  `governance/continuity.md`, `.env.example` and `apps/web/.env.example` (completeness test), root `AGENTS.md` env
+  list, billing runbooks and Planned section refreshed. The founder address is written once
+  (`apps/web/src/config/business.ts`); `security.txt` is generated from it (`npm run security-txt -w web`) and no
+  workflow names an address. Owner: fill the continuity checklist (R-12 stays open), switch
+  `SECURITY_CONTACT_EMAIL` and the other role addresses once the domain's mail exists (O-2, O-12).
+
+- **T-030 Honest company tags** (branch `feature/governance-content`, a2a2253d): a tag is "reported" only with a
+  basis in the data (`source: outcome-school`, or a new `reportedVia: [{ title, url }]` with https links on YAML
+  questions, follow-ups and the `<InterviewQuestion>` prop); everything else is "representative". One function,
+  `companyTagBasis` (`apps/web/src/lib/company-tags.ts`, re-exported by `question-bank.ts`), decides, and the same
+  module owns every label: chips "Reported at" / "Practice for"; company headings "Reported at <Company>" /
+  "Selected for <Company> interviews" with a one-line note each; `/companies` shows the two groups as separate lists.
+  Intros, meta descriptions, OG images, mock loop, DSA label, case-study prompt chips, taxonomy leads and the
+  `companies.yaml` header match. Counts: 420 reported (Outcome School) questions with tags; 474 representative (181
+  own questions, 269 follow-ups, 24 article questions); 0 `reportedVia` yet. G-IP-04 now fails on a bad or orphan
+  `reportedVia`, on a basis function that marks an unbacked question reported, on representative labels that say
+  "report" or "ask", and on hard-coded reported wording under `src/`; no baseline. e2e `claims.spec.ts` updated (not
+  run). Owner: approve the wording; add `reportedVia` only from public, non-NDA pages.
+- **T-032 Generated attributions page** (same branch, 5bdb8952): `/legal/attributions` = short MDX intro + the list
+  `attributionsMarkdown` (`apps/web/src/features/pages/attributions.ts`) builds from `LICENSES.yaml` at build time,
+  with full licence texts from `apps/web/licenses/`. Added Inter, JetBrains Mono, KaTeX (fonts MIT, verified on the
+  katex-fonts repository), Next.js, React, Motion, Base UI, Tailwind CSS, tw-animate-css, shadcn/ui, clsx,
+  tailwind-merge, web-vitals, PostHog JS, CodeMirror, Pyodide; removed the unused Excalidraw entry (Excalifont,
+  OFL-1.1, ships only inside exported Excalidraw diagrams and there are none) and Plus Jakarta Sans. G-IP-02 checks
+  the loader still generates the list and every `licenseFile` exists; no baseline. `attributions` version
+  `2026-12-draft-2`.
+- **T-031 Paper figures** (same branch, d295e055): redesigned as our own: the encoder-decoder overview (paper
+  Figure 1 two towers, bottom-up → two lanes read left to right, `laneShapes`/`laneMap` replace the Figure 1
+  geometry and its locator, also used by `cross-attention`), scaled dot-product (Figure 2 left block stack → strip of
+  score tables on "I love tea", mask as step 5), multi-head (Figure 2 right stacked projections → split, attend,
+  rejoin with eight-slice bars), BERT input (Figure 2 grid of three embedding rows → three table lookups for one
+  token), BERT recipe (Figure 1 two side-by-side bodies → three left-to-right rows sharing one encoder column).
+  Sidecars `source: original`; papers cited in text only; `vaswani-2017-attention` removed. Other "after Figure/Table"
+  wording reworded: attention arcs (our own layout), path length (data from Table 1, cited), feed-forward (§3.3
+  cited), Jamba block (our grid layout; "layer pattern as described by Lieber et al."). No "adapted from" remains on
+  a figure; the remaining uses are Outcome School text (licensed, NOTICE.md) and legal pages. G-IP-03 no baseline.
+  Visual baselines for these figures are stale (not regenerated: no Docker).
+- **T-034 Originality review** (same branch, see commit below):
+  - `genai-system-design/case-studies/design-interview-framework.mdx`: **changed.** Removed the timing quoted from
+    Educative's paid course ("deep dive at minute 17"); the step order no longer says it follows Chip Huyen's
+    write-up (reasoned in our own words, kept as a plain citation); the sentence naming Hello Interview and
+    ByteByteGo frameworks made generic; PracHub book-review link removed from Further reading. The ten steps, time
+    plan, examples and numbers are our own (ByteByteGo's is a seven-step model-centred framework); Hello Interview
+    and ByteByteGo stay as plain Further-reading citations.
+  - The RAG-at-scale pages planned from the video topic list ("RAG at 10 Million Documents", Code with Lucian):
+    `rag-at-scale.mdx` **changed**: the "nine systems in three groups" framing and the "three systems" headings
+    echoed the video's component map; reframed around what each number breaks (headings "what the scans and formats
+    break", "what 64 million chunks break", "what a million users break"); `scale-map` title and
+    `rag-fundamentals.mdx` pointer updated. Running example, numbers, figures and sources are our own. Not watched:
+    the review compared against the plan's topic list, not the video itself.
+    `document-parsing-and-layout`, `metadata-extraction-and-enrichment`, `vector-search-at-scale`,
+    `rag-security-and-red-teaming`, `rag-production-operations`: **original, no change.** Topics overlap the video
+    (tool names, hybrid search, red teaming) but structure follows the house template, the Brightpost example and
+    primary sources (papers, vendor docs).
+  - The six newest pages by git log (`rag-scenario-new-data-source`, `rag-online-evaluation-and-feedback`,
+    `rag-scenario-document-deletion`, `rag-scenario-vector-store-migration`, `rag-robustness-evaluation`,
+    `rag-scenario-llm-upgrade`): **original, no change**; none comes from the video; sources are vendor docs and
+    papers, cited in Further reading.
 
 ## Status on 2026-12-03 (work paused: weekly usage limit)
 
@@ -142,6 +222,9 @@ Plan: `plans/governance-plan.md` in the SYSTEM-DESIGN repo. Card ids below are f
 - Wave 1 is done on `feature/governance-checks` (see Done above); not yet merged into `development`.
 - Wave 2: T-030 (181 unsourced company tags), T-031 (paper figures), T-032 (generated attributions page; the
   hand-written page still names removed logo sources), T-033 exit work, T-034.
+- Wave 3: T-040 rest (only its newsletter part landed); T-041 to T-049 are done on feature branches (see below).
+- Wave 2: T-033 exit work. (T-030, T-031, T-032 and T-034 are done on `feature/governance-content`, not merged; see
+  Done.)
 - Wave 3: T-041 (newsletter list sync), T-042 (scheduled jobs), T-043 (refund cancels subscription), T-044
   (checkout consent and price), T-045 (retention and deletion; six gaps are listed in `data-inventory.yaml`),
   T-046 rest (generated cookie table), T-047 (terms at sign-up), T-048 rest (accessibility page, contrast),
@@ -165,3 +248,28 @@ Plan: `plans/governance-plan.md` in the SYSTEM-DESIGN repo. Card ids below are f
   characters, never rotated) in staging and production before account deletion or newsletter sign-up is used there;
   lawyer to confirm every retention period; confirm the Neon restore window is 30 days or less.
 - Wave 4: T-050 to T-055 done on `feature/governance-ops` (not merged). Wave 5: T-060 to T-063. Wave 6: T-070.
+
+### Done on `feature/governance-checkout` (2026-12-03, not pushed)
+
+- **T-044** checkout disclosures and the refund/withdrawal request (ecf42a6e). `/checkout` shows plan, regional
+  price estimate (shared with `/pricing` through `apps/web/src/config/price-estimate.ts`), interval, automatic
+  renewal and next renewal date, and adds the unticked, required automatic-renewal box (consent kind `auto_renewal`,
+  version `auto-renewal-2026-12/<plan>/<usd-price|unpriced>`, re-checked by the checkout API from the same request).
+  `/pricing` says "plus applicable taxes, shown at checkout". Account → Billing: "Request a refund or withdraw from
+  the contract" (`POST /api/billing/refund-request`, rate limit `refund` / `RL_REFUND` in every wrangler
+  environment, table `refund_request`, one open request per subscription; emails the billing address and a receipt
+  to the buyer; issues no refund). Migration `0006_checkout_disclosures_refund_requests`. Owner: close requests by
+  hand (`status` refunded/declined/closed plus `closed_at`) until an admin view exists; the refunds page now points
+  to the form (lawyer to review); a request whose email failed has `notified_at` NULL and is not retried.
+- **T-049** "I am 18 or older." box at checkout, logged as `age_confirmation` / `checkout-adult-2026-12` (ecf42a6e).
+  Sign-in age wording unchanged.
+- **T-047** sign-up statement next to Continue with Google; new accounts get `terms` (`signup-terms-2026-12`) and
+  `privacy` (`signup-privacy-2026-12`) consent rows when the account is created through `/sign-in` (96fe63a1). No
+  back-fill. Lawyer: whether "confirm you've read our Privacy Policy" is the right wording for the `privacy` row.
+- **T-046 rest** privacy page cookie and storage table generated from `governance/data-inventory.yaml` at build time,
+  with a test that the rendered table equals the register; GPC, no session replay, refund requests and the new
+  consent records added (bdaa06d6). `privacy` 2026-12-draft-3, `refunds` 2026-12-draft-2. The replay removal and
+  the GPC check themselves had already landed. Lawyer: the reworded cookie section (no banner).
+- **T-048 rest** `/accessibility` statement, route, sitemap, footer link, axe coverage (ce1e36de, 8937d12a). The
+  `/interviews` and `/companies` contrast allow-list was already empty (d4c740ef). Visual baselines that show the
+  footer change (one new link) must be regenerated by the owner of the visual job.

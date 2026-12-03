@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import dynamic from "next/dynamic";
 import type { CompanyTag } from "@/components/company-logo";
+import type { ReportLink } from "@/lib/company-tags";
 
 // Practice mode (timer, self-rating, follow-up drill) in its own chunk: only lists that offer it load it.
 export const PracticeController = dynamic(() =>
@@ -16,6 +17,8 @@ export interface FollowUpItem {
   question: string;
   level?: Level;
   companies?: CompanyTag[];
+  /** Public reports backing the follow-up's company tags; without them the tags are representative. */
+  reportedVia?: ReportLink[];
   topics?: { href: string; title: string }[];
   answer: React.ReactNode;
 }
@@ -29,6 +32,12 @@ export interface InterviewQuestionProps {
   area?: string;
   level?: Level;
   companies?: CompanyTag[];
+  /**
+   * What backs the company tags (lib/company-tags.ts, companyTagBasis): `source: "outcome-school"` or `reportedVia`
+   * links make them "reported"; without either they are "representative" and never shown as reported.
+   */
+  source?: string;
+  reportedVia?: ReportLink[];
   related?: { href: string; title: string };
   /** The topic pages the question is tagged to; when given they replace the single deep-dive link. */
   topics?: { href: string; title: string }[];

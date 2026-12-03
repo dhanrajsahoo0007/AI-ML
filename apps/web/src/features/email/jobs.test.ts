@@ -37,9 +37,44 @@ const reminder: EmailJob = {
   },
 };
 
+const refundData = {
+  requestId: "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+  kind: "withdrawal" as const,
+  note: "Not for me",
+  receivedAt: "3 December 2026, 14:05 UTC",
+  plan: "Pro monthly",
+  guarantee: "Applies until 9 December 2026",
+  customerEmail: "ada@example.com",
+  customerName: "Ada",
+  providerSubscriptionId: "sub_1",
+};
+
+const refundNotice: EmailJob = {
+  v: 1,
+  kind: "billing.refund-request",
+  to: "billing@site.example",
+  idempotencyKey: "billing.refund-request:0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+  data: refundData,
+};
+
+const refundReceipt: EmailJob = {
+  v: 1,
+  kind: "billing.refund-request-receipt",
+  to: "ada@example.com",
+  idempotencyKey: "billing.refund-request-receipt:0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+  data: refundData,
+};
+
 describe("email job schema", () => {
   it("accepts every kind", () => {
-    for (const job of [confirm, welcome, reminder]) expect(emailJobSchema.parse(job)).toEqual(job);
+    for (const job of [confirm, welcome, reminder, refundNotice, refundReceipt]) {
+      expect(emailJobSchema.parse(job)).toEqual(job);
+    }
+  });
+
+  it("refuses a refund request note over 500 characters", () => {
+    const long = { ...refundNotice, data: { ...refundData, note: "x".repeat(501) } };
+    expect(emailJobSchema.safeParse(long).success).toBe(false);
   });
 
   it("rejects an unknown kind, another version, or data of the wrong kind", () => {
@@ -77,5 +112,14 @@ describe("buildEmail", () => {
     const r = await buildEmail(reminder);
     expect(r).toMatchObject({ template: "renewal-reminder", subject: expect.stringContaining("November 15, 2026") });
     expect(r.text).toMatch(/€90\.00/);
+
+    const notice = await buildEmail(refundNotice);
+    expect(notice).toMatchObject({ template: "refund-request-notice", replyTo: "ada@example.com" });
+    expect(notice.text).toContain("Withdrawal from the contract");
+    expect(notice.text).toContain("Not for me");
+    const receipt = await buildEmail(refundReceipt);
+    expect(receipt).toMatchObject({ template: "refund-request-receipt", to: "ada@example.com" });
+    expect(receipt.text).toContain("3 December 2026, 14:05 UTC");
+    expect(receipt.text).toContain("doesn't cancel your subscription or issue a refund by itself");
   });
 });

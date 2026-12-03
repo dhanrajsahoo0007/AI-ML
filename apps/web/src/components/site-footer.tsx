@@ -7,6 +7,7 @@ const companyLinks = [
   { href: "/pricing", label: "Pricing" },
   { href: "/contact", label: "Contact" },
   { href: "/security", label: "Security" },
+  { href: "/accessibility", label: "Accessibility" },
 ];
 
 const legalLinks = [

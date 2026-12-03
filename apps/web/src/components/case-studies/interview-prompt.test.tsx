@@ -27,9 +27,11 @@ describe("InterviewPrompt", () => {
     expect(html).not.toContain("Reported at");
   });
 
-  it("shows the bank question's companies with a bankId", () => {
+  it("shows the bank question's companies with a bankId, worded by the tag's basis", () => {
+    // design-ticket-booking is our own question: its tags are practice picks, never "Reported at" (T-030).
     const html = renderToStaticMarkup(<InterviewPrompt {...base} bankId="design-ticket-booking" />);
-    expect(html).toContain("Reported at");
+    expect(html).toContain("Practice for");
+    expect(html).not.toContain("Reported at");
     expect(html).toContain("Amazon");
   });
 

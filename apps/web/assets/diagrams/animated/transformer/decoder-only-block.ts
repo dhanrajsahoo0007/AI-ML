@@ -1,7 +1,7 @@
 import type { LayoutShape, LayoutSpec } from "@/components/diagrams/types";
 import { ROLE_TONE, block } from "@/components/diagrams/presets/transformer";
 
-// One block of a decoder-only LLM (GPT-style, Llama-style), drawn bottom to top like the paper's Figure 1. Pre-norm:
+// One block of a decoder-only LLM (GPT-style, Llama-style), drawn bottom to top. Pre-norm:
 // RMSNorm before each sub-layer, the residual adds the untouched input back after it. Replaces the Mermaid sketch
 // "Inside one decoder-only block" on the Transformer architecture page.
 //

@@ -8,7 +8,13 @@ import { account, session, user, verification } from "@/server/db/schema";
 import { uuidv7 } from "@/server/db/uuid";
 import { cloudflareBindings } from "@/server/env";
 import { FEATURE_RETRY_AFTER_SEC, featureKilled, featureKilledMessage } from "@/server/features-kill";
-import { AGE_TEXT_VERSION, ageCookieName, requestCountry } from "./age-consent";
+import {
+  AGE_TEXT_VERSION,
+  SIGNUP_PRIVACY_VERSION,
+  SIGNUP_TERMS_VERSION,
+  ageCookieName,
+  requestCountry,
+} from "./age-consent";
 import { authConfig, type AuthConfig } from "./config";
 import { enforceSessionLimit } from "./sessions";
 import { testLogin } from "./test-login";
@@ -124,6 +130,30 @@ export function createAuth(db: Db, config: AuthConfig = authConfig(), options: {
     telemetry: { enabled: false },
 
     databaseHooks: {
+      user: {
+        create: {
+          // T-047: a new account accepts the Terms and the Privacy Policy. /sign-in says so next to the Continue
+          // button, and the age cookie proves this browser came through that step (Google sign-in is refused
+          // without it), so the agreement is logged with the statement's text version. Existing accounts are not
+          // back-filled; seeded and test-login users are not created here.
+          after: async (created, ctx) => {
+            if (ctx?.getCookie(ageCookieName(config.secureCookies)) !== AGE_TEXT_VERSION) return;
+            const country = requestCountry(ctx.headers);
+            await recordConsentOnce(db, {
+              userId: created.id,
+              kind: "terms",
+              textVersion: SIGNUP_TERMS_VERSION,
+              country,
+            });
+            await recordConsentOnce(db, {
+              userId: created.id,
+              kind: "privacy",
+              textVersion: SIGNUP_PRIVACY_VERSION,
+              country,
+            });
+          },
+        },
+      },
       session: {
         create: {
           after: async (created, ctx) => {
