@@ -14,6 +14,7 @@ import { TEST_PRODUCTS, dodoPayment, dodoSubscription, envelope } from "../../..
 import { business } from "@/config/business";
 import { processBillingEvent } from "./apply";
 import { parseDodoEvent } from "./providers/dodo";
+import { REFUND_NOTIFY_MAX_ATTEMPTS, notifyRetryAfterMs, retryRefundRequestNotifications } from "./refund-notify";
 import { createRefundRequest, notifyRefundRequest } from "./refund-request";
 
 // T-044: "Request a refund or withdraw from the contract" against Postgres: the route's auth and validation, one
@@ -136,6 +137,64 @@ describe.skipIf(!available)("refund requests (integration)", () => {
     const [row] = await db.select().from(refundRequest).where(eq(refundRequest.id, created.id));
     expect(row.notifiedAt).toBeNull();
     expect(row.status).toBe("open");
+
+    // B4: the hourly job retries it with a backoff, bounded.
+    const t0 = row.createdAt.getTime();
+    const at = (ms: number) => new Date(t0 + ms);
+    const working = { send: vi.fn(async () => ({ id: "em_retry" })) };
+    expect(await retryRefundRequestNotifications(db, { sender: working }, { now: at(60_000) })).toMatchObject({
+      notified: 0,
+      failed: 0,
+    });
+    expect(working.send).not.toHaveBeenCalled();
+    // First retry after 15 minutes: still failing, the attempt is counted.
+    const firstRetry = at(notifyRetryAfterMs(0) + 1000);
+    expect(await retryRefundRequestNotifications(db, { sender: failing }, { now: firstRetry })).toMatchObject({
+      failed: 1,
+    });
+    const [after1] = await db.select().from(refundRequest).where(eq(refundRequest.id, created.id));
+    expect(after1).toMatchObject({ notifiedAt: null, notifyAttempts: 1 });
+    // Too early for the second retry.
+    expect(
+      await retryRefundRequestNotifications(db, { sender: working }, { now: new Date(firstRetry.getTime() + 60_000) })
+    ).toMatchObject({ notified: 0 });
+    // After the backoff the email goes out (both messages), once.
+    const secondRetry = new Date(firstRetry.getTime() + notifyRetryAfterMs(1) + 1000);
+    expect(await retryRefundRequestNotifications(db, { sender: working }, { now: secondRetry })).toMatchObject({
+      notified: 1,
+    });
+    expect(working.send).toHaveBeenCalledTimes(2);
+    const [done] = await db.select().from(refundRequest).where(eq(refundRequest.id, created.id));
+    expect(done.notifiedAt).toBeInstanceOf(Date);
+    expect(done.notifyAttempts).toBe(2);
+    expect(
+      await retryRefundRequestNotifications(
+        db,
+        { sender: working },
+        { now: new Date(secondRetry.getTime() + 86_400_000) }
+      )
+    ).toMatchObject({ notified: 0 });
+    expect(working.send).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops retrying a notification after the last attempt and reports it (B4)", async () => {
+    const created = await createRefundRequest(db, { userId: env.ids.pro_expired, kind: "other" }).catch(async () => {
+      // The earlier test left an open request on this subscription: reuse it.
+      const [open] = await db.select().from(refundRequest).where(eq(refundRequest.userId, env.ids.pro_expired));
+      return open;
+    });
+    await db
+      .update(refundRequest)
+      .set({ notifiedAt: null, notifyAttempts: REFUND_NOTIFY_MAX_ATTEMPTS, notifyAttemptedAt: new Date(0) })
+      .where(eq(refundRequest.id, created.id));
+    const sender = { send: vi.fn(async () => ({ id: "em_never" })) };
+    const report = await retryRefundRequestNotifications(
+      db,
+      { sender },
+      { now: new Date(Date.now() + 365 * 86_400_000) }
+    );
+    expect(report.givenUp).toBeGreaterThanOrEqual(1);
+    expect(sender.send).not.toHaveBeenCalled();
   });
 
   it("account deletion keeps the request without the user reference or the note, and closes it", async () => {

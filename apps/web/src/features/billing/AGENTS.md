@@ -13,6 +13,10 @@ except the client islands, which are imported by path.
 - `startCheckout`, `portalCustomer`, `requestCountry` (`checkout.ts`); `checkoutConsents` (`consent.ts`);
   `checkoutSummary` (`checkout-summary.ts`); `billingOverview` (`overview.ts`); `createRefundRequest`,
   `notifyRefundRequest` (`refund-request.ts`).
+- `refund-notify.ts` (no `server-only`; the scheduled jobs import it): `sendRefundRequestEmails()` builds the notice
+  and receipt from the database; `retryRefundRequestNotifications()` is the hourly job `billing.refund-notifications`
+  that retries a failed notification (15 minutes doubling, at most 12 hours apart, `REFUND_NOTIFY_MAX_ATTEMPTS` = 8
+  tries, then counted as `givenUp` and logged for the owner).
 - `reconcile(db, provider, now)` (`reconcile.ts`) and `sendRenewalReminders(db, sender, options)` (`reminders.ts`)
   are run by the scheduled jobs.
 - Pure: `state-machine.ts` (subscription transitions, payment statuses, the refund rule below), `guarantee.ts`

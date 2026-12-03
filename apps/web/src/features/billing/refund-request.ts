@@ -1,13 +1,12 @@
 import "server-only";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
-import { enqueueEmail, type EmailQueueProducer, type EmailSender } from "@/features/email";
-import { business } from "@/config/business";
+import type { EmailQueueProducer, EmailSender } from "@/features/email";
 import type { Db } from "@/server/db/client";
-import { auditLog, payment, refundRequest, subscription, user } from "@/server/db/schema";
+import { auditLog, payment, refundRequest, subscription } from "@/server/db/schema";
 import { HttpError } from "@/server/http";
-import { GUARANTEE_DAYS, isGuaranteeEligible, type GuaranteeResult } from "./guarantee";
-import { PLANS } from "./plans";
+import { isGuaranteeEligible, type GuaranteeResult } from "./guarantee";
+import { sendRefundRequestEmails } from "./refund-notify";
 
 // "Request a refund or withdraw from the contract" (T-044, finding C5), on Account → Billing. It records the
 // request in `refund_request`, then emails the billing address (the owner decides it and issues any refund at the
@@ -46,24 +45,6 @@ export async function openRefundRequest(db: Db, userId: string) {
     .orderBy(desc(refundRequest.createdAt))
     .limit(1);
   return row ?? null;
-}
-
-const date = (d: Date) =>
-  d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-const dateTime = (d: Date) =>
-  `${date(d)}, ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC`;
-
-const NOT_ELIGIBLE: Record<Exclude<GuaranteeResult, { eligible: true }>["reason"], string> = {
-  no_payment: "no payment recorded yet",
-  already_refunded: "already used",
-  window_passed: `more than ${GUARANTEE_DAYS} days since the last payment`,
-  monthly_renewal: "monthly renewals aren't covered",
-  disputed: "the payment is disputed",
-};
-
-/** One line for the emails: "Applies until 9 December 2026" / "No longer applies (already used)". */
-function describeGuarantee(g: GuaranteeResult): string {
-  return g.eligible ? `Applies until ${date(g.until)}` : `No longer applies (${NOT_ELIGIBLE[g.reason]})`;
 }
 
 interface RefundRequestInput {
@@ -133,49 +114,13 @@ type CreatedRequest = Awaited<ReturnType<typeof createRefundRequest>>;
 
 /**
  * Emails the billing address and sends the buyer a receipt (on the queue when `queue` is the EMAIL_QUEUE binding,
- * inline otherwise). Then marks the request notified. Throws if either send fails: the caller logs it and still
- * answers 200, because the row is the record and the owner sees open requests without the email.
+ * inline otherwise), then marks the request notified (./refund-notify.ts). Throws if either send fails: the caller
+ * logs it and still answers 200, because the row is the record; the hourly job retries it with a backoff.
  */
 export async function notifyRefundRequest(
   db: Db,
   request: CreatedRequest,
   deps: { queue?: EmailQueueProducer | null; sender: EmailSender | (() => EmailSender) }
 ): Promise<void> {
-  const [customer] = await db
-    .select({ email: user.email, name: user.name })
-    .from(user)
-    .innerJoin(refundRequest, eq(refundRequest.userId, user.id))
-    .where(eq(refundRequest.id, request.id))
-    .limit(1);
-  if (!customer) return;
-  const data = {
-    requestId: request.id,
-    kind: request.kind,
-    note: request.note,
-    receivedAt: dateTime(request.createdAt),
-    plan: PLANS[request.subscription.plan].label,
-    guarantee: describeGuarantee(request.guarantee),
-    customerEmail: customer.email,
-    customerName: customer.name,
-    providerSubscriptionId: request.subscription.providerSubscriptionId,
-  };
-  await enqueueEmail(
-    {
-      kind: "billing.refund-request",
-      to: business.BILLING_EMAIL,
-      data,
-      idempotencyKey: `billing.refund-request:${request.id}`,
-    },
-    deps
-  );
-  await enqueueEmail(
-    {
-      kind: "billing.refund-request-receipt",
-      to: customer.email,
-      data,
-      idempotencyKey: `billing.refund-request-receipt:${request.id}`,
-    },
-    deps
-  );
-  await db.update(refundRequest).set({ notifiedAt: new Date() }).where(eq(refundRequest.id, request.id));
+  await sendRefundRequestEmails(db, request.id, deps);
 }

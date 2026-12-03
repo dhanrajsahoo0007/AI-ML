@@ -13,6 +13,8 @@ to `SCHEDULE`. `apps/web/scripts/billing-jobs.ts` runs the same jobs by hand thr
   connection; a lease left by a crashed run expires after `JOB_LEASE_MINUTES` (30).
 - `runScheduled(cron, ctx)`: every job of a cron; an unknown cron throws `UnknownCronError`; a failed job doesn't
   stop the others, but the run then throws so Cloudflare marks it failed.
+- Hourly: `billing.cancellations`, `billing.refund-notifications` (refund request emails that failed,
+  `apps/web/src/features/billing/refund-notify.ts`), `newsletter.sync`. Daily: those that need a day, see `SCHEDULE`.
 - `retention.ts`: `runRetention(db, now)` and `RETENTION` (the periods). Job `retention.cleanup`, daily: expired
   sessions and verifications, `session.ip_address` after 30 days, never-confirmed newsletter sign-ups after 30 days,
   `webhook_event` after 90 days, `newsletter_event` after 12 months, anonymised consent rows 3 years after the account

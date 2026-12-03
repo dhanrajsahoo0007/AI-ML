@@ -73,9 +73,12 @@ describe("runScheduled (dispatch)", () => {
   });
 
   it("skips provider jobs when no billing provider or Resend is configured", async () => {
-    const outcomes = await runScheduled(CRON.hourly, ctxFor(lockFreeDb));
+    // The refund-notification retry needs a real database (integration tests below).
+    const jobs = { ...JOBS, "billing.refund-notifications": async () => ({ db: true }) };
+    const outcomes = await runScheduled(CRON.hourly, ctxFor(lockFreeDb), jobs);
     expect(outcomes).toEqual([
       { job: "billing.cancellations", status: "ok", result: { skipped: "no_provider" } },
+      { job: "billing.refund-notifications", status: "ok", result: { db: true } },
       { job: "newsletter.sync", status: "ok", result: { skipped: "no_resend" } },
     ]);
   });
@@ -185,7 +188,7 @@ describe.skipIf(!available)("scheduled jobs (integration)", () => {
     const blocked = await runScheduled(CRON.hourly, ctxFor(tdb.db));
     expect(blocked[0]).toEqual({ job: "billing.cancellations", status: "locked" });
     // The other job of the cron is not held up by it.
-    expect(blocked[1]).toMatchObject({ job: "newsletter.sync", status: "ok" });
+    expect(blocked.slice(1).map((o) => o.status)).toEqual(["ok", "ok"]);
 
     await tdb.db
       .update(jobLease)

@@ -6,6 +6,7 @@ import { cancelRevokedSubscriptions } from "../billing/cancellation";
 import type { PaymentProvider } from "../billing/port";
 import { providerFor } from "../billing/provider";
 import { reconcile } from "../billing/reconcile";
+import { retryRefundRequestNotifications } from "../billing/refund-notify";
 import { sendRenewalReminders } from "../billing/reminders";
 import { contactsFor, emailSenderFor, type ContactsPort, type EmailQueueProducer, type EmailSender } from "../email";
 import {
@@ -39,8 +40,8 @@ import { runRetention } from "./retention";
 
 /** The Cron Triggers, UTC. Keep in sync with `triggers.crons` in wrangler.jsonc (tests/unit/wrangler-config.test.ts). */
 export const CRON = {
-  /** Retries that shouldn't wait a day: cancellations at the provider after a refund (T-043), and the
-   *  newsletter list sync to Resend (T-041). */
+  /** Retries that shouldn't wait a day: cancellations at the provider after a refund (T-043), refund request
+   *  emails that failed (governance review B4), and the newsletter list sync to Resend (T-041). */
   hourly: "7 * * * *",
   /** Renewal reminders (each renewal within 8 days not yet reminded, so a missed day is caught up), billing and newsletter
    *  reconciliation, and the retention clean-up (T-045). */
@@ -91,6 +92,11 @@ export const JOBS = {
     }
     return { checked: report.checked, corrected: report.corrected.length, driftRatio: report.driftRatio };
   },
+  "billing.refund-notifications": async ({ db, sender, queue, now, log }) => {
+    const report = await retryRefundRequestNotifications(db, { sender, queue }, { now });
+    if (report.givenUp > 0) log("warn", "refund request notifications given up", { given_up: report.givenUp });
+    return { ...report };
+  },
   "billing.renewal-reminders": async ({ db, sender, queue, siteUrl, now }) => ({
     ...(await sendRenewalReminders(db, sender(), { now, siteUrl, queue })),
   }),
@@ -112,7 +118,7 @@ export type JobName = keyof typeof JOBS;
 
 /** Which jobs each Cron Trigger runs, in order. */
 export const SCHEDULE: Record<(typeof CRON)[keyof typeof CRON], readonly JobName[]> = {
-  [CRON.hourly]: ["billing.cancellations", "newsletter.sync"],
+  [CRON.hourly]: ["billing.cancellations", "billing.refund-notifications", "newsletter.sync"],
   [CRON.daily]: [
     "billing.cancellations",
     "billing.reconcile",

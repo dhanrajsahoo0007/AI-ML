@@ -229,6 +229,9 @@ export const refundRequest = pgTable(
     guaranteeEligible: boolean("guarantee_eligible").notNull(),
     /** When the billing address was emailed; null if that failed (the row is the record either way). */
     notifiedAt: tz("notified_at"),
+    /** Retries of a failed notification by the hourly job (features/billing/refund-notify.ts, governance review B4). */
+    notifyAttempts: integer("notify_attempts").notNull().default(0),
+    notifyAttemptedAt: tz("notify_attempted_at"),
     createdAt: createdAt(),
     closedAt: tz("closed_at"),
   },
@@ -237,6 +240,9 @@ export const refundRequest = pgTable(
     uniqueIndex("refund_request_one_open_per_subscription")
       .on(t.subscriptionId)
       .where(sql`${t.status} = 'open'`),
+    index("refund_request_unnotified_idx")
+      .on(t.createdAt)
+      .where(sql`${t.notifiedAt} is null and ${t.status} = 'open'`),
     index("refund_request_closed_at_idx")
       .on(t.closedAt)
       .where(sql`${t.closedAt} is not null`),
