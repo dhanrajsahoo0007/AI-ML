@@ -2,7 +2,7 @@ import "server-only";
 import { cloudflareBindings } from "../env";
 import { setConnectionStringSource } from "./config";
 
-export { createDb, onQuery, withDb, type CreateDbOptions, type Db, type DbHandle } from "./connect";
+export { createDb, withDb, type Db, type DbHandle } from "./connect";
 
 // The request-time entry to the database layer: the handle itself lives in ./connect.ts (one lazy, one-connection
 // pool per request, plan §8.1), re-exported here behind `server-only`.

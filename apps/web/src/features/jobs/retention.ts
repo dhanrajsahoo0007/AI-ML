@@ -32,7 +32,7 @@ export const RETENTION = {
 
 const ago = (now: Date, days: number) => new Date(now.getTime() - days * DAY);
 
-export interface RetentionReport {
+interface RetentionReport {
   expiredSessions: number;
   expiredVerifications: number;
   sessionIpsCleared: number;

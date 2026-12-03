@@ -11,7 +11,7 @@ import type { Audience, SegmentDiff } from "../list-sync";
 //                    before anything was sent) can be claimed again.
 //   describeDiff     the segment-vs-database difference, printable in CI logs (addresses masked)
 
-export type Claim = { ok: true; id: string } | { ok: false; reason: string };
+type Claim = { ok: true; id: string } | { ok: false; reason: string };
 
 export async function claimBroadcast(db: Db, issueSlug: string, audience: Audience): Promise<Claim> {
   const [inserted] = await db

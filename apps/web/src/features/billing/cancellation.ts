@@ -21,7 +21,7 @@ export function retryAfterMs(attempts: number): number {
 
 const ENDED = new Set(["cancelled", "expired", "failed"]);
 
-export interface CancellationReport {
+interface CancellationReport {
   cancelled: number;
   alreadyEnded: number;
   failed: number;

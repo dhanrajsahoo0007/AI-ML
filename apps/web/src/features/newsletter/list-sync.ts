@@ -46,7 +46,7 @@ export async function queueSync(db: Queryable, subscriberId: string, now: Date =
     });
 }
 
-export interface SubscriberState {
+interface SubscriberState {
   email: string | null;
   status: "pending" | "active" | "unsubscribed" | "bounced" | "complained";
   resendContactId: string | null;
@@ -54,7 +54,7 @@ export interface SubscriberState {
   pro: boolean;
 }
 
-export type SyncOp =
+type SyncOp =
   | { kind: "none" }
   | { kind: "forget"; contactId: string }
   | { kind: "subscribe"; email: string; contactId: string | null; want: string[]; managed: string[] }
@@ -124,7 +124,7 @@ const MINUTE = 60_000;
 /** Backoff after a failed push: 1 min doubling, at most 6 hours. */
 export const syncRetryAfterMs = (attempts: number) => Math.min(MINUTE * 2 ** Math.max(attempts - 1, 0), 360 * MINUTE);
 
-export interface SyncReport {
+interface SyncReport {
   pushed: number;
   failed: number;
 }
@@ -178,7 +178,7 @@ export async function processNewsletterSync(
 }
 
 /** The addresses the database says belong in an audience's segment: confirmed (active) subscribers. */
-export async function expectedMembers(db: Queryable, audience: Audience): Promise<string[]> {
+async function expectedMembers(db: Queryable, audience: Audience): Promise<string[]> {
   const base = db
     .select({ email: newsletterSubscriber.email })
     .from(newsletterSubscriber)

@@ -124,7 +124,7 @@ export class UnknownCronError extends Error {
   override name = "UnknownCronError";
 }
 
-export interface JobOutcome {
+interface JobOutcome {
   job: JobName;
   status: "ok" | "locked" | "failed";
   result?: JobResult;
@@ -203,7 +203,7 @@ interface ScheduledEvent {
 }
 
 /** Hyperdrive when bound, else the DATABASE_URL secret (the same order as server/db/client.ts). */
-export function scheduledConnectionString(env: CloudflareEnv): string | undefined {
+function scheduledConnectionString(env: CloudflareEnv): string | undefined {
   const hyperdrive = env.HYPERDRIVE?.connectionString;
   return (typeof hyperdrive === "string" && hyperdrive) || env.DATABASE_URL || process.env.DATABASE_URL || undefined;
 }
