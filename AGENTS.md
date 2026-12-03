@@ -234,6 +234,17 @@ runs it.
 - **Rollback:** `.github/workflows/deploy.yml` rolls back automatically when smoke tests fail. By hand: list versions with
   `npx wrangler deployments list --env production`, then `npx wrangler rollback <version-id> --env production
 --message "<why>"` from `apps/web`. Then revert the bad commit on `main`.
+- **The site is down:** (1) `curl -sS https://<host>/api/health` answers without a database: no answer or a 5xx
+  means the Worker or Cloudflare (check Cloudflare status, then roll back below if a deploy just happened).
+  (2) `curl -sS -H "x-smoke-key: $SMOKE_KEY" "https://<workers.dev host>/api/health?deep=1"` adds `db` (ok, error
+  or timeout after 2 s) and `migrations` (newest applied journal entry): a `db` failure is the **Neon outage**
+  runbook; `migrations` behind `apps/web/drizzle/` means a migration was not run (**Migrations**). (3) One broken
+  area: switch it off with the section or feature kill switch while you fix it. (4) Open an incident entry.
+- **A deploy rolled back:** the smoke tests failed and `.github/workflows/deploy.yml` put the previous version back; its
+  `notify-rollback` job opened or commented on the issue "Production rollback" (or "Staging rollback") with the
+  commit and the run. Read the failed smoke step in that run, fix forward on `development` (or revert the commit on
+  `main`), and close the issue once a deploy passes. If the issue says the rollback itself failed, roll back by hand
+  now (**Rollback**).
 - **Migrations (staging, production):** order is fixed: (1) merge the additive migration (expand) and run it, (2)
   then merge and deploy the code that uses it, (3) drop old columns or tables (contract) only in a later release,
   once no deployed version reads them. The owner runs `.github/workflows/migrate.yml` (Actions → Migrate database →

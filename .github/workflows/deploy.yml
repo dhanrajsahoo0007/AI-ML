@@ -63,6 +63,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    outputs:
+      # success or failure when the automatic rollback ran; empty otherwise. Read by notify-rollback.
+      rollback: ${{ steps.rollback.outcome }}
+      previous: ${{ steps.live.outputs.previous }}
+      version: ${{ steps.upload.outputs.version }}
     env:
       APP_ENV: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
       WRANGLER_ENV: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
@@ -223,6 +228,16 @@ jobs:
           if [ "$code" = "200" ]; then
             [ "$(jq -r .version "$body")" = "$NEXT_PUBLIC_GIT_SHA" ] || fail "/api/health reports another version"
           fi
+          # The deep check (database ping, applied migration) needs the smoke key. Reported, not enforced: the
+          # pages above need no database, and a Neon outage must not roll back a good release.
+          if [ -n "${SMOKE_KEY:-}" ]; then
+            code=$(fetch "/api/health?deep=1")
+            if [ "$code" = "200" ]; then
+              echo "Deep health: $(jq -c '{db, migrations}' "$body" 2>/dev/null || echo unreadable)"
+            else
+              echo "::warning title=Deep health::/api/health?deep=1 returned ${code} (database unreachable or not configured)"
+            fi
+          fi
 
           [ "$fails" = 0 ] || { echo "${fails} smoke check(s) failed against ${base}"; exit 1; }
           echo "Smoke tests passed against ${base}${pin:+ (pinned to ${pin})}"
@@ -300,6 +315,7 @@ jobs:
         run: '"$RUNNER_TEMP/smoke.sh" "${{ steps.live.outputs.url }}"'
 
       - name: Roll back to the previous version
+        id: rollback
         if: failure() && steps.upload.outcome == 'success' && steps.live.outputs.previous != ''
         working-directory: apps/web
         env:
@@ -319,5 +335,47 @@ jobs:
             echo "- previous version: \`${{ steps.live.outputs.previous || 'none' }}\`"
             echo "- URL: ${{ steps.live.outputs.url }}"
           } >> "$GITHUB_STEP_SUMMARY"
-      # TODO(plan §7.7.6-7): notify on rollback (Slack/email). Source maps of the Worker bundle itself (wrangler's
-      # output) are not uploaded to Sentry yet; the Next.js build's are (see the header).
+      # Source maps of the Worker bundle itself (wrangler's output) are not uploaded to Sentry yet; the Next.js
+      # build's are (see the header).
+
+  # A rollback must reach the owner (governance T-052): open, or comment on, the issue "Production rollback" or
+  # "Staging rollback". A separate job so the deploy job keeps a read-only token; this one can write issues only.
+  notify-rollback:
+    name: Report the rollback
+    needs: deploy
+    if: always() && (needs.deploy.outputs.rollback == 'success' || needs.deploy.outputs.rollback == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: ${{ github.ref_name == 'main' && 'Production rollback' || 'Staging rollback' }}
+          OUTCOME: ${{ needs.deploy.outputs.rollback }}
+          PREVIOUS: ${{ needs.deploy.outputs.previous }}
+          VERSION: ${{ needs.deploy.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$OUTCOME" = "success" ]; then
+            what="was rolled back to version ${PREVIOUS}"
+          else
+            what="FAILED its smoke tests and the automatic rollback to ${PREVIOUS} FAILED too: roll back by hand now (AGENTS.md, Runbooks: Rollback)"
+          fi
+          {
+            echo "${TITLE}: commit ${GITHUB_SHA} on ${GITHUB_REF_NAME} ${what} ($(date -u +'%Y-%m-%d %H:%M UTC'))."
+            echo
+            echo "- rejected version: ${VERSION:-unknown}"
+            echo "- run: ${RUN_URL}"
+            echo
+            echo "Next: AGENTS.md, Runbooks, \"A deploy rolled back\"."
+          } > "$RUNNER_TEMP/body.md"
+          number="$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number,title \
+            | jq -r --arg t "$TITLE" '[.[] | select(.title == $t)][0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          fi

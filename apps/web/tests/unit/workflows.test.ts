@@ -236,6 +236,33 @@ describe("deploy verifies with the whole CI suite", () => {
   });
 });
 
+describe("deploy reports a rollback in an issue (T-052)", () => {
+  type DeployJob = Job & { needs?: string | string[]; outputs?: Record<string, string> };
+  const jobs = () => load("deploy.yml").jobs as Record<string, DeployJob>;
+
+  it("keeps the deploy job read-only and gives only the notifier issues: write", () => {
+    expect(jobs().deploy?.permissions).toBeUndefined();
+    expect((load("deploy.yml") as Workflow & { permissions?: unknown }).permissions).toEqual({ contents: "read" });
+    const notify = jobs()["notify-rollback"]!;
+    expect(notify.permissions).toEqual({ issues: "write" });
+    expect(notify.environment).toBeUndefined();
+    expect([notify.needs].flat()).toEqual(["deploy"]);
+    expect(notify.if).toContain("always()");
+    expect(notify.if).toContain("needs.deploy.outputs.rollback == 'success'");
+    expect(notify.if).toContain("needs.deploy.outputs.rollback == 'failure'");
+  });
+
+  it("exposes the rollback step's outcome and names the issue per environment", () => {
+    expect(jobs().deploy?.outputs?.rollback).toBe("${{ steps.rollback.outcome }}");
+    const rollback = jobs().deploy!.steps!.find((s) => s.run?.includes("wrangler rollback")) as Step & { id?: string };
+    expect(rollback.id).toBe("rollback");
+    const step = jobs()["notify-rollback"]!.steps![0]!;
+    expect(step.env?.TITLE).toBe("${{ github.ref_name == 'main' && 'Production rollback' || 'Staging rollback' }}");
+    expect(step.run).toContain('gh issue create --title "$TITLE"');
+    expect(step.run).toContain("RUN_URL");
+  });
+});
+
 describe("ci-gate is the one required check", () => {
   const rulesets = path.resolve(dir, "../rulesets");
   type Ruleset = {
