@@ -69,7 +69,7 @@ const check: Check = {
           file: REGISTER,
           line: lineOf(registerText, new RegExp(`^${escapeRegExp(key)}\\s*:`)),
           message: `${file} changed since ${BASE}, but its version in ${REGISTER} is still ${now.version}`,
-          fix: `Give ${key} a new version (and effectiveDate when it is published); a material change to the Terms needs 30 days' notice to subscribers`,
+          fix: `Give ${key} a new version (and effectiveDate when it is published); a material change to the Terms needs 14 days' notice to subscribers (Terms §15)`,
         })
       );
     }
