@@ -20,6 +20,8 @@ CSP report parser). The index carries JSX, so modules that server-only tests rea
   `json-ld-script.tsx`: `<JsonLd data>`.
 - `og-image.tsx`: `ogImage({ title, subtitle })` used by every opengraph-image route.
 - `security-headers.ts`: `securityHeaders()`, `contentSecurityPolicy()`, loaded by `apps/web/next.config.ts`.
+- `document-csp.ts` + `csp.worker.ts`: the per-response document CSP (nonce on trusted inline scripts, no
+  `'unsafe-inline'` in script-src), applied by `apps/web/worker.mjs` to every HTML response (governance T-060).
 - `site.ts`: `SITE_NAME`, `absoluteUrl()`, `PAYWALL_CONTAINER_CLASS`.
 
 `apps/web/src/app/sitemap.ts` (on sections only, URLs only) and `apps/web/src/app/robots.ts` (AI crawlers blocked
@@ -34,9 +36,19 @@ from `apps/web/src/config/crawlers.ts`, search engines allowed) live in the app 
   public files. `npm run cf:build -w web` therefore writes `.open-next/assets/_headers` from
   `staticAssetHeadersFile()` (`apps/web/scripts/static-headers.ts`): the baseline headers on `/*`, and for each runner
   chunk the page CSP detached (`!`) and the runner policy instead.
-- The CSP is **Report-Only** until Phase 7 and reports to `CSP_REPORT_ENDPOINT` (`/api/csp-report`, which logs a
-  `csp_violation` line per report, URLs without query strings; `csp-report.ts`). `upgrade-insecure-requests` is left
-  out until it is enforced. `'unsafe-inline'` scripts are a known trade-off (nonces would break static caching).
+- **Document CSP (T-060).** On Cloudflare the Worker reads every HTML response whole, gives each inline script it
+  trusts a fresh per-response nonce, drops `'unsafe-inline'` from script-src and sends the policy report-only or
+  enforced by `CSP_MODE` (`vars` per environment in `apps/web/wrangler.jsonc`; enforced adds
+  `upgrade-insecure-requests`). Trusted means: Next's payload pushes (one JSON string literal), Next's bootstrap,
+  our theme script, our speculation rules (prefetch, same-site paths) and the React/Next runtime snippets listed by
+  hash in `KNOWN_RUNTIME_SHA256`. Anything else gets no nonce and is blocked (or reported). Pages stay prerendered:
+  Next's own nonce support would force per-request rendering, and per-script hashes would not fit a header.
+  `next start` and static files keep the next.config baseline (`'unsafe-inline'`, report-only).
+- **Adding an inline script:** add it to `trustedInlineScript()` and its tests (`document-csp.test.tsx` fails on any
+  new `<script>` in `src/`); never re-add `'unsafe-inline'`. A Next.js or React upgrade that changes a runtime
+  snippet fails `document-csp.test.tsx` with the new hash: review the snippet, then update the list.
+- Violations go to `CSP_REPORT_ENDPOINT` (`/api/csp-report`, which logs a `csp_violation` line per report, URLs
+  without query strings; `csp-report.ts`); the Worker also logs `csp_untrusted_inline_script` per document.
 - Third-party hosts are added in `CSP_HOSTS` or come from `apps/web/src/features/observability/csp-hosts.ts` only
   when that tool's variable is set. The Dodo checkout origin is still empty (stream L).
 - Importing `security-headers.ts` runs `pinPublicObservabilityEnv()` (see `apps/web/src/features/observability/AGENTS.md`).
@@ -59,5 +71,6 @@ kept. New third-party host: add it to `CSP_HOSTS` and a test in `security-header
 
 ## Tests
 
-`metadata.test.ts`, `json-ld.test.ts`, `docs.test.ts`, `security-headers.test.ts`; E2E
-`apps/web/tests/e2e/seo.spec.ts`.
+`metadata.test.ts`, `json-ld.test.ts`, `docs.test.ts`, `security-headers.test.ts`, `document-csp.test.tsx`,
+`csp.worker.test.ts`; E2E `apps/web/tests/e2e/seo.spec.ts` and `apps/web/tests/e2e/csp-enforced.spec.ts` (real
+pages under the enforced document policy, light and dark).

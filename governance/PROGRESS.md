@@ -103,6 +103,33 @@ Owner tasks from the plan (sections 6 and 7.1). Agents never do these; they are 
   `deploy.yml` and `preview.yml` (`npm run worker:size -w web`), budget 9 MB gzipped because no local OpenNext
   build existed to measure; calendar items `worker-size-budget` (tighten to 1.2 x the first measured size) and
   `spending-alerts` (Cloudflare, Neon, Resend). Not run on a real bundle yet.
+- **T-060 Document CSP** (branch `feature/governance-security`, 1ed2b536, 2026-12-03): the Worker
+  (`apps/web/worker.mjs` → `apps/web/src/features/seo/csp.worker.ts`) reads each HTML response, gives a fresh nonce
+  to every inline script it trusts (`document-csp.ts`: Next's payload pushes, Next's bootstrap and icon script,
+  React's streaming runtime by SHA-256, the theme script, our speculation rules) and drops `'unsafe-inline'` from
+  script-src. Pages stay prerendered (Next's own nonces would force per-request rendering; per-script hashes would
+  not fit a header on the largest pages). `CSP_MODE` per environment in `wrangler.jsonc` (all `report-only`);
+  enforced adds `upgrade-insecure-requests`. Turnstile's host joins script-src and frame-src when its site key is set.
+  Styles keep `'unsafe-inline'`. Tests: `document-csp.test.tsx` (every tool on, light and dark, React runtime from
+  Next's bundled React, a guard on new `<script>` in `src/`), `csp.worker.test.ts`, E2E `csp-enforced.spec.ts` (real
+  pages under the enforced policy). Owner: runbook "Enforce the CSP", calendar `csp-enforce-staging` /
+  `csp-enforce-production`. Not seen on a real Worker yet.
+- **T-061 Staging exposure** (same branch, d4b9e1aa): test login only for APP_ENV local, test, preview (staging
+  builds compile `/api/test/login` to a 404); smoke tests in `deploy.yml` and `preview-deploy.yml` send
+  `CF-Access-Client-Id` / `-Secret` when `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` both exist. Owner: runbook
+  "Cloudflare Access for staging and previews", calendar `access-service-token`.
+- **T-062 Edge rules as code** (same branch, 95c5e8a7): `cloudflare/` (WAF custom rules, hourly rate caps, bot
+  settings, README, `apply.mjs` dry run by default, `npm run edge-rules`), tested against `crawlers.ts`,
+  `RATE_LIMITS` and the API routes; never run with `--apply`. Turnstile required in production while the newsletter
+  is on: a missing `TURNSTILE_SECRET_KEY` fails the config check and sign-ups fail closed (503). Owner: apply the
+  rules (hourly periods may need `--max-period` on the zone's plan); JavaScript detections stay off until checked
+  against the CSP.
+- **T-063 Documents** (same branch, 8ab3bbc9): `SECURITY.md`, `governance/threat-model.md`,
+  `governance/continuity.md`, `.env.example` and `apps/web/.env.example` (completeness test), root `AGENTS.md` env
+  list, billing runbooks and Planned section refreshed. The founder address is written once
+  (`apps/web/src/config/business.ts`); `security.txt` is generated from it (`npm run security-txt -w web`) and no
+  workflow names an address. Owner: fill the continuity checklist (R-12 stays open), switch
+  `SECURITY_CONTACT_EMAIL` and the other role addresses once the domain's mail exists (O-2, O-12).
 
 - **T-030 Honest company tags** (branch `feature/governance-content`, a2a2253d): a tag is "reported" only with a
   basis in the data (`source: outcome-school`, or a new `reportedVia: [{ title, url }]` with https links on YAML

@@ -10,10 +10,15 @@ import { readAppEnv, type AppEnv } from "@/server/db/config";
 //   TRUSTED_ORIGINS       Extra allowed origins, comma separated; `*` matches one host label
 //                         (e.g. https://*-tokenstoscale.example.workers.dev for previews).
 //   GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET   Google sign-in; when either is missing Google is disabled.
-//   ENABLE_TEST_LOGIN=1 + TEST_LOGIN_KEY      Test-login provider (plan §12.3); never in production.
+//   ENABLE_TEST_LOGIN=1 + TEST_LOGIN_KEY      Test-login provider (plan §12.3): only with APP_ENV local, test or
+//                                             preview; never on staging or production, whatever is set (T-061).
 
 const LOCAL_ENVS: ReadonlySet<AppEnv> = new Set(["local", "test"]);
-const TEST_LOGIN_ENVS: ReadonlySet<AppEnv> = new Set(["local", "test", "preview", "staging"]);
+/**
+ * Where the test login may exist (governance T-061). Staging and production are public and hold real accounts, so
+ * there the variables are ignored; per-PR previews keep it for automated checks, behind Cloudflare Access.
+ */
+const TEST_LOGIN_ENVS: ReadonlySet<AppEnv> = new Set(["local", "test", "preview"]);
 
 /** Only for local and test runs without a secret; anything deployed must set BETTER_AUTH_SECRET. */
 const LOCAL_DEV_SECRET = "local-dev-only-secret-never-used-when-deployed-000";

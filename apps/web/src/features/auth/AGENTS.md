@@ -46,10 +46,11 @@ with `CONSENT_VERSIONS.signup_terms` / `signup_privacy` in `apps/web/src/server/
   Better Auth `before` hook (`server.ts`), so the test logins stop too; `authWritesKillable()` keeps sign-out
   working under `api-writes`.
 - **Test-login** (`test-login.ts`): `POST /api/test/login` with header `x-test-login-key` signs in a seeded user
-  (`npm run db:seed:test -w web`). Registered only when `APP_ENV` isn't production, `ENABLE_TEST_LOGIN=1` and
-  `TEST_LOGIN_KEY` are set; production builds export a plain 404 (`apps/web/tests/e2e/auth.spec.ts` asserts no bundle
-  mentions it). Any failure answers 404.
-- Cookies: prefix `oa`, `HttpOnly`, `SameSite=Lax`, `__Secure-` when `secureCookies`; IP from `cf-connecting-ip`.
+  (`npm run db:seed:test -w web`). Registered only when `APP_ENV` is `local`, `test` or `preview` (never staging or
+  production, whatever variables are set: T-061), `ENABLE_TEST_LOGIN=1` and `TEST_LOGIN_KEY` are set; production
+  and staging builds export a plain 404 (`apps/web/tests/e2e/auth.spec.ts` asserts no production bundle mentions
+  it). Any failure answers 404. Previews should sit behind Cloudflare Access (root `AGENTS.md`, Runbooks).
+- Cookies: prefix `tts`, `HttpOnly`, `SameSite=Lax`, `__Secure-` when `secureCookies`; IP from `cf-connecting-ip`.
 - Re-auth window for export and delete: `isFreshSession()` (10 minutes).
 
 ## Extend it

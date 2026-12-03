@@ -29,8 +29,8 @@ fail). A missing or invalid register is reported by G-DOC-00; the checks that re
 | [legal-versions.yaml](legal-versions.yaml)       | Version and effective date of each legal page.                                                                                   |
 | [calendar.yaml](calendar.yaml)                   | Dated and recurring duties (renewals, drills, reviews).                                                                          |
 | [risk-register.md](risk-register.md)             | Open and accepted risks with an owner and a review date (a Markdown table).                                                      |
-| [threat-model.md](threat-model.md)               | Assets, entry points, threats and controls (stub until T-063).                                                                   |
-| [continuity.md](continuity.md)                   | What happens if the owner is unavailable; accounts and recovery (stub until T-063).                                              |
+| [threat-model.md](threat-model.md)               | Assets, actors, trust boundaries, entry points, top threats with their controls and proofs, known gaps (T-063).                  |
+| [continuity.md](continuity.md)                   | Accounts the business depends on, where recovery material lives, how a trusted person takes over; owner checklist (T-063).       |
 | [incident-log.md](incident-log.md)               | Incidents, newest first (stub until T-063).                                                                                      |
 | `baselines/<check-id>.txt`                       | Findings that existed when a check was added; may only shrink. Only for checks with `baseline: true`.                            |
 

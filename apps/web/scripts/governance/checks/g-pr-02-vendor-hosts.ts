@@ -18,7 +18,9 @@ export function allPolicies(): string[] {
     NEXT_PUBLIC_POSTHOG_KEY: "governance-check",
     NEXT_PUBLIC_CF_BEACON_TOKEN: "governance-check",
   });
-  return [false, true].map((dsaRunner) => contentSecurityPolicy({ observability, dsaRunner, reportEndpoint: null }));
+  return [false, true].map((dsaRunner) =>
+    contentSecurityPolicy({ observability, dsaRunner, turnstile: true, reportEndpoint: null })
+  );
 }
 
 /** Hosts named in CSP source lists (`https://host`, `wss://host`, `*.host`). */

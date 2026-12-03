@@ -10,6 +10,13 @@ const todo = (label: string) => `[TODO: ${label}]`;
 /** Reserved `.example` domain (RFC 2606) until the real one is bought, so no email or link reaches a stranger. */
 const DOMAIN = "todo-domain.example";
 
+/**
+ * The founder's personal address: the one place it is written (governance T-063). Everything that shows or sends to
+ * it reads business.FOUNDER_EMAIL or a key below; replace the role keys with `<role>@${DOMAIN}` mailboxes once the
+ * domain and its mail exist (owner task O-2, O-12).
+ */
+const FOUNDER_EMAIL = "dhanrajsahoo.work@gmail.com";
+
 export const business = {
   BRAND: "TokensToScale",
   DOMAIN,
@@ -22,11 +29,16 @@ export const business = {
   NEON_REGION: todo("Neon region"),
   SENTRY_REGION: todo("Sentry region"),
   POSTHOG_REGION: todo("PostHog region"),
-  /** public/.well-known/security.txt is a static file: change its Expires line together with this value. */
+  /**
+   * Expires line of public/.well-known/security.txt, which is generated from this file and SECURITY_CONTACT_EMAIL
+   * (`npm run security-txt -w web`; tests/unit/security-txt.test.ts fails when the two differ).
+   */
   SECURITY_TXT_EXPIRES_ISO8601: "2027-11-01T00:00:00Z",
 
   FOUNDER_NAME: "Dhanraj Sahoo",
-  FOUNDER_EMAIL: "dhanrajsahoo.work@gmail.com",
+  FOUNDER_EMAIL,
+  /** Where security reports go (security.txt). Set to SECURITY_EMAIL once security@<domain> receives mail. */
+  SECURITY_CONTACT_EMAIL: FOUNDER_EMAIL,
   /** Merchant of record that conducts the order process. */
   MERCHANT_OF_RECORD: "Dodo Payments",
 

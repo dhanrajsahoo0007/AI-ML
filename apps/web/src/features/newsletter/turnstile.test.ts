@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { turnstileFromEnv, TurnstileVerifier } from "./turnstile";
+import { describe, expect, it, vi } from "vitest";
+import { turnstileConfig, turnstileFromEnv, TurnstileNotConfiguredError, TurnstileVerifier } from "./turnstile";
 import { TURNSTILE_ACTION } from "./turnstile-config";
 
 const env = (vars: Record<string, string>) => vars as unknown as NodeJS.ProcessEnv;
@@ -13,11 +13,13 @@ function fakeFetch(response: unknown, status = 200) {
   return { impl, calls };
 }
 
+const optional = { appEnv: "preview", newsletterOn: true };
+
 describe("Turnstile verifier", () => {
-  it("is off without TURNSTILE_SECRET_KEY", () => {
-    expect(turnstileFromEnv(env({}))).toBeNull();
-    expect(turnstileFromEnv(env({ TURNSTILE_SECRET_KEY: "" }))).toBeNull();
-    expect(turnstileFromEnv(env({ TURNSTILE_SECRET_KEY: "0x4AAA" }))).toBeInstanceOf(TurnstileVerifier);
+  it("is off without TURNSTILE_SECRET_KEY where it is optional", () => {
+    expect(turnstileFromEnv(env({}), optional)).toBeNull();
+    expect(turnstileFromEnv(env({ TURNSTILE_SECRET_KEY: "" }), optional)).toBeNull();
+    expect(turnstileFromEnv(env({ TURNSTILE_SECRET_KEY: "0x4AAA" }), optional)).toBeInstanceOf(TurnstileVerifier);
   });
 
   it("posts secret, token and IP to Siteverify and accepts a success for our action", async () => {
@@ -55,5 +57,42 @@ describe("Turnstile verifier", () => {
       throw new Error("offline");
     }) as unknown as typeof fetch;
     expect(await new TurnstileVerifier("s", throwing).verify("t", "ip")).toMatchObject({ reason: "unavailable" });
+  });
+});
+
+// T-062: production with the newsletter on must not silently run without a bot check.
+describe("Turnstile config check (production with the newsletter on)", () => {
+  const required = { appEnv: "production", newsletterOn: true };
+
+  it("fails the check when the secret is missing or blank", () => {
+    const cases: Record<string, string>[] = [{}, { TURNSTILE_SECRET_KEY: "" }, { TURNSTILE_SECRET_KEY: "   " }];
+    for (const vars of cases) {
+      expect(() => turnstileConfig(env(vars), required)).toThrow(TurnstileNotConfiguredError);
+    }
+    expect(turnstileConfig(env({ TURNSTILE_SECRET_KEY: "0x4AAA" }), required)).toEqual({ secret: "0x4AAA" });
+  });
+
+  it("does not require it elsewhere: other environments, or the newsletter off in production", () => {
+    for (const ctx of [
+      { appEnv: "staging", newsletterOn: true },
+      { appEnv: "preview", newsletterOn: true },
+      { appEnv: "local", newsletterOn: true },
+      { appEnv: "production", newsletterOn: false },
+    ]) {
+      expect(turnstileConfig(env({}), ctx), JSON.stringify(ctx)).toBeNull();
+    }
+  });
+
+  it("refuses every sign-up as unavailable (503) instead of skipping the check", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const verifier = turnstileFromEnv(env({}), required);
+    expect(verifier).not.toBeNull();
+    expect(await verifier!.verify("any-token", "203.0.113.5")).toEqual({ ok: false, reason: "unavailable" });
+    expect(await verifier!.verify(undefined, "203.0.113.5")).toEqual({ ok: false, reason: "unavailable" });
+  });
+
+  it("by default reads the build's APP_ENV and section state, and never throws", () => {
+    // Unit tests run without APP_ENV, so a missing secret is allowed here.
+    expect(turnstileFromEnv(env({}))).toBeNull();
   });
 });
