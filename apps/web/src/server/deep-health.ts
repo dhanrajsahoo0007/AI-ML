@@ -9,16 +9,16 @@ import { health } from "./edge/health";
 // deploy smoke test and the owner's uptime monitor; only ever loaded after server/edge/health.ts `wantsDeepHealth()`
 // said yes, so the plain check never opens a connection.
 
-export const DEEP_HEALTH_TIMEOUT_MS = 2_000;
+const DEEP_HEALTH_TIMEOUT_MS = 2_000;
 
-export interface DatabaseProbe {
+interface DatabaseProbe {
   latencyMs: number;
   /** null when the migrations journal can't be read (the role has no grant on it: re-run roles.sql). */
   migrations: AppliedMigrations | null;
 }
 
 /** Pings the database (`select 1`) and reads the migrations journal. Throws when the database doesn't answer. */
-export async function probeDatabase(): Promise<DatabaseProbe> {
+async function probeDatabase(): Promise<DatabaseProbe> {
   const handle = createDb({ label: "/api/health?deep=1" });
   try {
     const started = Date.now();
