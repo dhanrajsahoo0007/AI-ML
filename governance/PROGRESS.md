@@ -47,3 +47,49 @@ Owner tasks from the plan (sections 6 and 7.1). Agents never do these; they are 
   G-DOC-01, G-DOC-02, plus G-DOC-00 (register schemas). Each has a passing and a failing fixture test.
   Release blocks also accept `feature:<name>` targets, so the paywall block from plan 8.3 is enforced by G-REL-01
   as well as G-ID-01.
+
+## Status on 2026-12-03 (work paused: weekly usage limit)
+
+Plan: `plans/governance-plan.md` in the SYSTEM-DESIGN repo. Card ids below are from that plan.
+
+### Landed on `development`
+
+| Card                | What                                                                                                                                                                                | State                                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| T-001               | OSV exceptions renewed and staggered; `@lhci/cli` 0.16.1, `cross-spawn`, `ws`, `glob` 14 and `minimatch` 11 updated; 4 new reasoned exceptions; 5 reviewed gitleaks false positives | `osv` and `gitleaks` passed in a manual CI run                              |
+| T-002               | Logo rule: 84 brand logos removed, 10 kept, name and monogram fallbacks, `governance/logo-verdicts.yaml`                                                                            | Unit tests pass; e2e and visual baselines not re-run                        |
+| T-003, T-004        | Outcome School credit only where true, "publicly reported" wording, pricing bullets from the registry, footer trademark notice                                                      | Unit and e2e (chromium) passed on its branch                                |
+| T-005               | `ci-gate` job and `.github/rulesets/*.json`                                                                                                                                         | Rulesets not applied (owner)                                                |
+| T-010, T-011, T-012 | Registers, check framework, checks G-DOC-00, G-ID-01, G-REL-01, G-DOC-01, G-DOC-02                                                                                                  | `check:governance` passes in `pr` and `release` mode                        |
+| T-020               | `governance` job in `ci.yml`, part of `ci-gate`                                                                                                                                     | Not yet seen running in CI                                                  |
+| T-035, T-036        | Root `LICENSE` and `NOTICE`; terms clauses on AI-assisted content and corrections                                                                                                   | Owner to confirm the wording                                                |
+| T-040 (part)        | Newsletter broadcast refuses to send with TODO seller details                                                                                                                       | Unit test passes                                                            |
+| T-046 (part)        | Sentry replay off, Global Privacy Control honoured, auth cookie prefix `oa` to `tts`                                                                                                | Unit tests pass; DB-backed auth tests not run locally                       |
+| T-048 (part)        | Grievance officer block on the contact page                                                                                                                                         | Done                                                                        |
+| CI repair           | e2e specs pick pages from the section registry; content-protection spec fixed for Firefox and WebKit                                                                                | Production profile proven locally; preview, billing and WebKit not verified |
+
+### Known red or unverified
+
+- **Visual baselines are stale.** Footer, logo and wording changes alter most screenshots. Run
+  `APP_ENV=production npm run build` then `npm run e2e:visual:update -w web` (Docker), review and commit the PNGs.
+- **Lighthouse** fails about 3 runs in 10 on total blocking time for
+  `/ai-system-design/genai-system-design/transformer-architecture` (median 211 ms, budget 150 ms). Needs less script
+  work on that page or an owner decision on the budget.
+- **e2e-preview-profile, e2e-billing, WebKit and iPhone projects:** fixed in the specs but only CI can confirm.
+- **CI does not start on pull requests** (no checks on PR 16, on open or on push). Cause unknown; pushes to
+  `development` and manual `workflow_dispatch` runs do start.
+- Local note: `src/generated/` is ignored. Run `npm run assets -w web` after switching branches, or logo tests fail
+  on stale data. Two worktrees must not share port 3100 for e2e; set `E2E_PORT`.
+
+### Not started
+
+- Wave 1 rest: T-013 to T-018 (privacy, IP, claims, licence, security-config, migration and calendar checks),
+  T-021 (weekly workflow), T-022 (skill and agent wrappers, AGENTS.md governance section), T-023 (pre-push hook
+  and release guard).
+- Wave 2: T-030 (181 unsourced company tags), T-031 (paper figures), T-032 (generated attributions page; the
+  hand-written page still names removed logo sources), T-033 exit work, T-034.
+- Wave 3: T-041 (newsletter list sync), T-042 (scheduled jobs), T-043 (refund cancels subscription), T-044
+  (checkout consent and price), T-045 (retention and deletion; six gaps are listed in `data-inventory.yaml`),
+  T-046 rest (generated cookie table), T-047 (terms at sign-up), T-048 rest (accessibility page, contrast),
+  T-049 (adult box at checkout).
+- Wave 4: T-050 to T-055. Wave 5: T-060 to T-063. Wave 6: T-070.
