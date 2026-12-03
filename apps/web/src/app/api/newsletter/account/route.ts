@@ -8,6 +8,7 @@ import {
   subscribeWithAccount,
   unsubscribeAccount,
 } from "@/features/newsletter";
+import { assertFeatureOn } from "@/server/http";
 
 // The signed-in user's newsletter subscription (plan §15.2 step 5).
 //   GET   {signedIn: false} for signed-out visitors (no database work), else {signedIn, email, status}. The
@@ -35,6 +36,7 @@ export const POST = newsletterRoute({
   body,
   rateLimit: { name: "account", by: "user" },
   handler: async ({ auth, body, db, request }) => {
+    if (body.action === "subscribe") assertFeatureOn("newsletter-signup");
     const result =
       body.action === "subscribe"
         ? await subscribeWithAccount(newsletterDeps(newsletterHref()!, db), auth.user, {

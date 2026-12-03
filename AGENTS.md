@@ -101,7 +101,8 @@ Open: domain and brand, prices, which articles are free, seller entity, Neon reg
 - **Build profile**: a build for one `APP_ENV`. Section states are resolved at build, so CI builds both the preview
   and the production profile.
 - **Kill switch**: the `SECTIONS_KILL` Worker secret (e.g. `dsa,cloud`); middleware answers 503 for those sections
-  at once, no rebuild.
+  at once, no rebuild. `FEATURES_KILL` does the same for features across sections (`checkout`, `sign-in`,
+  `newsletter-signup`, `api-writes`), enforced in `route()` (`apps/web/src/server/features-kill.ts`).
 - **`tts_ent`**: the signed entitlement cookie (HS256 JWT, 15 minutes, `{sub, tier, role, v}`, key chosen by the
   `kid` header). Middleware verifies it without a database (`apps/web/src/server/edge/entitlement.ts`).
 - **Entitlement**: what a user may read (`tier` free/pro); the source of truth is the `entitlement` table, written
@@ -261,6 +262,13 @@ runs it.
 - **Section kill switch:** `npx wrangler secret put SECTIONS_KILL --env production` with `dsa` (comma-separated
   keys); 503 immediately (pages through middleware; the newsletter API checks it too). Undo with `npx wrangler secret delete SECTIONS_KILL --env production`. Follow up with a PR
   setting the section's `release.production` to `off` (`.claude/skills/release-section/SKILL.md`).
+- **Feature kill switch:** `npx wrangler secret put FEATURES_KILL --env production` with a comma list of
+  `checkout` (no new payments), `sign-in` (no new sign-ins; existing sessions keep working), `newsletter-signup`
+  (subscribe and confirm; unsubscribing always works) and `api-writes` (every POST, PUT, PATCH and DELETE through
+  `route()`, webhooks included, whose senders retry; not sign-out or the one-click unsubscribe). Those requests
+  get 503 with `Retry-After: 300` and a plain message at once, before any database work. Undo with
+  `npx wrangler secret delete FEATURES_KILL --env production`. Use it when a provider is down, a write path
+  misbehaves or the database is struggling; record it in the incident log.
 - **Neon outage:** content pages, middleware and the paywall gate keep working (no database). Sign-in, account,
   progress and newsletter APIs return 5xx; Pro readers keep access until their `tts_ent` expires (≤ 15 min) and
   then see previews until the refresh endpoint can read the database again. Watch Neon status; no action in code.
@@ -309,7 +317,7 @@ answer MoR KYC; set prices and free articles.
 `APP_ENV` (`local | preview | staging | production`, set per Wrangler environment). Database: `DATABASE_URL`,
 `DATABASE_URL_DIRECT` (CI migrations). Auth: `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `TRUSTED_ORIGINS`,
 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`; test only: `ENABLE_TEST_LOGIN`, `TEST_LOGIN_KEY`. Edge:
-`ENTITLEMENT_SECRET`, `ENTITLEMENT_SECRET_PREVIOUS`, `SECTIONS_KILL`, `SMOKE_KEY` (deploy smoke tests reach
+`ENTITLEMENT_SECRET`, `ENTITLEMENT_SECRET_PREVIOUS`, `SECTIONS_KILL`, `FEATURES_KILL`, `SMOKE_KEY` (deploy smoke tests reach
 production on workers.dev; every other non-canonical host redirects to `BETTER_AUTH_URL`). Newsletter/email: `NEWSLETTER_TOKEN_SECRET`,
 `RESEND_API_KEY`, `RESEND_SEGMENT_ID`, `RESEND_PRO_SEGMENT_ID`. Observability (all optional, off when unset):
 `NEXT_PUBLIC_SENTRY_DSN`, `SENTRY_DSN`, `NEXT_PUBLIC_POSTHOG_KEY`, `NEXT_PUBLIC_POSTHOG_HOST`,

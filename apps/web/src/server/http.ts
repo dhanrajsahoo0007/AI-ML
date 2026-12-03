@@ -1,12 +1,15 @@
 import "server-only";
 import { z } from "zod";
 import { createDb, type Db, type DbHandle } from "./db/client";
+import { FEATURE_RETRY_AFTER_SEC, featureKilled, featureKilledMessage, type KillableFeature } from "./features-kill";
 import { log } from "./log";
 import { bindingRateLimiter, type RateLimiter, type RateLimitName } from "./rate-limit";
 
 export type { RateLimitName } from "./rate-limit";
 
 // The one wrapper every API route handler goes through (plan §11.6):
+// - the runtime feature kill switch (FEATURES_KILL, server/features-kill.ts): a route's `feature`, and
+//   `api-writes` for every state-changing request, answer 503 before any session, body or database work
 // - an Origin allow-list check on state-changing methods (CSRF); GET never changes state
 // - auth / role check
 // - rate limits (server/rate-limit.ts: the Workers Rate Limiting binding, memory fallback off Cloudflare)
@@ -35,6 +38,21 @@ export class HttpError extends Error {
 }
 
 export const notFound = () => new HttpError(404, "not_found", "Not found");
+
+/** Throws the uniform 503 (with Retry-After) while FEATURES_KILL names `feature`. For checks a handler makes itself. */
+export function assertFeatureOn(feature: KillableFeature): void {
+  if (featureKilled(feature)) {
+    throw new HttpError(
+      503,
+      "feature_unavailable",
+      featureKilledMessage(feature),
+      { feature },
+      {
+        "Retry-After": String(FEATURE_RETRY_AFTER_SEC),
+      }
+    );
+  }
+}
 
 // ── Sessions (injected) ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -180,6 +198,16 @@ export interface RouteOptions<S extends BodySchema | undefined, A extends AuthLe
    * client IP. A function picks the limit per request (e.g. sign-in paths vs. the rest of /api/auth/*); null skips.
    */
   rateLimit?: RateLimitOption | ((request: Request) => RateLimitOption | null);
+  /**
+   * The kill-switch feature(s) this route belongs to (server/features-kill.ts): while FEATURES_KILL names one, the
+   * route answers 503 with Retry-After. A function picks per request (e.g. only the sign-in paths of /api/auth/*).
+   */
+  feature?: KillableFeature | readonly KillableFeature[] | ((request: Request) => KillableFeature | null);
+  /**
+   * `false` exempts the route's state-changing requests from the `api-writes` kill switch. Only for requests that
+   * must work during an incident, like the one-click unsubscribe (default true).
+   */
+  killable?: boolean | ((request: Request) => boolean);
   handler(ctx: HandlerContext<S, A>): Promise<Response | Json | void> | Response | Json | void;
 }
 
@@ -244,6 +272,11 @@ export function createRoute(deps: RouteDeps) {
       const setCookies: string[] = [];
 
       try {
+        const features = typeof options.feature === "function" ? options.feature(request) : options.feature;
+        for (const feature of [features ?? []].flat()) assertFeatureOn(feature);
+        const killable = typeof options.killable === "function" ? options.killable(request) : options.killable;
+        if (killable !== false && STATE_CHANGING.has(request.method)) assertFeatureOn("api-writes");
+
         if (
           options.origin !== false &&
           STATE_CHANGING.has(request.method) &&
@@ -300,7 +333,8 @@ export function createRoute(deps: RouteDeps) {
         return finalize(response, requestId, setCookies);
       } catch (err) {
         const known = err instanceof HttpError ? err : (deps.mapError?.(err) ?? null);
-        if (!known || known.status >= 500) logError(requestId, request, err);
+        // A kill-switch 503 is intended, not an error worth a log line per request.
+        if (!known || (known.status >= 500 && known.code !== "feature_unavailable")) logError(requestId, request, err);
         return finalize(
           errorResponse(known ?? new HttpError(500, "internal_error", "Something went wrong"), requestId),
           requestId

@@ -8,6 +8,7 @@ import {
   type RequestSessionInfo,
   type SessionLookup,
 } from "@/server/http";
+import type { KillableFeature } from "@/server/features-kill";
 import { authConfig } from "./config";
 import { createAuth, type Auth } from "./server";
 
@@ -78,6 +79,16 @@ export const route = createRoute({
 
 // Starting a sign-in and the OAuth callback (plan §11.6: 10/min/IP); everything else under /api/auth/*.
 const SIGN_IN_PATH = /^\/api\/auth\/(?:sign-in|callback|oauth2)(?:\/|$)/;
+
+/** The kill-switch feature of a Better Auth request: `sign-in` for the sign-in paths (FEATURES_KILL, T-054). */
+export function authKillFeature(request: Request): KillableFeature | null {
+  return SIGN_IN_PATH.test(new URL(request.url).pathname) ? "sign-in" : null;
+}
+
+/** Signing out stays possible while `api-writes` is killed: it only ends a session (and clears the cookies). */
+export function authWritesKillable(request: Request): boolean {
+  return new URL(request.url).pathname !== "/api/auth/sign-out";
+}
 
 /** The rate limit of a Better Auth request: `auth` for sign-in paths, `session` for the rest (both per IP). */
 export function authRateLimit(request: Request): RateLimitOption {
