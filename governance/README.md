@@ -20,7 +20,7 @@ fail). A missing or invalid register is reported by G-DOC-00; the checks that re
 
 | File                                             | What it is                                                                                                                       |
 | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| `logo-verdicts.yaml`                             | One entry per brand: may its logo be shown (`ok`, `needs-permission`, `unclear`), on what basis and evidence. Created by T-002.  |
+| [logo-verdicts.yaml](logo-verdicts.yaml)         | One entry per brand: may its logo be shown (`ok`, `needs-permission`, `unclear`), on what basis and evidence. Created by T-002.  |
 | [release-blocks.yaml](release-blocks.yaml)       | Sections, hubs and feature switches that must stay unreleased in named environments, with the exit conditions.                   |
 | [data-inventory.yaml](data-inventory.yaml)       | Every cookie and browser-storage key, and every database table with its promised retention and what account deletion does to it. |
 | [vendors.yaml](vendors.yaml)                     | Every third party that receives data or serves code: role, data, hosts, terms accepted, account security.                        |
@@ -43,14 +43,31 @@ One row per check in `CHECKS` (`apps/web/scripts/governance/checks/index.ts`); G
 | ID | Area | Modes | Fails when | Data source |
 | --- | --- | --- | --- | --- |
 | G-ID-01 | identity | all (warn; error in release when the paywall or the newsletter is on in production) | `todoBusinessKeys()` is non-empty, or `business.DOMAIN` is still a `.example` placeholder | `src/config/business.ts`, `content/features.yaml`, `content/sections.yaml` |
+| G-IP-01 | ip | all | A logo file (`logo`, `tech-icon`, `system-logo`; in-house `glyph-mark` marks excepted) has no `brand:` in its sidecar, its brand is not in `logo-verdicts.yaml`, its verdict is not `ok`, or `checkedOn` is more than 12 months old | `apps/web/assets/logos/**` sidecars, `logo-verdicts.yaml` |
+| G-IP-02 | ip | all, baseline (T-032) | An `attributionRequired` entry of `LICENSES.yaml` is not credited on `/legal/attributions` (link to its `url`, or its name), or the page links a source that is not a `url`/`licenseUrl` in `LICENSES.yaml` | `apps/web/assets/LICENSES.yaml`, `content/pages/legal/attributions.mdx` |
+| G-IP-03 | ip | all, baseline (T-031) | "adapted from", "redrawn from" or "Figure N of/in/from" is in an asset's sidecar caption, or in the MDX tag that references it (or the line before or after), while its sidecar says `source: original` | asset sidecars, `content/**/*.mdx` |
+| G-IP-04 | ip | all, baseline (T-030) | A question with company tags (YAML question, follow-up, or an article's `<InterviewQuestion companies>`) is not `source: outcome-school` and has no `reportedVia` | `content/question-bank/*.yaml`, `content/**/*.mdx` |
+| G-IP-05 | ip | all | A package in `package-lock.json` has a licence (SPDX expression; none = `UNKNOWN`) that `license-allowlist.yaml` `allow` does not satisfy, and no exception with that package and licence | `package-lock.json`, `license-allowlist.yaml` |
+| G-IP-06 | ip | all | Content (Markdown image, `<img>`, `<script>`, `<link>`, CSS `url()`, outside code) or `src/**` (a quoted URL of an image, script or font file) loads from a host that is not in `vendors.yaml`, the site's domain or a reserved example host | `content/**`, `src/**` (not tests), `vendors.yaml` |
+| G-CL-01 | claims | all, baseline | A line of a file matched by `scan` matches a `banned` pattern, its `allowNear` does not match the line, and the file and phrase are not in `allowed` | `claims.yaml` |
+| G-PR-01 | privacy | all | A quoted `tts_…` literal (or an `extraKeys` name) in `src/**` (not tests or comments) is not in `data-inventory.yaml` `storage`, or an inventory key without `managedBy` is no longer in the code | `src/**`, `data-inventory.yaml` |
+| G-PR-02 | privacy | all | A host in the CSP (every optional tool on, page and DSA runner policies) or an `https://` literal in a `src/**` file that calls `fetch(` is not a host in `vendors.yaml` | `src/features/seo/security-headers.ts`, `src/**`, `vendors.yaml` |
+| G-PR-03 | privacy | all | A table in the newest `apps/web/drizzle/meta/*_snapshot.json` is not in `data-inventory.yaml` `tables`, or an inventory table no longer exists | drizzle snapshot, `data-inventory.yaml` |
+| G-PR-04 | privacy | release | A legal page differs from `origin/main` but its `version` in `legal-versions.yaml` is the same as on `origin/main` (or it has no entry); no `origin/main` is an error | `git diff origin/main`, `legal-versions.yaml` |
+| G-SEC-01 | security | pr/release (error at 7 days or less), scheduled (warn at 30 days or less) | An `osv-scanner.toml` exception has no id, reason or `ignoreUntil`, expires soon or has expired, is more than 90 days out, or more than 3 share one date | `osv-scanner.toml` |
+| G-SEC-02 | security | all | `security.txt` has no valid `Expires`, it differs from `business.SECURITY_TXT_EXPIRES_ISO8601`, or it has passed (warn 60 days ahead) | `public/.well-known/security.txt`, `src/config/business.ts` |
+| G-SEC-03 | security | all | A workflow `uses:` is not pinned to a 40-hex SHA (local `./` excepted), a container image has no `@sha256:` digest, or a workflow has no top-level `permissions:` | `.github/workflows/*.yml` |
+| G-OPS-01 | ops | all | A migration SQL file not on `origin/main` drops a table or column, changes a type, sets NOT NULL, or adds a NOT NULL column without DEFAULT, without `-- governance-allow: G-OPS-01 <reason>` (no `origin/main`: warn in pr, error otherwise) | `apps/web/drizzle/*.sql`, `git ls-tree origin/main` |
+| G-OPS-02 | ops | all | `wrangler.jsonc` `env.production.vars` sets `APP_ENV` to anything but `production`, or sets `ENABLE_TEST_LOGIN`, `TEST_LOGIN_KEY` or a `*DEBUG*` variable | `apps/web/wrangler.jsonc` |
+| G-CAL-01 | ops | scheduled (warn; error once overdue) | A `calendar.yaml` item is due within its `warnDays`, overdue, never done (recurring) or has no date yet | `calendar.yaml` |
 | G-REL-01 | release | all | A target in `release-blocks.yaml` is in a state its block forbids, or the target does not exist | `release-blocks.yaml`, `content/sections.yaml`, `content/features.yaml` |
-| G-DOC-00 | docs | all | A register is missing (warn for `logo-verdicts.yaml` until T-002 merges) or fails its schema | every register |
+| G-DOC-00 | docs | all | A register is missing or fails its schema | every register |
 | G-DOC-01 | docs | all (warn; error in release) | An `open` or `accepted` risk has a review date in the past | `risk-register.md` |
 | G-DOC-02 | docs | all | A check in `CHECKS` has no row in this table, or a row names no check | this file, `CHECKS` |
 <!-- prettier-ignore-end -->
 
-Planned (plan section 5.3, task cards T-013 to T-018): G-PR-01 to G-PR-04, G-IP-01 to G-IP-06, G-CL-01, G-SEC-01
-to G-SEC-03, G-OPS-01, G-OPS-02, G-CAL-01. Add each one's row above in the PR that registers it.
+The weekly run (`.github/workflows/governance-weekly.yml`) runs `scheduled` mode and keeps one issue titled
+"Governance weekly" up to date with its findings.
 
 ## Output, exit codes, baselines and suppressions
 
