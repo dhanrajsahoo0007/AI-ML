@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 // What a company tag on an interview question claims, and how the site words it (governance T-030).
 //
 // A tag has one of two bases:
@@ -10,7 +8,11 @@ import { z } from "zod";
 //   loop. Nothing says the company asks it, so the UI never says "reported" or "asked" for it.
 //
 // The basis is never written in content: `companyTagBasis` derives it from the data, and every label comes from
-// the functions below. Pure module (no server-only), so client components and the governance gate use it too.
+// the functions below. Pure and dependency-free (no server-only, no zod), so client components and the governance
+// gate use it too: zod in the browser bundle cost the companies page ~10 kB, and zod's `new Function("")` eval probe
+// is a `script-src` violation under the enforced CSP. The zod schema for `reportedVia` and its error messages live in
+// lib/report-links.ts (content validation and the governance check only); `isReportLinkList` here accepts exactly
+// what that schema accepts (lib/company-tags.test.ts holds the two together).
 
 export type CompanyTagBasis = "reported" | "representative";
 
@@ -22,27 +24,30 @@ export interface ReportLink {
   url: string;
 }
 
-const httpsUrl = z.string().refine((value) => {
+/** An https URL with a dotted host and no whitespace (what `reportedVia` links must be). */
+export function isHttpsReportUrl(value: unknown): value is string {
+  if (typeof value !== "string") return false;
   try {
     const url = new URL(value);
     return url.protocol === "https:" && url.hostname.includes(".") && !/\s/.test(value);
   } catch {
     return false;
   }
-}, "must be an https URL");
+}
 
-/** `reportedVia` on a YAML question or follow-up, or the `reportedVia` prop of `<InterviewQuestion>`. */
-const reportedViaSchema = z
-  .array(z.strictObject({ title: z.string().trim().min(1, "title is required"), url: httpsUrl }))
-  .min(1, "list at least one report, or leave reportedVia out");
-
-/** Why a `reportedVia` value is invalid, or null when it is fine. */
-export function reportedViaProblem(value: unknown): string | null {
-  const parsed = reportedViaSchema.safeParse(value);
-  if (parsed.success) return null;
-  const issue = parsed.error.issues[0];
-  const at = issue?.path.length ? ` (${issue.path.join(".")})` : "";
-  return `reportedVia${at}: ${issue?.message ?? "invalid"}; expected a list of { title, url } with https URLs`;
+/** A valid `reportedVia`: a non-empty list of exactly { title, url }, a non-blank title and an https URL. */
+export function isReportLinkList(value: unknown): value is readonly ReportLink[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((link: unknown) => {
+      if (typeof link !== "object" || link === null || Array.isArray(link)) return false;
+      const keys = Object.keys(link);
+      if (keys.length !== 2 || !keys.includes("title") || !keys.includes("url")) return false;
+      const { title, url } = link as { title: unknown; url: unknown };
+      return typeof title === "string" && title.trim().length > 0 && isHttpsReportUrl(url);
+    })
+  );
 }
 
 /**
@@ -51,7 +56,7 @@ export function reportedViaProblem(value: unknown): string | null {
  */
 export function companyTagBasis(q: { source?: string; reportedVia?: readonly ReportLink[] }): CompanyTagBasis {
   if (q.source === "outcome-school") return "reported";
-  return q.reportedVia && reportedViaProblem(q.reportedVia) === null ? "reported" : "representative";
+  return isReportLinkList(q.reportedVia) ? "reported" : "representative";
 }
 
 /** The words before a question's company chips. */

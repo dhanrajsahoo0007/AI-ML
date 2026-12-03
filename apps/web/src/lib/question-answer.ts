@@ -52,7 +52,7 @@ interface ArticleQuestion {
   companies?: string[];
   /**
    * The objects of a `reportedVia={[{ title: "…", url: "https://…" }]}` attribute (public reports backing the company
-   * tags), unvalidated: the caller checks them with reportedViaSchema (lib/company-tags.ts). Undefined when absent;
+   * tags), unvalidated: the caller checks them with reportedViaProblem (lib/report-links.ts). Undefined when absent;
    * an attribute whose objects cannot be read gives `[null]`, so the check fails it.
    */
   reportedVia?: unknown[];

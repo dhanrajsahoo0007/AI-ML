@@ -8,7 +8,8 @@ import { z } from "zod";
 import { features, type FeatureFlag } from "@/config/features";
 import { allSections, isPathVisible, sectionOfKind } from "@/features/sections/registry";
 import { checkAnswerMdx, extractInterviewQuestions, hasInterviewQuestions } from "@/lib/question-answer";
-import { companyTagBasis, reportedViaProblem, type ReportLink } from "@/lib/company-tags";
+import { companyTagBasis, type ReportLink } from "@/lib/company-tags";
+import { reportedViaProblem } from "@/lib/report-links";
 
 export { companyTagBasis };
 

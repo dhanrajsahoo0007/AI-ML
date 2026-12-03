@@ -48,7 +48,9 @@ async function watchCsp(page: Page) {
     const w = window as unknown as { __csp: string[] };
     w.__csp = [];
     document.addEventListener("securitypolicyviolation", (e) => {
-      w.__csp.push(`${e.violatedDirective} ${e.blockedURI} ${e.sample}`);
+      w.__csp.push(
+        `${e.violatedDirective} ${e.blockedURI} ${e.sample} @ ${e.sourceFile}:${e.lineNumber}:${e.columnNumber}`
+      );
     });
   });
   return async () => [...messages, ...(await page.evaluate(() => (window as unknown as { __csp: string[] }).__csp))];

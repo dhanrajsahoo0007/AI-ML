@@ -2,7 +2,7 @@ import "server-only";
 import React from "react";
 import type { CompanyTag } from "@/components/company-logo";
 import { getCompanies } from "@/lib/question-bank";
-import { reportedViaProblem } from "@/lib/company-tags";
+import { reportedViaProblem } from "@/lib/report-links";
 import { InterviewQuestions } from "@/components/mdx/interview-qa";
 
 type Props = React.ComponentProps<typeof InterviewQuestions>;
