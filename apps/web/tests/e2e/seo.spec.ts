@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { freeArticles } from "./support/registry";
 
 // @core SEO metadata, JSON-LD and security headers (plan §6 P11, §11.4). Runs against a production build
 // (`next start`), where the headers from next.config.ts are applied.
@@ -9,15 +10,25 @@ import { expect, test, type Page } from "@playwright/test";
 const PAYWALL_SELECTOR = ".oa-paywalled";
 
 interface PageCase {
-  path: string;
+  /** A function for pages picked from the build (resolved when the test runs, so listing tests needs no build). */
+  path: string | (() => string);
   /** JSON-LD @type expected in the page's graph, besides BreadcrumbList (home has none). */
   types: string[];
   ogType: "website" | "article";
 }
 
+/** A free outline article from a section that is `on` in the build under test (never a hard-coded path). */
+function freeOutline(): string {
+  const item = freeArticles().find((i) => i.status === "outline");
+  if (!item) throw new Error("the build has no free outline article in an `on` section");
+  return item.href;
+}
+
+const pathOf = (c: PageCase) => (typeof c.path === "function" ? c.path() : c.path);
+
 const PAGES: Record<string, PageCase> = {
   "free article (outline)": {
-    path: "/ml-system-design/case-studies/dynamic-pricing",
+    path: freeOutline,
     types: ["Article", "BreadcrumbList"],
     ogType: "article",
   },
@@ -88,7 +99,8 @@ async function watchCsp(page: Page) {
 test.describe("SEO metadata @core", () => {
   for (const [name, c] of Object.entries(PAGES)) {
     test(`${name}: title, description, canonical, Open Graph, JSON-LD`, async ({ page }) => {
-      const response = await page.goto(c.path);
+      const p = pathOf(c);
+      const response = await page.goto(p);
       expect(response?.status()).toBe(200);
       const h = await head(page);
 
@@ -96,7 +108,7 @@ test.describe("SEO metadata @core", () => {
       expect(h.description?.length ?? 0).toBeGreaterThan(20);
       const canonical = new URL(h.canonical ?? "");
       expect(canonical.protocol).toBe("https:");
-      expect(canonical.pathname).toBe(c.path);
+      expect(canonical.pathname).toBe(p);
       expect(h.ogUrl).toBe(h.canonical);
       expect(h.ogTitle).toContain("TokensToScale");
       expect(h.ogDescription).toBe(h.description);
@@ -118,12 +130,12 @@ test.describe("SEO metadata @core", () => {
   }
 
   test("free and premium articles carry the right access markup", async ({ page }) => {
-    await page.goto(PAGES["free article (outline)"].path);
+    await page.goto(freeOutline());
     const free = (await jsonLd(page)).find((n) => n["@type"] === "Article")!;
     expect(free.isAccessibleForFree).toBe(true);
     expect(free).not.toHaveProperty("hasPart");
 
-    await page.goto(PAGES["premium article"].path);
+    await page.goto(pathOf(PAGES["premium article"]));
     const premium = (await jsonLd(page)).find((n) => n["@type"] === "Article")!;
     expect(premium.isAccessibleForFree).toBe(false);
     expect(premium.hasPart).toEqual({
@@ -187,15 +199,12 @@ test.describe("security headers @core", () => {
 
   // The theme script, Next's inline bootstrap scripts, the copy-protection island and the inline diagrams
   // must not trip the (report-only) policy, so it can be enforced later without breaking pages.
-  for (const path of [
-    "/",
-    "/ml-system-design/case-studies/dynamic-pricing",
-    "/interviews/safety-security/hallucination",
-    "/companies",
-  ]) {
-    test(`no CSP violations on ${path}`, async ({ page }) => {
+  for (const path of ["/", freeOutline, "/interviews/safety-security/hallucination", "/companies"]) {
+    const name = typeof path === "string" ? path : "a free outline article";
+    test(`no CSP violations on ${name}`, async ({ page }) => {
       const violations = await watchCsp(page);
-      await page.goto(path);
+      const response = await page.goto(typeof path === "string" ? path : path());
+      expect(response?.status()).toBe(200);
       // The copy-protection island sets this once hydrated, so its code has run.
       await expect(page.locator("body")).toHaveAttribute("data-print-notice", /Read it at/);
       await page.waitForLoadState("networkidle");
