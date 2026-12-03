@@ -45,40 +45,32 @@ let started: Promise<SyncState> | null = null;
 /** Whether the account stores story text (off until the site owner turns the switch on). */
 let storySync = false;
 
-// A signed-out visitor is asked once per tab, not on every page: the 401 is remembered here. The readable
-// entitlement hint cookie (features/entitlements/hint.ts, set at sign-in) lifts it again.
-const SIGNED_OUT_KEY = "tts_practice_signed_out";
+// A signed-out visitor never calls /api/practice: a 401 there is logged by the browser as a console error, and
+// there is nothing to sync. Signed in is read from the readable entitlement hint cookie (features/entitlements/hint.ts),
+// which every signed-in reader has, free or Pro: /sign-in/complete issues it (POST /api/entitlements/refresh, for
+// any signed-in user), EntitlementKeeper renews it, and sign-out or a refused refresh clears it. The hint carries no
+// authority; the API still checks the session, so a stale hint costs one 401 at most.
 const HINT_COOKIE = "tts_ent_hint";
 
-function knownSignedOut(): boolean {
+function signedIn(): boolean {
   try {
-    if (document.cookie.split(/;\s*/).some((c) => c.startsWith(`${HINT_COOKIE}=`))) return false;
-    return window.sessionStorage.getItem(SIGNED_OUT_KEY) === "1";
+    return document.cookie
+      .split(/;\s*/)
+      .some((c) => c.startsWith(`${HINT_COOKIE}=`) && c.length > HINT_COOKIE.length + 1);
   } catch {
     return false;
   }
 }
 
-function rememberSignedOut(signedOut: boolean) {
-  try {
-    if (signedOut) window.sessionStorage.setItem(SIGNED_OUT_KEY, "1");
-    else window.sessionStorage.removeItem(SIGNED_OUT_KEY);
-  } catch {
-    // Storage blocked: the next page asks again.
-  }
-}
-
 async function pull(): Promise<SyncState> {
-  if (knownSignedOut()) return "browser";
+  if (!signedIn()) return "browser";
   let data: { ratings?: unknown; stories?: unknown };
   try {
     const res = await fetch("/api/practice");
-    if (res.status === 401) rememberSignedOut(true);
     if (!res.ok) {
       discard(res);
       return "browser";
     }
-    rememberSignedOut(false);
     data = (await res.json()) as typeof data;
   } catch {
     return "browser";

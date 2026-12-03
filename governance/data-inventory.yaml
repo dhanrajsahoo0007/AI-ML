@@ -37,7 +37,7 @@ storage:
     setIn: apps/web/src/features/entitlements/cookies.ts
   - key: tts_ent_hint
     kind: cookie
-    purpose: "Readable hint that tells the page to refresh the access pass"
+    purpose: "Readable hint that the reader is signed in: tells the page to refresh the access pass and whether to sync practice data"
     lifetime: 30 days
     essential: true
     httpOnly: false
@@ -106,12 +106,6 @@ storage:
     lifetime: browser tab
     essential: true
     setIn: apps/web/src/features/entitlements/islands.client.tsx
-  - key: tts_practice_signed_out
-    kind: sessionStorage
-    purpose: "Remembers for the tab that the reader is signed out, so practice sync asks only once"
-    lifetime: browser tab
-    essential: false
-    setIn: apps/web/src/lib/practice-sync.ts
 
 # Keys that do not start with tts_ (G-PR-01 looks for these literals in the code as well).
 extraKeys: [theme]
