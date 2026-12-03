@@ -6,12 +6,15 @@ import type { EmailSender } from "@/features/email";
 import { formatMoney } from "./plans";
 
 // The T-7 annual renewal reminder (plan §9.7) as a scheduling hook: `sendRenewalReminders(db, sender)` emails
-// every yearly subscription renewing 7 to 8 days from now, once per renewal date (audit_log remembers), so it can
-// run daily: the Worker's Cron Trigger (features/jobs/scheduled.ts, job `billing.renewal-reminders`) or by hand
+// every yearly subscription renewing within the next 8 days that hasn't been reminded of that renewal date yet
+// (audit_log remembers, 13 months), so it can run daily: normally a renewal first enters the window 7 to 8 days
+// ahead, and a failed or skipped run is caught up by the next one (governance review B2) instead of losing the
+// reminder. Run by the Worker's Cron Trigger (features/jobs/scheduled.ts, job `billing.renewal-reminders`) or by hand
 // (scripts/billing-jobs.ts). The email goes through enqueueEmail(): on the Queue when `options.queue` is the
 // EMAIL_QUEUE binding (the Cron Trigger passes env.EMAIL_QUEUE), inline through `sender` otherwise. The idempotency key is the renewal itself, so a retry never sends two.
 
-const REMINDER_DAYS = 7;
+/** How far ahead a renewal is reminded: the daily run first sees it 7 to 8 days ahead (the refunds page's "7 days"). */
+const REMINDER_WINDOW_DAYS = 8;
 const DAY = 86_400_000;
 const ACTION = "billing.renewal_reminder";
 
@@ -21,8 +24,10 @@ export async function sendRenewalReminders(
   options: { now?: Date; siteUrl: string; queue?: EmailQueueProducer | null }
 ): Promise<{ sent: number }> {
   const now = options.now ?? new Date();
-  const from = new Date(now.getTime() + REMINDER_DAYS * DAY);
-  const to = new Date(from.getTime() + DAY);
+  // Every renewal still ahead within the window, not only the 7-to-8-day slice: the audit_log check below keeps it
+  // to one reminder per renewal.
+  const from = now;
+  const to = new Date(now.getTime() + REMINDER_WINDOW_DAYS * DAY);
   const due = await db
     .select({
       id: subscription.id,

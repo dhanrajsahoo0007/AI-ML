@@ -1082,4 +1082,43 @@ describe.skipIf(!available)("billing (integration)", () => {
     expect(sent[0].text).toMatch(/example\.test\/account\/billing/);
     expect(await sendRenewalReminders(db, sender, { siteUrl: "https://example.test" })).toEqual({ sent: 0 });
   });
+
+  it("a skipped daily run doesn't lose the reminder: the next run sends it, once (B2)", async () => {
+    const userId = await freshUser();
+    const now = new Date();
+    // The run 7.5 days ahead of this renewal never happened (failed or skipped): it is now 6.5 days away.
+    await process(
+      parse(
+        "subscription.active",
+        dodoSubscription({ subscriptionId: uid("sub"), userId, plan: "pro_yearly", periodEndDays: 6.5, now })
+      )
+    );
+    // A renewal further out than 8 days is not due yet.
+    const later = uid("sub");
+    const sent: { to: string }[] = [];
+    const sender = { send: async (m: { to: string }) => (sent.push(m), { id: "x" }) };
+    expect(await sendRenewalReminders(db, sender, { siteUrl: "https://example.test", now })).toEqual({ sent: 1 });
+    expect(await sendRenewalReminders(db, sender, { siteUrl: "https://example.test", now })).toEqual({ sent: 0 });
+    // Next day, one day closer: still nothing more.
+    const tomorrow = new Date(now.getTime() + DAY);
+    expect(await sendRenewalReminders(db, sender, { siteUrl: "https://example.test", now: tomorrow })).toEqual({
+      sent: 0,
+    });
+    expect(sent).toHaveLength(1);
+
+    const other = await freshUser();
+    await process(
+      parse(
+        "subscription.active",
+        dodoSubscription({ subscriptionId: later, userId: other, plan: "pro_yearly", periodEndDays: 8.5, now })
+      )
+    );
+    expect(await sendRenewalReminders(db, sender, { siteUrl: "https://example.test", now })).toEqual({ sent: 0 });
+    // A renewal already past is never reminded.
+    await db
+      .update(subscription)
+      .set({ currentPeriodEnd: new Date(now.getTime() - DAY) })
+      .where(eq(subscription.providerSubscriptionId, later));
+    expect(await sendRenewalReminders(db, sender, { siteUrl: "https://example.test", now })).toEqual({ sent: 0 });
+  });
 });

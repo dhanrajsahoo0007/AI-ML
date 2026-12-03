@@ -42,7 +42,7 @@ export const CRON = {
   /** Retries that shouldn't wait a day: cancellations at the provider after a refund (T-043), and the
    *  newsletter list sync to Resend (T-041). */
   hourly: "7 * * * *",
-  /** Renewal reminders (7 days ahead, so one run a day covers each renewal once), billing and newsletter
+  /** Renewal reminders (each renewal within 8 days not yet reminded, so a missed day is caught up), billing and newsletter
    *  reconciliation, and the retention clean-up (T-045). */
   daily: "30 4 * * *",
 } as const;
