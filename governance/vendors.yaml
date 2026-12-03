@@ -11,7 +11,7 @@
   name: Cloudflare
   role: infrastructure
   purpose: "Hosting (Workers), DNS, CDN, Turnstile bot check, Web Analytics and R2 storage of the encrypted nightly database backups"
-  data: [IP address, request metadata, anonymous page views]
+  data: [IP address, request metadata, anonymous page views, encrypted nightly database backups (30 days)]
   region: "Global edge network"
   hosts: [static.cloudflareinsights.com, cloudflareinsights.com, challenges.cloudflare.com]
   dpa: { url: "TODO(owner)", acceptedOn: null }
@@ -103,6 +103,23 @@
   twoFactor: null
   billingAlert: null
   notes: "us.i.posthog.com is the default host (DEFAULT_POSTHOG_HOST); add eu.i.posthog.com if the EU region is chosen. business.POSTHOG_REGION is still TODO."
+
+- key: github
+  name: GitHub
+  role: infrastructure
+  purpose: "Code hosting and CI; a GitHub Actions runner makes the nightly database backup (pg_dump), encrypts it with age and uploads it to R2"
+  data:
+    [
+      full database contents while the backup runs (encrypted before it leaves the runner; removed at the end of the run),
+    ]
+  region: "US (GitHub-hosted runners)"
+  hosts: []
+  dpa: { url: "TODO(owner)", acceptedOn: null }
+  aup: { url: "TODO(owner)", reviewedOn: null }
+  accountOwner: dhanrajsahoo.work@gmail.com
+  twoFactor: null
+  billingAlert: null
+  notes: "Governance review B8. No host literal in the app; .github/workflows/backup-nightly.yml. The unencrypted dump exists only on the runner's disk during the run."
 
 - key: jsdelivr
   name: jsDelivr

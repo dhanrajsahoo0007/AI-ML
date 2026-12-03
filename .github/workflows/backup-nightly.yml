@@ -4,13 +4,16 @@ name: Backup nightly
 #
 #   pg_dump 17 (custom format, from the digest-pinned postgres image) → pg_restore --list sanity check → encrypt with
 #   age to BACKUP_AGE_PUBLIC_KEY → upload to R2 over the S3 API as daily/<YYYY-MM-DD>.dump.age (and
-#   monthly/<YYYY-MM>.dump.age, the first backup of each month) → keep the newest 30 daily and 12 monthly objects.
+#   monthly/<YYYY-MM>.dump.age, the first backup of each month, only when KEEP_MONTHLY > 0) → prune: a daily object
+#   goes once it is older than KEEP_DAILY days or beyond the newest KEEP_DAILY (monthly: KEEP_MONTHLY months / objects).
 #
 # Only the owner can decrypt: the age private key stays offline with the owner and never enters GitHub. Restore with
 # scripts/restore-drill.sh (quarterly drill, governance/calendar.yaml `restore-drill`).
 #
-# Skips with a notice while none of the settings below exist; fails when only some do, and on any error (a failed
-# run also opens or updates the issue "Backup failed"). Only from `main`: scheduled runs use the default branch.
+# Skips with a notice while none of the settings below exist, unless the variable BACKUP_REQUIRED is `true` (then a
+# missing configuration fails the run, so a production that must be backed up can't silently skip); fails when only
+# some exist, and on any error (a failed run also opens or updates the issue "Backup failed"). Only from `main`:
+# scheduled runs use the default branch.
 #
 # Settings (names only), in the GitHub environment named by the repository variable BACKUP_ENVIRONMENT, default
 # `production`. If `production` has required reviewers, every night would wait for an approval: then create an
@@ -22,6 +25,8 @@ name: Backup nightly
 #   BACKUP_R2_ENDPOINT            variable  https://<account id>.r2.cloudflarestorage.com
 #   BACKUP_R2_BUCKET              variable  the dedicated bucket (private, no public access, not the site's cache)
 #   BACKUP_AGE_PUBLIC_KEY         variable  the owner's age recipient, `age1…` (public, so a variable)
+#   BACKUP_REQUIRED               variable  `true` once backups must run: "not configured" then fails instead of a
+#                                           notice (repository or environment variable; default: a notice)
 
 on:
   schedule:
@@ -63,6 +68,7 @@ jobs:
       BACKUP_R2_ENDPOINT: ${{ vars.BACKUP_R2_ENDPOINT }}
       BACKUP_R2_BUCKET: ${{ vars.BACKUP_R2_BUCKET }}
       BACKUP_AGE_PUBLIC_KEY: ${{ vars.BACKUP_AGE_PUBLIC_KEY }}
+      BACKUP_REQUIRED: ${{ vars.BACKUP_REQUIRED }}
       AWS_DEFAULT_REGION: auto
       # R2 rejects the default checksum headers of recent AWS CLI versions on some operations.
       AWS_REQUEST_CHECKSUM_CALCULATION: when_required
@@ -81,6 +87,10 @@ jobs:
             BACKUP_R2_ENDPOINT BACKUP_R2_BUCKET BACKUP_AGE_PUBLIC_KEY; do
             [ -n "${!name}" ] || missing+=("$name")
           done
+          if [ "${#missing[@]}" = 6 ] && [ "${BACKUP_REQUIRED:-}" = "true" ]; then
+            echo "::error title=Backup not configured::BACKUP_REQUIRED is true but no backup settings exist (BACKUP_DATABASE_URL, BACKUP_R2_*, BACKUP_AGE_PUBLIC_KEY; see the header of backup-nightly.yml). Nothing was backed up."
+            exit 1
+          fi
           if [ "${#missing[@]}" = 6 ]; then
             echo "::notice title=Backup skipped::No backup settings exist yet (BACKUP_DATABASE_URL, BACKUP_R2_*, BACKUP_AGE_PUBLIC_KEY; see the header of backup-nightly.yml). Nothing was backed up."
             echo "ready=false" >> "$GITHUB_OUTPUT"
@@ -166,24 +176,34 @@ jobs:
             echo "Copied to ${monthly}"
           fi
 
-          # Prune: only keys this workflow writes (exact name patterns), newest kept. Names sort by date.
+          # Prune: only keys this workflow writes (exact name patterns). A key goes when it is beyond the newest `keep`
+          # objects, or when its date (from the name, which sorts by date) is before `cutoff`, so copies age out even
+          # on nights when no new backup was added. The date cut-off is what the privacy page promises.
           prune() {
-            local prefix="$1" pattern="$2" keep="$3"
+            local prefix="$1" pattern="$2" keep="$3" cutoff="$4"
             s3 s3api list-objects-v2 --bucket "$BACKUP_R2_BUCKET" --prefix "$prefix" --query 'Contents[].Key' --output text \
-              | tr '\t' '\n' | grep -E "$pattern" | sort -r | tail -n "+$((keep + 1))" > "$RUNNER_TEMP/prune.txt" || true
+              | tr '\t' '\n' | grep -E "$pattern" | sort -r > "$RUNNER_TEMP/keys.txt" || true
+            {
+              tail -n "+$((keep + 1))" "$RUNNER_TEMP/keys.txt"
+              while read -r key; do
+                stamp="${key#"$prefix"}"
+                stamp="${stamp%.dump.age}"
+                if [[ "$stamp" < "$cutoff" ]]; then echo "$key"; fi
+              done < "$RUNNER_TEMP/keys.txt"
+            } | sort -u > "$RUNNER_TEMP/prune.txt"
             while read -r key; do
               [ -n "$key" ] || continue
               s3 s3api delete-object --bucket "$BACKUP_R2_BUCKET" --key "$key" > /dev/null
               echo "Pruned ${key}"
             done < "$RUNNER_TEMP/prune.txt"
           }
-          prune daily/ '^daily/[0-9]{4}-[0-9]{2}-[0-9]{2}\.dump\.age$' "$KEEP_DAILY"
-          prune monthly/ '^monthly/[0-9]{4}-[0-9]{2}\.dump\.age$' "$KEEP_MONTHLY"
+          prune daily/ '^daily/[0-9]{4}-[0-9]{2}-[0-9]{2}\.dump\.age$' "$KEEP_DAILY" "$(date -u -d "-${KEEP_DAILY} days" +%Y-%m-%d)"
+          prune monthly/ '^monthly/[0-9]{4}-[0-9]{2}\.dump\.age$' "$KEEP_MONTHLY" "$(date -u -d "-${KEEP_MONTHLY} months" +%Y-%m)"
 
           {
             echo "### Backup ${day}"
             echo "- object: \`${daily}\` (${size} bytes, age-encrypted)"
-            echo "- kept: ${KEEP_DAILY} daily, ${KEEP_MONTHLY} monthly"
+            echo "- kept: ${KEEP_DAILY} daily (none older than ${KEEP_DAILY} days), ${KEEP_MONTHLY} monthly"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Remove local copies

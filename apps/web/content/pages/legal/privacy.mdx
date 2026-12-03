@@ -55,7 +55,8 @@ We share data only with service providers (processors) who help us run the Servi
 
 | Provider | What for | Location |
 |---|---|---|
-| **Cloudflare** | Hosting, content delivery, security, cookieless web analytics, file storage | Global network |
+| **Cloudflare** | Hosting, content delivery, security, cookieless web analytics, file storage, storage of our encrypted nightly database backups | Global network |
+| **GitHub** | Code hosting and automation; makes our nightly database backup and encrypts it before storing it | US |
 | **Neon** | Database (account, progress, subscription records) | {{NEON_REGION}} |
 | **Google** | Sign-in with Google | Global |
 | **Dodo Payments** | Merchant of record: checkout, payments, taxes, invoices, fraud screening. It's an independent controller of payment data under its own privacy policy | India/US/global |
@@ -85,7 +86,7 @@ We're based in India and our providers operate worldwide, so your data may be pr
 | Error reports | 90 days |
 | Consent records | While your account exists, then **3 years** after the account is deleted, kept with a keyed hash of your email instead of your account |
 | Refund and withdrawal requests | While we handle them; deleted **3 years** after the request is closed. If you delete your account, we close any request that is still open and keep it without your account or your note |
-| Backups | Our database provider keeps a short restore history (point-in-time restore) so we can recover from mistakes or outages; deleted data drops out of it when that period ends (at most **30 days**) |
+| Backups | Our database provider keeps a short restore history (point-in-time restore) so we can recover from mistakes or outages; deleted data drops out of it when that period ends (at most **30 days**). We also make an encrypted copy of the database every night and store it with Cloudflare; each copy is deleted after **30 days**, so deleted data leaves these copies within 30 days too |
 
 ## 7. Your rights
 

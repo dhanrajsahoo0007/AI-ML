@@ -287,9 +287,9 @@ runs it.
   `scripts/restore-drill.sh --key <age key file> --target <new database URL> --confirm-host <its host>`, then point
   Hyperdrive at it. Never restore over production in place.
 - **Backups (owner setup, once):** `.github/workflows/backup-nightly.yml` dumps production nightly (pg_dump 17,
-  custom format), encrypts it with age and uploads it to R2: 30 daily copies (no monthly copies by default,
-  so deleted data leaves the backups within 30 days, as the privacy page says). Until it is set up it
-  skips with a notice. (1) `age-keygen -o tts-backup.key` on your own machine; keep the file offline (password
+  custom format), encrypts it with age and uploads it to R2: 30 daily copies, none older than 30 days (no monthly
+  copies by default, so deleted data leaves the backups within 30 days, as the privacy page says). Until it is set up
+  it skips with a notice; set the variable `BACKUP_REQUIRED=true` once it is, so a lost configuration fails the run. (1) `age-keygen -o tts-backup.key` on your own machine; keep the file offline (password
   manager plus one paper or USB copy); its `age1…` public line goes into the variable `BACKUP_AGE_PUBLIC_KEY`.
   (2) Create a private R2 bucket only for backups and an R2 API token with Object Read & Write on that bucket:
   secrets `BACKUP_R2_ACCESS_KEY_ID`, `BACKUP_R2_SECRET_ACCESS_KEY`; variables `BACKUP_R2_BUCKET`,
@@ -391,7 +391,7 @@ the code, a workflow or this list names one the others miss. Values only in GitH
   `CF_ACCESS_CLIENT_SECRET` (Cloudflare Access service token for the staging and preview smoke tests).
 - **Migrations, backups, mirror:** `NEON_API_KEY`, `NEON_PROJECT_ID`, `NEON_BRANCH_ID`, `BACKUP_DATABASE_URL`,
   `BACKUP_R2_ACCESS_KEY_ID`, `BACKUP_R2_SECRET_ACCESS_KEY`, `BACKUP_R2_BUCKET`, `BACKUP_R2_ENDPOINT`,
-  `BACKUP_AGE_PUBLIC_KEY`, `BACKUP_ENVIRONMENT`, `MIRROR_REPO_URL`, `MIRROR_USERNAME`, `MIRROR_TOKEN`.
+  `BACKUP_AGE_PUBLIC_KEY`, `BACKUP_ENVIRONMENT`, `BACKUP_REQUIRED`, `MIRROR_REPO_URL`, `MIRROR_USERNAME`, `MIRROR_TOKEN`.
 - **Owner tools:** `CLOUDFLARE_ZONE_ID` (with the owner's own token, `cloudflare/apply.mjs`).
 - **Build and tests:** `SKIP_CONTENT_CHECK`, `E2E_PORT`, `E2E_BASE_URL`, `E2E_DB`, `EXPECT_APP_ENV`.
 
