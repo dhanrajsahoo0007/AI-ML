@@ -8,7 +8,9 @@ to `SCHEDULE`. `apps/web/scripts/billing-jobs.ts` runs the same jobs by hand thr
 ## Public API (`scheduled.ts`)
 
 - `CRON`, `SCHEDULE` (cron → job names, in order), `JOBS` (name → job), `JobName`, `JobContext`.
-- `runJob(name, ctx)`: one job under a Postgres advisory lock (`locked` when another run holds it).
+- `runJob(name, ctx)`: one job under its lease, a `job_lease` row (`locked` when another run holds it). Not a
+  session advisory lock, which a transaction pooler (Hyperdrive, Neon `-pooler`) could strand on a pooled
+  connection; a lease left by a crashed run expires after `JOB_LEASE_MINUTES` (30).
 - `runScheduled(cron, ctx)`: every job of a cron; an unknown cron throws `UnknownCronError`; a failed job doesn't
   stop the others, but the run then throws so Cloudflare marks it failed.
 - `retention.ts`: `runRetention(db, now)` and `RETENTION` (the periods). Job `retention.cleanup`, daily: expired
@@ -23,7 +25,7 @@ to `SCHEDULE`. `apps/web/scripts/billing-jobs.ts` runs the same jobs by hand thr
 
 ## Invariants and gotchas
 
-- **Every job is idempotent on its own** (the lock only stops overlap): reminders are remembered in `audit_log`
+- **Every job is idempotent on its own** (the lease only stops overlap): reminders are remembered in `audit_log`
   and carry a natural idempotency key; a cancellation marked done is never picked again; reconciliation converges.
   A second run in the same window must change nothing; `scheduled.test.ts` runs the daily cron twice.
 - **No `server-only` in the import graph** (it throws in the wrangler bundle): use `apps/web/src/server/db/connect.ts`,
@@ -38,5 +40,5 @@ New job: a function in `JOBS` taking `JobContext` and returning a small result o
 
 ## Tests
 
-`scheduled.test.ts` (dispatch, failure isolation, the lock against a second run, the Worker handler, the import
+`scheduled.test.ts` (dispatch, failure isolation, the lease against a second run, a stale lease, a takeover, the Worker handler, the import
 graph); `retention.test.ts` (every rule, and a second run deletes nothing); `apps/web/tests/unit/wrangler-config.test.ts` (crons per environment).

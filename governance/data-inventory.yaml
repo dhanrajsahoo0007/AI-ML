@@ -3,7 +3,7 @@
 # Schema: apps/web/scripts/governance/registers.ts (dataInventorySchema). G-PR-01 and G-PR-03 (T-013) compare it
 # with the code and the newest drizzle snapshot; add a key or table here in the same PR as the code.
 #
-# Storage keys verified by grep on 2026-12-03. Tables from apps/web/drizzle/meta/0008_snapshot.json. Retention
+# Storage keys verified by grep on 2026-12-03. Tables from apps/web/drizzle/meta/0010_snapshot.json. Retention
 # periods enforced in code live in apps/web/src/features/jobs/retention.ts (RETENTION) and match the privacy page §6
 # (T-045, 2026-12-03); retention periods are marked for the owner's lawyer to confirm.
 
@@ -215,6 +215,12 @@ tables:
     retention: "Records of account and billing actions: 13 months"
     onAccountDelete: keep
     notes: "No foreign key. Append-only for app_rw; the daily retention job deletes rows older than 13 months through prune_audit_log() (migration 0009, SECURITY DEFINER, database clock). 13 months because billing rows are evidence in payment disputes and the renewal reminder reads its own rows to send once (governance review A3)."
+  - name: job_lease
+    purpose: "Which scheduled job is running, so an overlapping run skips it"
+    personalData: []
+    retention: "While the job runs; a lease left behind expires after 30 minutes and is replaced by the next run"
+    onAccountDelete: keep
+    notes: "Governance review B1: replaces the session advisory lock, which a transaction pooler could strand. One row per job name, deleted when the run ends."
   - name: bookmark
     purpose: "Saved pages"
     personalData: [user reference]
