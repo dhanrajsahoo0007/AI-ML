@@ -1,7 +1,25 @@
-# Local git hooks. One-time setup: `pipx install pre-commit && pre-commit install` (or `brew install pre-commit`).
-# CI runs the same gitleaks scan on every PR, so the hook is a fast early warning, not the only gate.
+# Local git hooks. One-time setup: `pipx install pre-commit && pre-commit install` (or `brew install pre-commit`);
+# `default_install_hook_types` makes that one command install both the pre-commit and the pre-push hook.
+# CI runs the same checks on every PR, so the hooks are a fast early warning, not the only gate.
+default_install_hook_types: [pre-commit, pre-push]
 repos:
   - repo: https://github.com/gitleaks/gitleaks
     rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e # v8.30.1
     hooks:
       - id: gitleaks
+        stages: [pre-commit]
+  # The governance gate (governance/README.md) before every push: release mode when the push targets main (the
+  # strict mode CI runs for main), pr mode otherwise. pre-commit sets PRE_COMMIT_REMOTE_BRANCH for pre-push hooks.
+  - repo: local
+    hooks:
+      - id: governance
+        name: governance gate (check:governance)
+        language: system
+        entry: >-
+          sh -c 'mode=pr;
+          case "${PRE_COMMIT_REMOTE_BRANCH:-}" in refs/heads/main | main) mode=release ;; esac;
+          echo "check:governance --mode $mode";
+          exec npm run --silent check:governance -- --mode "$mode"'
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
