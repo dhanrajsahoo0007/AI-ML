@@ -1311,7 +1311,7 @@
 
     **Watch out for.** Adding retries: one retry turns 12.5 times capacity into 25.
 
-# --- dual-writes-exactly-once --- (baseline: scenario answers only; follow-ups come in the depth pass)
+# --- dual-writes-exactly-once ---
 - id: scale-exactly-once-job-sends-duplicate-sms
   q: "A bank's card-alert job reads 600 card payments a second from a log, sends an SMS for each and writes an AlertSent record, with exactly-once processing turned on and transactions committed every 10 seconds. After a day with 12 instance crashes, about 6,000 customers got the same alert twice. Why, and what do you change?"
   level: Senior
@@ -1325,38 +1325,103 @@
     - title: "Apache Kafka design: message delivery semantics"
       url: https://kafka.apache.org/41/design/design/
   a: |-
-    **Short answer.** Exactly-once covers records and offsets inside the log, not the SMS. The job should only write an AlertRequested record with a fixed alert id. A separate sender reads committed records, notes each alert in a ledger before it calls the gateway, and passes the alert id as an idempotency key if the gateway takes one.
+    **Short answer.** Exactly-once covers the log, not the SMS. The job should only write an AlertRequested record with a fixed alert id. A separate sender reads committed records, logs each alert in a ledger before calling the gateway, and passes the id as the gateway's idempotency key where supported.
 
     **What breaks first.** Assume 24 partitions on 6 instances, so each handles 600 ÷ 6 = 100 payments a second, SMS calls with up to 20 in flight per instance, a group session timeout of 45 s and a topic retention of 7 days.
 
-    A crash aborts the open transaction. Another instance takes its partitions and redoes everything since the last commit. Its AlertSent records are redone once, so the log stays correct. The SMS messages are already on phones, and they go out again.
+    A crash aborts the open transaction; another instance redoes the work since the last commit. AlertSent records land once, but SMS already on phones go out again.
 
     - Uncommitted work at a crash: evenly 0 to 10 s, mean 5 s.
     - Resent per crash: 100 × 5 = 500 SMS, at most 1,000.
     - 12 crashes × 500 = 6,000 customers alerted twice.
 
-    **Root cause.** At least one log system documents exactly-once as a mechanism inside the log: the consumer offset is written in the same transaction as the output records. The same documentation says an outside system needs its own coordination. The gateway takes no part in the transaction, so an abort cannot recall a message. A paused instance is worse: after a 60 s pause its partitions are reassigned, but it is stopped (fenced) only when it next tries to commit, and until then it keeps sending for the batch it already fetched.
+    **Root cause.** At least one log system documents exactly-once as a mechanism inside the log: the consumer offset is written in the same transaction as the output records, and an outside system needs its own coordination. The gateway is outside the transaction, so an abort cannot recall a message. A paused instance is worse. Assume it loses its partitions after the 45 s session timeout but is fenced only on its next write or commit; nothing at the log reaches the SMS client, so on waking it keeps sending its fetched batch.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
     | Commit every 1 s, SMS stays in the job | Less uncommitted work: 100 × 0.5 = 50 resent per crash, 600 a day | Never zero; a paused instance still sends; ten times more commits |
-    | Intent record plus idempotent sender | Alert id = hash of card payment id and alert type. The sender inserts it into a ledger as "sending", calls the gateway, marks it "sent", then commits its offset | A new service. A ledger of 600 × 86,400 ≈ 52 M rows a day, kept 8 days ≈ 415 M rows, about 41 GB at an assumed 100 B a row. The SMS waits for the job's commit |
+    | Intent record plus idempotent sender | Alert id = hash of card payment id and alert type. The sender inserts it into a ledger as "sending", calls the gateway, marks it "sent", then commits its offset | A service and a ledger: 600 × 86,400 ≈ 52 M rows a day, kept 8 days ≈ 415 M rows, about 41 GB at an assumed 100 B a row. Alerts wait for the job's commit |
 
-    **What I would pick.** The sender, with the job's commit interval cut to 1 s so the added wait averages 0.5 s. Its crash points:
+    **What I would pick.** The sender, with the job committing every 1 s: the added wait averages 0.5 s. After a crash, the dead instance's open transaction blocks committed readers on every output partition it wrote to (assume all 24), stalling every instance's alerts until the log aborts it. Assume a 60 s transaction timeout: up to 600 × 60 = 36,000 alerts a minute late, 12 times a day. Cut it to 10 s (6,000 alerts, 10 s late) and page when the oldest open transaction passes 15 s. That delay and a service beat 600 duplicates a day.
 
-    - Before the ledger insert, or after "sending" but before the call: the replay sends normally.
-    - After the call, before "sent": the outcome is unknown. With a gateway idempotency key, resend with the same alert id and the gateway drops the copy. Without one, resend and accept a duplicate, at most the 20 calls in flight.
-    - After "sent": the replay skips it. Ids live 8 days, longer than the 7 day retention, so even a full replay is skipped.
+    Its crash points:
 
-    It gives up a hop of latency and adds a service.
+    - Before the ledger insert: the replay sends normally.
+    - A row in "sending", after a crash or a pause: the call may have gone out, so resend with the same alert id. A gateway that takes the id drops the copy; otherwise at most the 20 calls in flight arrive twice.
+    - After "sent": skipped. Ids live 8 days, past the 7 day retention.
 
-    **How you would see it in production.** Gateway receipts carry the alert id. Measure duplicate SMS ÷ alerts per 5 minutes (600 × 300 = 180,000 alerts). Page above 0.05 %, 90 duplicates: "card-alerts: 500 duplicate SMS in 5 min (0.28 %) after a consumer crash". Before the fix one crash trips it; after it a crash adds at most 20 (0.011 %).
+    **How you would see it in production.** Receipts carry the alert id. Measure duplicate SMS ÷ alerts per 5 minutes (600 × 300 = 180,000 alerts). Page above 0.05 %, 90 duplicates: "card-alerts: 500 duplicate SMS in 5 min (0.28 %) after a consumer crash". Before the fix one crash trips it; after it a crash adds at most 20 (0.011 %).
 
-    **What sets a senior answer apart.** States where the guarantee stops. Derives the alert id from the payment, so a replay produces the same id. Makes the sender read committed records only, or it sends for aborted transactions and duplicates return.
+    **What sets a senior answer apart.** Derives the alert id from the payment, so a replay produces the same id. Reads committed records only, and prices the stall.
 
-    **Watch out for.** "Turn on exactly-once in the SMS client." No setting reaches phones. Nor does a dedup marker in the job's own output: the abort rolls it back.
+    **Watch out for.** "Turn on exactly-once in the SMS client." No setting reaches phones.
+  followUps:
+    # probe: bottleneck
+    - q: "The sender's ledger insert and gateway call now sit on the alert path. At a peak of 1,500 alerts a second, what limits sender throughput first?"
+      level: Senior
+      topics: [/system-design/patterns/back-pressure]
+      a: |-
+        **Short answer.** The calls each sender instance may have in flight. Six instances with 20 slots top out near 1,333 alerts a second, below the peak. Add instances, up to one per partition, rather than slots.
+
+        **Why.** Assume 6 sender instances with up to 20 calls in flight each, as in the job, an 80 ms gateway call, two 5 ms ledger writes ("sending", then "sent") inside the slot, and a 10 minute peak.
+
+        - An alert holds a slot 5 + 80 + 5 = 90 ms: capacity 6 × 20 ÷ 0.09 ≈ 1,333 a second, 45 % busy at the 600 average.
+        - At 1,500 the backlog grows about 167 a second, 100,000 after 10 minutes, so the newest alert waits 100,000 ÷ 1,333 ≈ 75 s.
+        - 12 instances give 2,667 a second, the peak at 56 %. The ledger takes 1,500 × 2 = 3,000 writes a second; assume it handles 10,000, so 30 %.
+        - Next is the gateway's account limit: assume 2,000 SMS a second, so the peak uses 75 %.
+
+        **Watch out for.** Doubling the slots to 40 instead. Same capacity, but a crash now leaves up to 40 sends with an unknown outcome instead of 20. More instances keep that bound at 20.
+    # probe: failure
+    - q: "The SMS gateway times out for 3 minutes while alerts keep arriving. Walk the sender through it, and what does a customer see?"
+      level: Senior
+      topics: [/system-design/patterns/circuit-breaker-and-retries]
+      a: |-
+        **Short answer.** A breaker stops the calls, alerts wait in the log, and the sender drains them, up to about 3 minutes late. Timed-out calls are resent with their ids.
+
+        **Why.** Assume a 2 s timeout, a breaker that opens when half the calls in 10 s fail and probes every 5 s, and capacity of 6 × 20 ÷ 0.09 s ≈ 1,333 a second.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 to 10 s | 6 × 20 slots ÷ 2 s = 60 calls a second; 600 left "sending" | Slow alerts |
+        | 10 s | Breaker opens; the sender pauses its partitions, still polling to stay in the group | No alerts |
+        | to 185 s | About 600 × 185 ≈ 111,000 wait in the log | No alerts |
+        | 185 s | Probe succeeds; the 600 unknown calls go first | Late alerts |
+        | about 336 s | Drained at 1,333 − 600 = 733 a second: 111,000 ÷ 733 ≈ 151 s | On time |
+
+        Resends are free if the gateway honours alert ids; otherwise up to 600 arrive twice.
+
+        **Watch out for.** Committing offsets past failed alerts to cut the backlog: lost fraud alerts.
+    # probe: correctness
+    - q: "The sender reads uncommitted records by mistake. What goes wrong, and how many extra messages could one crash produce?"
+      level: Senior
+      topics: [/system-design/patterns/idempotency]
+      a: |-
+        **Short answer.** The sender acts on alerts before the job commits them, including alerts whose transaction aborts. With the alert id derived from the payment, a crash adds no duplicate: the replay writes the same ids and the ledger skips them. The damage is SMS for records that never commit.
+
+        **Why.** With a 1 s commit interval, the crashed instance's open transaction holds up to 100 × 1 = 100 alerts, mean 50, all possibly sent.
+
+        - Id = hash of card payment id and alert type, made by the job where it decides to alert: same ids on replay, the ledger shows "sent", 0 extra SMS.
+        - Id made fresh on each write, such as a random value: mean 50 and up to 100 extra per crash, about 600 a day at 12 crashes.
+        - The replay differs: a deploy maps the payment to another alert type, or an operator sends the payment to manual review before the replay, so it writes no alert. The customer got an alert the committed log never holds.
+
+        Committed reads cost the 0.5 s mean wait, plus up to 10 s behind a crashed instance's open transaction.
+
+        **Watch out for.** Deciding isolation does not matter because the ledger dedupes. The ledger stops copies; it cannot recall a message that should not exist.
+    # probe: tradeoff
+    - q: "Fraud alerts must never be lost but promotional SMS may be. Would you make the two senders behave differently after an ambiguous crash?"
+      level: Mid
+      a: |-
+        **Short answer.** Yes. Same ledger, different rule for a row found "sending" after a crash: the fraud sender resends it, the promo sender marks it "dropped". Run them as separate senders so a campaign never delays a fraud alert.
+
+        **Why.** Ambiguous means the call went out and "sent" was never written: at most 20 per crash, the calls in flight. Assume the sender crashes 12 times a day, like the job: at most 240 a day per sender.
+
+        - Fraud, at least once: if the gateway reports status by alert id, ask first, since a timeout does not prove failure. Otherwise resend with the same id. Worst case 240 duplicates a day, against a fraud alert never seen.
+        - Promo, at most once: assume 1 M promos a day, so losing 240 is 0.024 %. A duplicate costs a fee, an annoyed customer and maybe a breach of a marketing contact limit.
+        - Separate senders: assume a campaign queues 1 M promos in an hour, about 280 a second. In a shared sender, fraud alerts wait behind it.
+
+        **Watch out for.** Reading "at most once" as "never retry". A promo call refused with a clear error, such as a rejected connection, never reached the gateway and is safe to retry. Only an unknown outcome is dropped.
 - id: scale-backfill-overwrites-newer-search-docs
   q: "A used-car marketplace streams changes to its 20 million listings from a relational database into a search index. For a new field, the team exported a snapshot at 01:00 and loaded it over four hours with the stream running. Next day 0.2 % of listings show old prices and 5,000 sold cars are back. Explain and fix it."
   level: Senior
@@ -1372,30 +1437,102 @@
     - title: "DBLog: a watermark-based change-data-capture framework (Netflix)"
       url: https://arxiv.org/pdf/2010.12597
   a: |-
-    **Short answer.** Carry a version from the source row on every write, and let the index apply a write only if its version is higher. Turn deletes into versioned tombstones, and rebuild the index to repair the damage.
+    **Short answer.** Version every write from the source row and let the index apply only higher versions, with deletes as versioned tombstones and a generation number for planned backfills. Rebuild to repair.
 
-    **What breaks first.** Assume the load wrote 20 M documents in id order from 01:00 to 05:00 as plain overwrites with no version. Assume that during the load 20,000 listings changed an hour and 2,500 were deleted an hour (sold or withdrawn), each a different listing, and the stream applied each within seconds.
+    **What breaks first.** Assume the load wrote 20 M documents in id order from 01:00 to 05:00 as plain overwrites with no version. Assume that during the load 20,000 listings changed an hour and 2,500 were deleted an hour, each a different listing, and the stream applied each within seconds.
 
-    - Changes during the load: 20,000 × 4 = 80,000. A change is lost when the load writes that row after it. Load order has nothing to do with change time, so on average half are lost: 40,000, or 40,000 ÷ 20 M = 0.2 %.
+    - Changes during the load: 20,000 × 4 = 80,000. A change is lost when the load writes that row after it. Load order is unrelated to change time, so on average half are lost: 40,000 ÷ 20 M = 0.2 %.
     - Deletes: 2,500 × 4 = 10,000. Half were loaded after the stream removed them: 5,000 sold cars back in search.
-    - Neither heals until that listing changes again, and many never do.
+    - Neither heals until that listing changes again.
 
-    **Root cause.** The stream keeps each listing's changes in order. The backfill is a second writer outside that order, writing values read up to four hours earlier. With plain overwrites the last write wins, not the newest data. A delete removes the document, so nothing is left to stop a later write from creating it again. At least one engine keeps a deleted document's version only for a short time; assume 60 s.
+    **Root cause.** The stream applies each listing's changes in order. The backfill is a second writer outside that order, writing values read up to four hours earlier, and the last write wins. A delete leaves nothing to stop a later write recreating the document. Versions alone do not fix this: at least one engine keeps a deleted document's version only briefly; assume 60 s.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Source versions and tombstones | A version column, raised in the same transaction as every row change, travels in each change event and is read with the row by any backfill. The index applies a write only if its version is strictly higher, a check at least one engine documents. A delete becomes a soft delete that bumps the version; the index keeps a hidden tombstone document for 7 days | A change on every write path. Tombstones: 2,500 × 24 × 7 = 420,000 documents, 2.1 % of the index, and a filter on every query. A backfill must finish within the 7 days |
-    | Backfill through the change stream | At least one change-capture design reads the table in chunks between a low and a high watermark written into the log, and drops chunk rows the log changed inside that window | Needs the tool feature or a build. Protects only this path: a replay, a script or two indexers during a deploy still overwrite |
+    | Source versions and tombstones | Source version on every write, a strictly-higher check in the index (at least one engine documents it), soft deletes as tombstones kept 7 days | A write-path change, 2,500 × 24 × 7 = 420,000 tombstones (2.1 %), a query filter, and a second number per document for backfills |
+    | Backfill through the change stream | At least one change-capture design reads the table in chunks between low and high watermarks written into the log, dropping chunk rows the log changed in that window | Needs the tool feature or a build, and protects only this path: a replay, a script or two indexers during a deploy still overwrite |
 
-    **What I would pick.** Versions and tombstones, because the index itself refuses stale writes from any writer. Add chunked backfill where the tool offers it. Repair by rebuilding a versioned index and switching over. It gives up a schema change, a query filter and a 2.1 % larger index.
+    **What I would pick.** Versions and tombstones: the index itself refuses stale writes from any writer. But a strictly-higher check alone also refuses the next new-field backfill, as unchanged listings arrive at the version the index holds. So each document also carries a generation, the number of its field set, compared after the row version (both packed into one number). To add a field, every indexer starts building it and stamping g + 1; then the backfill runs.
 
-    **How you would see it in production.** Every 15 minutes sample 10,000 random listings. Count documents whose version is below the source version for a change older than 5 minutes, plus live documents whose source row is deleted. Page when two samples in a row reach 5: "listing-search: 23 of 10,000 sampled docs stale (0.23 %)". This incident: mean 20. On a normal day assume a true rate near 0.005 %, a mean of 0.5; with random sampling (a Poisson count), 5 or more happens in under 0.02 % of samples, and twice in a row almost never.
+    - Unchanged listing: the index holds (v, g); the backfill's (v, g + 1) wins.
+    - Edited during the load: the stream's (v + 1, g + 1) beats the backfill's (v, g + 1).
+    - Deleted: the tombstone at v + 1 wins.
 
-    **What sets a senior answer apart.** Names the backfill as a second writer. Explains why a delete needs a version that outlives it. Treats rejected stale writes during a backfill as expected.
+    Expect about 45,000 refusals in a load like this; near 100 % means the backfill still stamps g. Repair by rebuilding a versioned index and switching over. It gives up a schema change, a query filter and a 2.1 % larger index.
 
-    **Watch out for.** Using the time of the index write as the version: the backfill's write is always the latest. A source timestamp is weaker than a counter: two changes in one millisecond tie, and a clock step after failover can go backwards.
+    **How you would see it in production.** Every 15 minutes sample 10,000 random listings. Count documents behind their source row by a change older than 5 minutes, plus live documents for deleted rows. Page when two samples in a row reach 5: "listing-search: 23 of 10,000 sampled docs stale (0.23 %)". This incident: 45,000 ÷ 20 M × 10,000 = 22.5 a sample. Assume a normal rate near 0.005 %, a mean of 0.5: with random sampling (a Poisson count), 5 or more happens in under 0.02 % of samples, twice in a row almost never.
+
+    **What sets a senior answer apart.** Names the backfill as a second writer, keeps deleted versions alive, and predicts a backfill's refusals.
+
+    **Watch out for.** Using the time of the index write as the version: the backfill's write is always the latest.
+  followUps:
+    # probe: bottleneck
+    - q: "The rebuild must load 20 million documents with versions while live traffic continues. What limits the load rate, and how long does it take?"
+      level: Mid
+      a: |-
+        **Short answer.** The indexing capacity left over by live searches, not the database read. At an assumed 5,000 documents a second the load takes about 67 minutes, plus a replica copy. With versions, speed is only a cost question: stream and load may land in any order.
+
+        **Why.** Assume 5 KB per document, a cluster that indexes 10,000 a second idle but only 5,000 without pushing search p99 past target, 100 ms to read a chunk of 10,000 rows from a database replica, and replica copies at 100 MB a second.
+
+        - Read: 20 M ÷ 10,000 = 2,000 chunks × 0.1 s = 200 s. Not the limit.
+        - Index: 20 M ÷ 5,000 = 4,000 s ≈ 67 minutes.
+        - Build with no replica, then add one: 20 M × 5 KB = 100 GB ÷ 100 MB a second = 1,000 s ≈ 17 minutes. About 83 minutes in all.
+        - The stream writes to the new index from the start, about 6 writes a second.
+
+        Throttle on search p99, not a fixed rate. The only deadline is the 7 day tombstone window.
+
+        **Watch out for.** Switching search over unchecked. Compare document counts and a sample of versions with the source first.
+    # probe: failure
+    - q: "The database fails over to a replica during the load. What happens to the version numbers and to the pipeline?"
+      level: Senior
+      topics: [/system-design/databases/sync-vs-async-replication]
+      a: |-
+        **Short answer.** Changes the old primary never copied are lost, yet may be indexed. The new primary reuses those versions, so the index rejects its edits. Put an epoch before the counter and repair ghosts with a write the index accepts.
+
+        **Why.** Assume asynchronous replication 1 s behind and a 30 s failover: at 5.6 changes a second, about 6 are lost.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 | Primary dies; up to 6 indexed changes never reached the replica | Nothing |
+        | 0 to 30 s | Failover; the backfill stops at its last chunk | Sellers cannot edit |
+        | 30 s | Writes resume; capture restarts | Search lags |
+        | next edit of a lost row | v + 1 equals the ghost: rejected | Edit never shows |
+
+        Make the version (epoch, counter), the epoch raised at each promotion: the next edit wins. Find ghosts by comparing versions of listings indexed in the last minute. A rewrite from the source is refused as lower; a no-op update of the source row gets a higher version under the new epoch, and the stream reindexes it.
+
+        **Watch out for.** "The next edit fixes it." Without the epoch, only the one after does.
+    # probe: correctness
+    - q: "A nightly SQL job reprices 50,000 old listings and never touches the version column. What does search show, and how do you make the version trustworthy?"
+      level: Senior
+      topics: [/system-design/patterns/outbox-and-cdc]
+      a: |-
+        **Short answer.** The old prices, until each listing's next edit. Every change event carries the unchanged version v, the index already holds v, and the strictly-higher check refuses it. Raise the version inside the database, with a trigger on every update, so no write path can skip it.
+
+        **Why.** Assume the job runs at 02:00 and changes 50,000 rows, 50,000 ÷ 20 M = 0.25 %, in batches of 1,000.
+
+        - Capture sends 50,000 events at the version the index holds: all refused.
+        - The parent's sample misses it: index and source both say v. Compare a hash of the indexed fields too; the job then shows as about 25 stale documents a sample.
+        - Stream refusals are a second signal. In-order events are refused only as duplicates, such as rows capture resends after a snapshot. A jump to 50,000 at 02:00 names the job.
+        - A trigger that adds 1 in the updating transaction covers the job, admin fixes and the no-op touch the failover repair relies on. It costs a little on every update, and loaders that bypass triggers must be banned.
+
+        **Watch out for.** Letting the index accept equal versions to get the job through. With versions that do not track changes, an old event replayed at v then wins over the new price.
+    # probe: tradeoff
+    - q: "Tombstones cost 2.1 % of the index and a filter on every query. Would you keep them 7 days, cut them to 1 day, or keep them forever?"
+      level: Mid
+      topics: [/system-design/databases/search-engines]
+      a: |-
+        **Short answer.** Size the retention from the oldest write that can still arrive, then make tooling refuse anything older. Here that gives 7 days. One day is too short for operator re-sends; forever outgrows the live index.
+
+        **Why.** At 2,500 deletes an hour, 60,000 tombstones a day. Assume a snapshot load can write rows read up to 2 days earlier, and operators may re-send selected events up to the log's 3 day retention.
+
+        - 1 day: 60,000 tombstones, 0.3 %. Re-sending one hour of 2 day old changes, 20,000 listings, recreates any of them deleted more than a day ago.
+        - 7 days: 420,000, 2.1 %, with 4 days of margin. A load that runs past it restarts with fresh reads.
+        - Forever: 60,000 × 365 ≈ 22 M a year, more than the 20 M live listings, so every query filters past more dead documents than live ones.
+        - A side table of deleted versions, checked by the indexer before each write, keeps the index clean and drops the filter. It costs a lookup per write and a second store to keep in step.
+
+        **Watch out for.** Purging on the index's own clock while a backfill runs. The rule is time since the delete compared with the age of the oldest read still in flight, not a fixed timer.
 - id: scale-outbox-poller-45-minutes-behind
   q: "A ticketing site writes order events to an outbox table, and one poller publishes 1,000 rows, marks them sent, then sleeps one second. At a concert on-sale, 2,000 rows a second arrive for 30 minutes and confirmations end up 45 minutes late. Operators start three more pollers and some cancellations arrive before their orders. Explain both and redesign the relay."
   level: Mid
@@ -1410,31 +1547,94 @@
   a: |-
     **Short answer.** Let the poller loop again at once whenever a batch comes back full, which lifts it from 800 to 4,000 rows a second. Scale out only by hash range of order id.
 
-    **What breaks first.** Assume a poll cycle of 20 ms for the query, 150 ms to publish the batch and wait for broker acks, 80 ms to mark the rows sent, then the 1 s sleep. Assume 200 rows a second outside the on-sale.
+    **What breaks first.** Assume a poll cycle of 20 ms for the query, 150 ms to publish and wait for broker acks, 80 ms to mark the rows sent, then the 1 s sleep. Assume 200 rows a second outside the on-sale.
 
-    - One cycle takes 0.02 + 0.15 + 0.08 + 1 = 1.25 s, so the relay moves 1,000 ÷ 1.25 = 800 rows a second, whatever the backlog.
+    - One cycle takes 0.02 + 0.15 + 0.08 + 1 = 1.25 s, so the relay moves 1,000 ÷ 1.25 = 800 rows a second.
     - During the on-sale the backlog grows 2,000 − 800 = 1,200 rows a second, 1,200 × 1,800 = 2.16 M rows by minute 30.
     - The row written at minute 30 goes out after all 2,000 × 1,800 = 3.6 M on-sale rows: 3.6 M ÷ 800 = 4,500 s, minute 75, 45 minutes late.
-    - The 200 × 2,700 = 540,000 rows from minutes 30 to 75 drain at 800 − 200 = 600 a second in 900 s: current at minute 90.
 
-    **Root cause.** The sleep caps throughput: the poller spent 1 s of every 1.25 s, 80 %, asleep while the table filled. The emergency pollers then broke ordering. Each claimed a different batch, so an order's OrderCancelled could go out from one poller before its OrderPlaced left another. Consumers got cancellations for unknown orders.
+    **Root cause.** The sleep caps throughput: the poller slept 1 s of every 1.25 s, 80 %, while the table filled. The emergency pollers then broke ordering. Assume they claimed rows with a lock that skips rows another poller holds, so each took a different batch, and an order's OrderCancelled could leave one poller before its OrderPlaced left another.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Drain loop plus partitioned pollers | Sleep only when a batch is not full: 1,000 ÷ 0.25 s = 4,000 rows a second, so the 2,000 peak uses 50 %. To scale out, poller i owns hash range i of order ids under a lease with an epoch number | Queries even when idle. Dead rows from mark-sent. A handoff without the epoch check lets two pollers publish one range. Sent rows to delete: 3.6 M + 200 × 84,600 ≈ 20 M on the on-sale day |
-    | Log-tailing relay | Reads committed changes from the database log in commit order and publishes keyed by order id. Rows can be deleted in the inserting transaction, so no cleanup | A connector and a replication slot to run. A stopped relay makes the database keep its log: at an assumed 10 GB of log an hour on sale day, a 3 hour outage holds 30 GB |
+    | Drain loop plus partitioned pollers | Sleep only when a batch is not full: 1,000 ÷ 0.25 s = 4,000 rows a second, so the 2,000 peak uses 50 %. To scale out, poller i owns hash range i of order ids under a lease with an epoch number | Queries even when idle. Three writes per event: insert, mark, and a cleanup delete of 3.6 M + 200 × 84,600 ≈ 20.5 M rows on the on-sale day. Deleting right after publishing makes it two, like log tailing, though polls step over dead entries until cleanup. A handoff without the epoch check lets two pollers publish one range |
+    | Log-tailing relay | Reads committed changes from the database log in commit order and publishes keyed by order id. Rows can be deleted in the inserting transaction, so no cleanup job and nothing to scan | A connector and a replication slot to run. A stopped relay makes the database keep its log: at an assumed 10 GB of log an hour on sale day, a 3 hour outage holds 30 GB |
 
-    **What I would pick.** The drain loop now, partitioned pollers only if needed. One poller at 4,000 rows a second has twice the peak, with no new infrastructure. Log tailing wins once peaks need several pollers and their leases, or consumers need lag well under a second. It gives up the lowest lag and keeps a cleanup job.
+    **What I would pick.** The drain loop now; partitioned pollers only if needed. One poller at 4,000 rows a second has twice the peak, with no new infrastructure. Log tailing wins once peaks need several pollers and their leases, or consumers need lag well under a second. It gives up the lowest lag and keeps a cleanup job.
 
-    Both relays are at least once: a crash between publish and mark-sent republishes up to 1,000 rows, so consumers drop event ids already handled.
+    Both relays are at least once: a crash between publish and mark-sent republishes up to 1,000 rows, so consumers drop handled event ids.
 
-    **How you would see it in production.** Outbox lag is the age of the oldest unsent row, normally under 1 s. Page when it stays above 60 s for 2 minutes: "order-outbox: oldest unsent row 4 min old; relay 800 rows/s, inserts 2,000 rows/s". During the on-sale the lag grows by about 0.6 s every second, so it passes 60 s near second 100 and the page fires near minute 4. A normal day never comes close.
+    **How you would see it in production.** Outbox lag is the age of the oldest unsent row, normally under about 1.3 s: the 1 s idle sleep plus a 0.25 s cycle. Page when it stays above 60 s for 2 minutes: "order-outbox: oldest unsent row 4 min old; relay 800 rows/s, inserts 2,000 rows/s". During the on-sale the lag grows by about 0.6 s every second, so it passes 60 s near second 100 and the page fires near minute 4. A normal day stays near 1 s.
 
-    **What sets a senior answer apart.** Knows ordering holds per order only, and only with one publisher per order. Plans cleanup: batch deletes or daily partitions, and a partial index on unsent rows.
+    **What sets a senior answer apart.** Knows ordering holds per order only, with one publisher per order. Plans cleanup: batch deletes or hourly partitions, and no hour-long transactions.
 
-    **Watch out for.** Changing the poll to "id greater than the last id published". Ids are assigned before commit, so a slow transaction's lower id becomes visible after a higher one was published, and that event is skipped forever.
+    **Watch out for.** Changing the poll to "id greater than the last id published". Ids are assigned before commit, so a slow transaction's lower id appears after a higher one was published and is skipped forever.
+  followUps:
+    # probe: bottleneck
+    - q: "With the drain loop in place, the next on-sale runs for an hour at 2,000 rows a second, and the poll query slows from 20 ms to 300 ms. Why, and what do you do?"
+      level: Senior
+      a: |-
+        **Short answer.** Dead index entries. Each mark-sent leaves an old row version and its index entry behind, and every poll steps over all of them before it finds an unsent row. At 300 ms the relay falls below the arrival rate. End whatever blocks cleanup, and remove sent rows in bulk.
+
+        **Why.** Assume a database that keeps old row versions until a cleanup process removes them, and a report that holds one transaction open all hour, so cleanup can remove nothing newer than its start.
+
+        - In an hour 2,000 × 3,600 = 7.2 M rows are marked sent. Each poll steps over every dead entry since the report began, so the query grows from 20 ms toward 300 ms and keeps growing.
+        - The cycle becomes 0.3 + 0.15 + 0.08 = 0.53 s, so 1,000 ÷ 0.53 ≈ 1,887 rows a second, below 2,000: the backlog grows by 113 a second.
+
+        Fixes: put a time limit on reporting transactions or move reports to a replica; run cleanup on the outbox table every minute; partition the outbox by hour and drop a partition once all its rows are sent. A log-tailing relay removes the scan altogether.
+
+        **Watch out for.** Adding pollers. Each walks the same 7.2 M dead entries, and the database works harder.
+    # probe: failure
+    - q: "The poller publishes a batch and crashes before marking it sent. Walk through what consumers see."
+      level: Mid
+      a: |-
+        **Short answer.** A pause, then the same events again. A standby takes the lease, finds the 1,000 rows unsent and republishes them. Consumers that drop handled event ids see nothing wrong; one that checks "does this order exist" can revive a cancelled order.
+
+        **Why.** Assume an active poller plus a standby, a 10 s lease, and 2,000 rows a second.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 | 1,000 rows published; poller dies before mark-sent | Confirmations arrive |
+        | 0 to 10 s | Lease held; 2,000 × 10 = 20,000 rows wait | Confirmations pause |
+        | 10 s | Standby takes the lease, republishes the 1,000 | Nothing, if consumers dedupe |
+        | 10 to 20 s | Drains at 4,000 − 2,000 = 2,000 a second | Up to 10 s late |
+
+        If the batch held OrderPlaced and OrderCancelled for one order, a consumer sees Placed, Cancelled, Placed, Cancelled. Deduping by event id, written into the outbox row in the order's transaction, drops the last two. A consumer that creates missing orders recreates it, sends a second confirmation, then cancels it again.
+
+        **Watch out for.** Cutting the lease to 1 s: a 2 s garbage-collection pause then loses it mid-publish.
+    # probe: correctness
+    - q: "With two partitioned pollers, you add a third during the on-sale. Walk through how one order's events stay in order across the range handoff."
+      level: Senior
+      topics: [/system-design/patterns/leader-election]
+      a: |-
+        **Short answer.** Move fixed buckets, never rehash. The old owner finishes its in-flight batch before letting go, the new owner starts with a higher epoch from the oldest unsent row, and consumers ignore an event older than the order's last applied version.
+
+        **Why.** Assume 64 buckets by hash of order id, 32 per poller, a 10 s lease and a 250 ms publish-and-mark cycle.
+
+        1. The third poller asks for about 21 buckets. Old owners stop claiming batches for buckets they give up.
+        2. It finishes the batch in flight, publish then mark-sent, about 250 ms, and releases the lease.
+        3. The new owner takes the lease with epoch + 1 and reads from the oldest unsent row. Mark-sent checks the epoch, so a stale owner's update fails.
+        4. If an owner dies instead, the new one waits out the 10 s lease. Owners stop publishing at 7 s by their own clock, so modest clock drift cannot cause overlap.
+
+        The broker cannot check a database epoch, so a stale owner that wakes and publishes can still put an old OrderPlaced after an OrderCancelled. Each event carries the order's version from its outbox row, and consumers apply only a higher version.
+
+        **Watch out for.** Switching "hash mod 2" to "hash mod 3": most orders change owner at once, mid-sale.
+    # probe: tradeoff
+    - q: "When would you keep polling even at 10,000 rows a second?"
+      level: Senior
+      a: |-
+        **Short answer.** When the outbox is split across many shards, when you cannot read the database log, or when the relay must choose what goes first. On one database polling works too, at two row writes per event like log tailing if it deletes rows right after publishing.
+
+        **Why.** One drain-loop poller moves 4,000 rows a second.
+
+        - One database: 10,000 ÷ 4,000 = 2.5 pollers; run 4 with bucket leases at 10,000 ÷ 16,000 = 62.5 %. Marking rows sent and deleting them later is 30,000 row writes a second; deleting right after publishing is 20,000, as with log tailing's insert and delete. Only the poller reads past the dead entries until cleanup.
+        - 16 shards, each with its own outbox: 10,000 ÷ 16 = 625 rows a second per shard, one poller each at about 16 % busy. Sixteen connectors and slots are more to run than sixteen loops.
+        - No log access: a managed database or security rule may forbid a slot.
+        - Priority: a poller can publish refunds before marketing events with a second query; a log reader keeps commit order, so a marketing backlog delays refunds.
+
+        **Watch out for.** Sizing only the relay. The 10,000 deletes a second, plus 10,000 updates if marking, land on the primary that takes the orders.
 - id: scale-dedup-table-grows-200m-rows-a-day
   q: "A delivery app's courier-pay consumer stopped double credits after rebalances by storing every event id it handles: 200 million rows a day, never deleted. After four months its average transaction went from 4 to 30 ms and pay statements run hours late. How long must ids be kept, what does that cost, and is there a better design?"
   level: Senior
@@ -1447,35 +1647,108 @@
     - title: "Reliable microservices data exchange with the outbox pattern (Debezium)"
       url: https://debezium.io/blog/2019/02/19/reliable-microservices-data-exchange-with-the-outbox-pattern/
   a: |-
-    **Short answer.** Put the uniqueness on the pay action, not the message: each ledger entry gets a key of source id plus pay component, so a duplicate of any age is rejected and no separate store is needed. Elsewhere, keep event ids in daily partitions for the retention plus a day.
+    **Short answer.** Key each ledger entry by the pay action, not the message: action id plus pay component. Once past rows are backfilled, the ledger rejects a duplicate of any age. Where an event-id store remains, 8 days suffice: retention plus one.
 
-    **What breaks first.** Assume 60 partitions, one transaction per event per partition, offsets committed after the database commit, and 200 M ÷ 86,400 ≈ 2,315 events a second on average. Assume 160 B per dedup row (100 B in the table, 60 B in the unique index on random event ids), a 128 GB database cache and a 7 day topic retention.
+    **What breaks first.** Assume 60 partitions, one transaction per event per partition, and 200 M ÷ 86,400 ≈ 2,315 events a second on average. Assume 160 B per dedup row (100 B in the table, 60 B in the unique index on random event ids), a 128 GB database cache, a volume rated 3,600 random I/O a second, and a 7 day topic retention.
 
-    - Growth: 200 M × 160 B = 32 GB a day. After 120 days that is 3.84 TB, of which the index is 200 M × 60 B × 120 = 1.44 TB, eleven times the cache.
-    - Random ids land on random index pages, so most inserts read a page from disk. That turns 4 ms into 30 ms.
-    - Throughput: 60 partitions ÷ 0.03 s = 2,000 events a second, below the average. At 4 ms it was 60 ÷ 0.004 = 15,000. The backlog now grows most of the day.
+    - Growth: 200 M × 160 B = 32 GB a day. After 120 days: 3.84 TB, the index 200 M × 60 B × 120 = 1.44 TB, eleven times the cache.
+    - Random ids hit random index pages: about 10 inserts in 11 miss the cache. Each reads a leaf page and later writes it back, about 1.8 I/O, so the volume caps inserts near 3,600 ÷ 1.8 = 2,000 a second.
+    - With 60 transactions in flight, 60 ÷ 2,000 = 30 ms each; at 4 ms the limit was 15,000. 2,000 is below the 2,315 average: the backlog grows most of the day.
 
-    **Root cause.** The table answers "have I seen this message", which needs memory of every message for as long as a copy can come back. Nobody chose that lifetime, so it became forever. And it covers too much: assume 1 event in 4 changes pay (50 M a day); the other 150 M, such as "courier arrived", would be harmless twice if written as versioned updates.
+    **Root cause.** The table answers "have I seen this message", which needs every message remembered as long as a copy can return, and nobody chose that lifetime. It also covers too much: assume 1 event in 4 changes pay (50 M a day); the other 150 M, such as arrivals, would be harmless twice as versioned updates.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Event-id store in daily partitions | Keep ids 8 days (7 days of retention plus 1) and drop the oldest partition each night. Put the event time first in the key so inserts land on today's pages | 8 × 32 = 256 GB, index 8 × 12 = 96 GB, of which only today's 12 GB must stay in memory. A copy older than 8 days pays twice, so tooling must block older replays |
-    | Unique key on the ledger entry | A delivery fee is keyed by delivery id plus "fee"; a tip change by the tip-change id from the tips service. Insert with the key; a conflict means already applied | Every producer of pay events must send a stable id for the action, and a correction needs a new id, never a reused one. Status events need versioned updates |
+    | Event-id store in daily partitions | Keep 8 days (retention plus 1); drop the oldest partition nightly; event time first in the key | 8 × 32 = 256 GB; only today's 12 GB of index must stay in memory. A copy older than 8 days pays twice |
+    | Unique key on the ledger entry | Key = action id plus component. A fee uses the assignment id, made by dispatch when it assigns a courier, so a reassigned order pays both couriers. A tip change uses the tips service's id | Every pay producer must send a stable action id. A migration of past rows |
 
-    **What I would pick.** The ledger key for pay. It needs no extra store and lives as long as the ledger, so a replay of any age is safe. Assume delivery ids rise with time, so new keys land on recent index pages. The event-id store stays for consumers whose writes have no natural key. It gives up a change in every producer of pay events.
+    **What I would pick.** The ledger key for pay, in this order:
 
-    Its crash points:
+    1. Producers send action ids; new rows get the key while the old table still guards.
+    2. Backfill keys onto four months of rows from dispatch, tips and bonus records.
+    3. Keys present twice are past double credits: clear the extra row's key, post a correction.
+    4. Build the unique index online; it fails while any duplicate remains. Then retire the old table.
 
-    - Crash after the database commit, before the offset commit: the event returns, the insert conflicts, and the offset is committed.
-    - A replay from last month: rejected, where the 8 day store would have paid again.
+    Until step 4, only the old table catches old replays. Assume 40 B a key: the index grows 50 M × 40 B = 2 GB a day forever, 240 GB by now. Action ids that start with their creation time keep live inserts on the last day's 2 GB, inside the cache. Offsets commit after the database, so a replay after a crash between the two conflicts. It gives up a change in every pay producer.
 
-    **How you would see it in production.** A nightly query counts (source id, component) pairs credited more than once: page at 1, since the right number is 0. Consumer lag above 5 minutes for 10 minutes also pages: "courier-pay: lag 38 min, transaction p50 30 ms (baseline 4 ms)".
+    **How you would see it in production.** Lag above 5 minutes for 10 minutes pages: "courier-pay: lag 38 min, transaction p50 30 ms (baseline 4 ms)". Nightly, compare each courier's ledger pay for yesterday with the dispatch, tips and bonus services' records; page on any courier off by over a cent, normally 0. It catches a producer minting an id per retry, and lost credits.
 
-    **What sets a senior answer apart.** Ties retention to the longest path a copy can take: retries, rebalances and operator replays. Asks which events can change money before deduplicating any.
+    **What sets a senior answer apart.** Ties retention to the longest path a copy can take; asks which events change money first.
 
-    **Watch out for.** A cache with a 24 hour expiry as the dedup store. An operator who rewinds offsets by 3 days replays events whose ids have expired, and couriers are paid twice.
+    **Watch out for.** A 24 hour cache as the dedup store: a 3 day offset rewind pays couriers twice.
+  followUps:
+    # probe: bottleneck
+    - q: "Dropping the old dedup table means 3.84 TB to remove. How do you do it without hurting the live consumer?"
+      level: Senior
+      a: |-
+        **Short answer.** Never delete it row by row. Once the ledger's unique index is live, stop writing the old table and read it only for events older than the switch, in case the backfill left a row unkeyed. Stop those reads after 8 days, then drop the table whole.
+
+        **Why.** After 120 days the table holds 200 M × 120 = 24 billion rows.
+
+        - Row by row: assume 50,000 spare deletes a second: 24 billion ÷ 50,000 = 480,000 s, about 5.6 days of extra writes, each logged and copied to replicas, on the consumer's disk.
+        - Switch: the random index leaves the insert path at once, and transactions return toward 4 ms. An old event costs one extra read in the old table, never a write.
+        - After 8 days, retention plus a day, normal delivery cannot bring an event older than the switch, so old-table reads stop. Block older operator replays.
+        - Drop: one catalog change. Set a short lock timeout, assume 2 s, and retry, so a waiting drop blocks no queries. If the engine frees files in the foreground, drop the index first or shrink files in steps.
+
+        **Watch out for.** Expecting the disk back at once. Backups and snapshots keep the 3.84 TB until they expire.
+    # probe: failure
+    - q: "Two consumers hold the same partition for a few seconds during a rebalance. Walk through what each does to one tip event."
+      level: Senior
+      a: |-
+        **Short answer.** Both try to credit the tip under its tip-change key, and the database decides: one insert commits, the other fails inside its transaction. It breaks only with a check made outside that insert, or a side effect sent before commit.
+
+        **Why.** Assume consumer A pauses 50 s, past a 45 s session timeout, and the tip is USD 5.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 s | A holds the fetched event, then pauses | Nothing |
+        | 45 s | A is removed; B takes the partition, reads from the committed offset, inserts, commits | Courier sees plus USD 5 |
+        | 50 s | A wakes, still thinks it owns the partition, inserts the same key: unique violation, rollback | Nothing |
+        | 50.1 s | A's offset commit is refused; A rejoins | Nothing |
+
+        - "Select, then insert if absent" as two steps: both see nothing; the courier gets USD 10.
+        - A "you got a tip" push sent before commit: the loser sends it too. Send it from an outbox row in the same transaction.
+
+        **Watch out for.** Trusting the rebalance to prevent overlap. A paused consumer learns it lost the partition only later.
+    # probe: correctness
+    - q: "A courier's tip is raised twice on one order. How do the keys keep both raises while rejecting a duplicate?"
+      level: Mid
+      topics: [/system-design/patterns/idempotency]
+      a: |-
+        **Short answer.** Each raise is its own business action with its own id, made by the tips service when the customer confirms it. The ledger keys the credit by that tip-change id: two raises are two keys, and a redelivered raise repeats its key and is rejected.
+
+        **Why.** Assume the tip is USD 5, raised to 8, then to 10.
+
+        - Initial tip: tip-change id T0, credit USD 5.
+        - Raise 1: key T1, credit the difference, USD 3. Raise 2: key T2, USD 2. Total 10.
+        - Raise 1 redelivered after a rebalance: T1 conflicts, nothing credited.
+        - Raises out of order: differences add up the same in any order.
+
+        Wrong keys:
+
+        - Delivery id plus "tip" for raises: raise 2 conflicts with raise 1, and the courier loses USD 2.
+        - A new id per attempt or per tap: a retry or double tap pays twice. One id per raise, reused on every retry.
+        - Absolute amounts ("tip is now 8") with no version: raise 1 arriving after raise 2 sets the tip back to 8.
+
+        A cut to the tip is a new tip change with a negative difference.
+
+        **Watch out for.** Computing the difference from a stale total. The tips service computes it in the transaction that records the raise.
+    # probe: tradeoff
+    - q: "Would per-courier sequence numbers be better than per-action keys here?"
+      level: Senior
+      a: |-
+        **Short answer.** No, not for pay that comes from several services. A sequence needs one numbering point per courier and stalls or loses money on a gap. Per-action keys need no coordination and accept any order. Use a sequence when one producer owns a courier's stream and order matters.
+
+        **Why.** Assume 1 M active couriers and three producers of pay events: deliveries, tips and bonuses. 50 M pay events a day is 50 per courier.
+
+        - State: a sequence keeps one number per courier, 1 M rows. Keys live in the ledger's unique index; assume 40 B each, 50 M × 40 B = 2 GB a day, kept as long as the ledger.
+        - Numbering: three services must draw from one counter per courier, a new shared service on every pay event, or their numbers collide.
+        - Gaps: with "apply only last + 1", one lost event halts that courier's pay until it is found. With "apply if higher", a late event is skipped and the courier is paid less.
+        - Order: credits add up the same in any order, so a sequence buys nothing here.
+
+        **Watch out for.** One sequence per producer per courier as a middle way. It works, but each producer must number durably with no gaps, which is harder than one id per action.
 - id: scale-invoice-events-lost-after-commit
   q: "A billing service commits each invoice and its line items, then publishes InvoiceIssued, with three tries over two seconds. During a four-minute broker outage those events were dropped, and finance found 5,520 invoices missing from revenue three days later. One engineer wants to publish before commit; another wants to stream the invoice tables. Walk the crash points and choose."
   level: Senior
@@ -1488,37 +1761,104 @@
     - title: "Reliable microservices data exchange with the outbox pattern (Debezium)"
       url: https://debezium.io/blog/2019/02/19/reliable-microservices-data-exchange-with-the-outbox-pattern/
   a: |-
-    **Short answer.** Neither. Write an InvoiceIssued domain event into an outbox table in the same transaction as the invoice, and let a relay publish it. Commit-then-publish loses events, publish-then-commit invents about 1,000 a day, and streaming the tables turns one invoice into nine row events with no business meaning. Repair the 5,520 by comparing invoice ids with revenue and re-emitting the missing ones with their original ids.
+    **Short answer.** Neither. Write an InvoiceIssued domain event into an outbox table in the same transaction as the invoice, and let a relay publish it. Commit-then-publish loses events, publish-then-commit invents about 1,000 a day, and table streaming sends nine row events per invoice. Repair the 5,520 by comparing invoice ids with revenue and re-emitting the missing ones with their original ids.
 
-    **What breaks first.** Assume 2 M invoices a day (2 M ÷ 86,400 ≈ 23 a second), 8 line items each, and that 0.05 % of invoice transactions roll back on deadlocks, constraint failures or timeouts.
+    **What breaks first.** Assume 2 M invoices a day, taken as 23 a second (2 M ÷ 86,400 = 23.1), 8 line items each, and that 0.05 % of invoice transactions roll back on deadlocks, constraint failures or timeouts.
 
     - Commit-then-publish, broker down: three tries in 2 s fail and the service logs and moves on. 23 × 240 s = 5,520 invoices exist with no event.
     - Commit-then-publish, crash between commit and publish: the event is lost, and nothing records that it was owed.
-    - Publish-then-commit, commit fails: an event for an invoice that does not exist. 2 M × 0.0005 = 1,000 a day, every day, not only during outages.
-    - Publish-then-commit, crash after publish: the same phantom. A fast consumer can also read the event before the row is visible.
+    - Publish-then-commit, commit fails: an event for an invoice that does not exist. 2 M × 0.0005 = 1,000 a day, every day.
+    - Publish-then-commit, crash after publish: the same phantom, and a fast consumer can read the event before the row is visible.
 
-    **Root cause.** Two systems with no shared transaction. Whichever write goes first, an error or crash between the two leaves one without the other, and a log line is not a retry. The gap took three days to find because nothing compared the two sides.
+    **Root cause.** Two systems, no shared transaction. Whichever write goes first, an error or crash between the two leaves one without the other, and a log line is not a retry. Nothing compared the two sides, so the gap took three days to find.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Stream the invoice tables | Change capture reads row changes from the database log and publishes them. No code change, nothing lost | 1 + 8 = 9 events per invoice, 23 × 9 ≈ 207 a second. Rows from two tables travel under different keys, so revenue may see lines before their invoice and cannot tell when an invoice is complete. Column names become a contract. An update says status 2 became 5, not why |
-    | Outbox with a domain event | The transaction inserts the invoice, its lines and one outbox row: InvoiceIssued with id, customer, total and lines, about 3 KB. A relay publishes it keyed by invoice id | Every write path must add the event, including admin fixes. 2 M × 3 KB = 6 GB a day of extra writes. A relay to run. Delivery is at least once |
+    | Stream the invoice tables | Change capture reads row changes from the database log and publishes them. No code change, nothing lost, and every write path is caught, admin fixes included | 1 + 8 = 9 events per invoice, 23 × 9 = 207 a second. Revenue must regroup rows by transaction id and wait for all 9, work every consumer repeats. Column names become a contract. An update says status 2 became 5, not why |
+    | Outbox with a domain event | The transaction inserts the invoice, its lines and one outbox row: InvoiceIssued with id, customer, total and lines, about 3 KB. A relay publishes it keyed by invoice id | Every write path must add the event, admin fixes included. 2 M × 3 KB = 6 GB a day of extra writes. A relay to run. Delivery is at least once |
 
-    **What I would pick.** The outbox. The event commits with the invoice or not at all, it states one complete business fact, and its shape can stay stable while tables change. At least one change-capture project documents outbox events as part of the emitting service's API. It gives up 6 GB a day of writes and needs discipline on every write path.
+    **What I would pick.** The outbox: the event commits with the invoice or not at all, states one complete business fact, and keeps a stable shape while tables change. At least one change-capture project documents outbox events as part of the emitting service's API. It gives up 6 GB a day of writes and needs discipline on every write path.
 
     Its crash points:
 
-    - Crash before commit: nothing exists, and the client retries.
-    - Crash after commit: the relay publishes the row later.
-    - Crash after publish, before the relay records it: the relay publishes again, and consumers drop the copy by invoice id.
+    - Before commit: nothing exists; the client retries.
+    - After commit, before the reply: the client retries. Creation is keyed by subscription id plus billing period, unique in the invoice table, so the retry gets the first invoice back and no second outbox row exists.
+    - After commit, before publishing: the relay publishes the row later.
+    - After publish, before the relay records it: the relay publishes again, and consumers drop the copy by invoice id.
 
-    **How you would see it in production.** Every hour, compare distinct invoice ids committed in the hour ending 15 minutes ago with distinct ids revenue has consumed for that hour. Page on any missing id: "billing: 5,520 invoices from 10:00 to 11:00 have no InvoiceIssued in revenue". With the outbox the right number is 0, so the threshold is 1, and the next gap is found in about an hour instead of three days.
+    **How you would see it in production.** Every hour, compare distinct invoice ids committed in the hour ending 15 minutes ago with distinct ids revenue has consumed for that hour. Page on any missing id: "billing: 5,520 invoices from 10:00 to 11:00 have no InvoiceIssued in revenue". With the outbox the right number is 0, so one missing id pages, within about an hour.
 
-    **What sets a senior answer apart.** Walks every crash point of both orderings before choosing. Separates an event that mirrors a row from one that carries intent. Repairs the past as well as the future.
+    **What sets a senior answer apart.** Walks every crash point of both orderings, separates row events from intent, and repairs the past too.
 
-    **Watch out for.** "Retry the publish forever before answering." The retries live in memory, so a crash still loses them, and every request now blocks on the broker.
+    **Watch out for.** "Retry the publish forever before answering." The retries live in memory, so a crash still loses them, and every request blocks on the broker.
+  followUps:
+    # probe: bottleneck
+    - q: "On the first of the month 600,000 renewals run in 20 minutes. Does the outbox keep up?"
+      level: Mid
+      a: |-
+        **Short answer.** Yes. The relay has room to spare; the database write path and the slowest consumer set the pace. Avoid a renewal job that writes in a few huge transactions.
+
+        **Why.** 600,000 ÷ 1,200 s = 500 invoices a second, about 22 times the 23 a second average. Assume the primary takes 20,000 row inserts a second, the relay publishes 4,000 events a second, and the email consumer may send 100 emails a second.
+
+        - Rows: invoice, 8 lines and 1 outbox row = 10 per invoice, 5,000 inserts a second, 25 % of the primary.
+        - Outbox: 500 × 3 KB = 1.5 MB a second, 1.8 GB over the 20 minutes.
+        - Relay: 500 ÷ 4,000 = 12.5 % busy, so revenue sees each invoice within seconds.
+        - Email: 600,000 ÷ 100 = 6,000 s, so the last renewal email leaves about 100 minutes after the start. The backlog waits safely in the broker.
+
+        Commit one invoice per transaction, or groups of about 100. One transaction for all 600,000 publishes nothing for 20 minutes, then everything at once, and a failure at minute 19 rolls back every invoice.
+
+        **Watch out for.** Keying events by customer id to keep a customer's invoices together. A reseller with 50,000 subscriptions puts 50,000 events on one partition.
+    # probe: failure
+    - q: "The broker is down for 4 hours on the first of the month. What happens to the outbox table, the primary and the revenue numbers?"
+      level: Senior
+      a: |-
+        **Short answer.** Nothing is lost. Outbox rows pile up on the primary, and revenue runs up to 4 hours behind until the relay drains them in minutes. Close the day only when the hourly check reads 0.
+
+        **Why.** Assume an outage from 00:00 to 04:00, the 600,000 renewals in its first 20 minutes on top of 23 invoices a second, and a relay that retries with backoff capped at 30 s and publishes 4,000 a second.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 00:00 | Publishes fail; relay backs off | No emails |
+        | 01:15 | Hourly check: 600,000 + 23 × 3,600 ≈ 683,000 ids missing; page | Finance sees a gap |
+        | 04:00 | Broker back; 600,000 + 23 × 14,400 ≈ 931,000 rows of 3 KB, 2.8 GB | Revenue behind |
+        | about 04:05 | Drains at 4,000 − 23 = 3,977 a second: 931,000 ÷ 3,977 ≈ 234 s | Revenue current |
+
+        The primary holds 2.8 GB more; afterwards, clean up 931,000 dead entries. Email, at 100 a second, finishes near 06:35, 9,300 s later.
+
+        **Watch out for.** A relay that gives up after a few tries and marks rows failed: the original bug again, at 931,000 invoices.
+    # probe: correctness
+    - q: "An engineer fixes 3,000 invoice totals with one SQL update. What happens downstream, and what rule prevents it?"
+      level: Senior
+      topics: [/system-design/patterns/ledgers-and-reconciliation]
+      a: |-
+        **Short answer.** Nothing goes downstream. The update skips the code that writes the outbox, so revenue keeps the old totals, and the hourly check, which compares ids only, stays quiet. The rule: an issued invoice is never edited; a change is a new business action through the service, with its own event.
+
+        **Why.** Assume the fixes change totals by USD 12 on average: 3,000 × 12 = USD 36,000 of revenue finance cannot see.
+
+        - Table streaming would carry the update, but as 3,000 row changes from one number to another, with no reason.
+        - The fix: an adjustment call that writes a credit or debit note and an InvoiceAdjusted outbox row, with the reason, in one transaction. Run the 3,000 through it as a batch job.
+        - Enforce it: no direct update rights on invoice tables for people, and a trigger that refuses changes to an issued invoice's total.
+        - Detect it: each night, compare each day's invoice total in billing with revenue for the open month, and drill into any day that differs.
+
+        **Watch out for.** "Re-emit InvoiceIssued for the 3,000." Consumers that hold those ids drop the copies as duplicates, or, if they accept them, count the revenue twice.
+    # probe: tradeoff
+    - q: "Analytics wants every column change. Would you give them row events as well?"
+      level: Mid
+      topics: [/system-design/patterns/outbox-and-cdc]
+      a: |-
+        **Short answer.** Yes, as a separate feed with a weaker promise. Row changes go to the warehouse as an internal feed owned with the data team; services keep reading only the domain events. The tables stay free to change because no service depends on that feed.
+
+        **Why.** Assume 500 B per row event and count inserts only: 207 a second × 500 B × 86,400 ≈ 8.9 GB a day, plus every status update.
+
+        - Analytics gets every column and every change, with the transaction id, so it can regroup an invoice's 9 rows.
+        - Costs: a connector and a replication slot on the billing primary. A stopped connector makes the database keep its log, so alert on retained log size. Personal columns, such as addresses, need masking before they leave.
+        - Contract: schema changes are announced to the data team, not versioned like domain events. A renamed column can break a dashboard, never a service.
+
+        Building analytics on the domain events alone misses columns the events do not carry, and billing would field a request for a new event field every month.
+
+        **Watch out for.** A service quietly consuming the row feed for business logic. Restrict who may subscribe, or the tables become a public contract again.
 
 # --- distributed-transactions --- (baseline: scenario answers only; follow-ups come in the depth pass)
 - id: scale-2pc-coordinator-lost-rows-locked-20-minutes
