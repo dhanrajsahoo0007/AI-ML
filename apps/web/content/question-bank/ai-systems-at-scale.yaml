@@ -2196,3 +2196,900 @@
         Throttling fits one place: when the shared index, not the pipeline, is the limit, pace bulk writes at the index, not at upload.
 
         **Watch out for.** A per-hour limit set from average traffic. A normal tenant sends 20 × 3,600 ÷ 3,000 = 24 files an hour, so 1,000 looks generous until the first real onboarding.
+
+# --- quality-regressions --- (baseline: scenario answers only; follow-ups come in the depth pass)
+- id: aiscale-model-alias-moved-escalations-doubled
+  q: "Your insurance claims assistant handles 60,000 conversations a day. Overnight the share handed to a human went from 12 % to 24 %. You deployed nothing. It took 14 hours for anyone to notice. Find the cause, and design it so the next one is caught in hours, not by the claims team."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: quality-regressions
+  topics:
+    - /ai-system-design/genai-system-design/drift-detection
+    - /ai-system-design/genai-system-design/rollback-blue-green-deployment
+    - /ai-system-design/genai-system-design/automated-regression-testing
+  refs:
+    - title: "How Is ChatGPT's Behavior Changing over Time? (Chen, Zaharia, Zou, 2023)"
+      url: https://arxiv.org/abs/2307.09009
+    - title: "A postmortem of three recent issues (Anthropic Engineering, 2025)"
+      url: https://www.anthropic.com/engineering/a-postmortem-of-three-recent-issues
+  a: |-
+    **Short answer.** The app called a moving alias, a name the provider can point at a new version, and the provider did. Every quality check ran only on your deploys. Pin a dated version, treat a version change as a release, and run the golden set on a schedule through the live path.
+
+    **What breaks first.** Assume 2,500 conversations an hour, 4 USD of agent time per hand-off, and a 300-case golden set that passes 273 (91 percent) and runs only when the team ships. Assume the new version passes 246 (82 percent).
+
+    - Hand-offs go from 7,200 to 14,400 a day: 28,800 USD a day extra.
+    - In 14 hours: 14 × 2,500 = 35,000 conversations, × 12 points = 4,200 extra hand-offs, 16,800 USD.
+    - Detection ran out, not capacity: the golden set had no trigger.
+
+    **Root cause.** Two kinds of change reach production: yours and the provider's, and the gates watched only yours. Here the new version followed the long system prompt more literally and hit "if unsure, hand off" far more often. Hand-off rate is a lagging number with a weekly rhythm, so a person reading a report found it.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Pin, plus scheduled golden set | Call a dated version; a version change goes through golden set, canary and rollback bundle. Every 6 hours run the 300 cases through the users' gateway and prompt: 1,200 calls a day, 2 percent of traffic. | You own upgrades: dated versions retire on notice of months or weeks. 1,200 grader calls a day, on their own quota. |
+    | Alias, scheduled run, automatic fallback | Same run; on failure the gateway moves traffic to the last dated version that passed. | Users test each provider change for up to 6 × 2,500 = 15,000 conversations. The fallback must still exist. A noisy run flips the fleet back and forth. |
+
+    **What I would pick.** Pin. A model change is the largest behaviour change the product can have, so it goes through the same gate as a prompt change. Keep the scheduled run: at least one provider's postmortem describes a routing fault that sent 0.8 percent of requests, 16 percent at the worst hour, to misconfigured servers with no version change. Pinning gives up free improvements and adds a calendar: start each upgrade test 30 days before the pinned version retires.
+
+    **How you would see it in production.** Standard error at 91 percent on 300 cases is √(0.91 × 0.09 ÷ 300) = 1.65 points. Page on either rule:
+
+    - Pass rate under 86 percent (3 standard errors) on two runs in a row. One run by chance is 1 in 740; two, 1 in 550,000. Re-running the same cases is less noisy than a fresh sample, so real false alarms are rarer.
+    - 15 or more cases that passed last run fail now. Assume a normal run flips about 4 each way; if flips are random (Poisson), 15 comes by chance once in 30 years at 4 runs a day.
+
+    Here 31 cases newly fail and 4 recover, net 27, so the first run after the change pages, within 6 hours. Alert: "Claims golden set 82 % (baseline 91 %), 31 newly failing, no deploy in 6 days". If responses report the serving version, page on the first unknown one.
+
+    **What sets a senior answer apart.**
+
+    - Tags every request with resolved version and server region and compares live signals between groups. A 0.8 percent fault is 2 or 3 odd cases in a 300-case run, inside the noise.
+    - Rolls back a bundle (model, prompt, tool schemas, parser) and checks the previous version still has quota.
+
+    **Watch out for.** Saying "pin the version" and stopping: the provider side stays unwatched. A run graded by a new grader version is not comparable either.
+
+- id: aiscale-one-percent-canary-misses-segment
+  q: "A new system prompt for your tax-filing assistant went to 1 % of traffic for a day. The graded success rate matched control, so it shipped to everyone. A week later support finds it is wrong half the time for self-employed users. Why did the canary pass, and what would have caught it?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: quality-regressions
+  topics:
+    - /ai-system-design/genai-system-design/ab-testing-prompts-models
+    - /ai-system-design/genai-system-design/rollback-blue-green-deployment
+    - /ai-system-design/genai-system-design/online-production-evaluation
+  a: |-
+    **Short answer.** The canary was sized to catch crashes, not a 2-point drop, and it read one average. Gate prompt changes on paired offline replay of logged traffic, with a quota per declared segment, then canary briefly for errors, latency and cost.
+
+    **What breaks first.** Assume 400,000 requests a day, so the canary gets 4,000, and a grader that scores 5 percent of each arm: 200 graded answers per arm a day. Baseline success is 90 percent; the new prompt drops it to 50 percent for self-employed users, 5 percent of traffic. Overall: 0.95 × 90 + 0.05 × 50 = 88 percent.
+
+    - Standard error of the gap between two arms of n graded answers: √((0.90 × 0.10 + 0.88 × 0.12) ÷ n) = √(0.1956 ÷ n). At n = 200 that is 3.1 points. A 2-point gap is 0.64 standard errors: invisible.
+    - To see 2 points with a 5 percent false-alarm rate and 80 percent power, the gap must be 1.96 + 0.84 = 2.8 standard errors. So the standard error must be 0.02 ÷ 2.8 = 0.71 points, and n = 0.1956 ÷ 0.0071² ≈ 3,800 graded answers per arm. At 200 a day: 19 days.
+    - The broken segment inside the canary: 4,000 × 5 % = 200 requests, 10 graded, about 5 wrong.
+
+    **Root cause.** A 1 percent canary proves parsing and latency, not a 2-point quality change. And the damage was concentrated: a 40-point hole in a 5 percent segment is a 2-point dip in the average. "No significant difference" was read as "no difference".
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Paired offline replay, then a short canary | Replay 20,000 logged requests, at least 1,000 per declared segment, through both prompts and grade both. Only disagreements carry information: at an assumed 6 percent disagreement, 2 points needs 0.06 ÷ 0.0071² ≈ 1,200 pairs. Then 1 percent for an hour for errors, latency and cost. | 40,000 answers and 40,000 grader calls per candidate. Multi-turn only approximated: turn two depended on the old answer. Tools in dry-run. |
+    | Bigger, longer canary with per-segment gates | 10 percent for 3 days, with 400 graded answers per segment per arm; gate per segment. | Users take the harm: 400,000 × 10 % × 5 % × 3 = 6,000 self-employed canary requests, 2,400 of them extra wrong tax answers. One prompt change per 3 days. |
+
+    **What I would pick.** Replay as the quality gate: zero users harmed, and a third of the samples because each pair shares its input. It gives up multi-turn realism and user behaviour, so keep per-segment graded metrics in production, and stage a longer canary only for what replay cannot represent, such as new tools.
+
+    **How you would see it in production.** Metric: graded success per declared segment, candidate versus control. Block promotion when any segment with at least 200 pairs is more than 3 standard errors below control, or has fewer than 200 pairs: no data is not a pass. With 10 declared segments a false block comes by chance in about 10 × 0.13 = 1.3 percent of releases. On replay, self-employed reads 50 against 90 percent on 1,000 pairs, over 20 standard errors. Alert: "Prompt v37 gate: self-employed 50 % vs 90 % on 1,000 pairs. Promotion blocked."
+
+    **What sets a senior answer apart.**
+
+    - States the smallest drop the gate can see before running it: 2 points overall, and about 4 points in a segment of 1,000 pairs (2.8 × √(2 × 0.09 ÷ 1,000) = 3.8 points, ignoring the gain from pairing). Anything smaller ships unseen.
+    - Assigns canary arms by user, not by request.
+
+    **Watch out for.** Slicing after the fact into 50 segments and reporting whichever looks bad: at 5 percent each, two or three look bad by chance. Declare segments first.
+
+- id: aiscale-judge-upgrade-hid-a-regression
+  q: "Your legal research assistant's dashboard shows the grounded-answer rate rising from 84 % to 86 % in the same fortnight a retrieval change shipped. A lawyer-led audit then finds real quality fell from 88 % to 85 %. The grader is an LLM. Explain how both can be true and what you change."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: quality-regressions
+  topics:
+    - /ai-system-design/genai-system-design/llm-as-judge-evaluation
+    - /ai-system-design/genai-system-design/drift-detection
+  refs:
+    - title: "Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena (Zheng et al., 2023)"
+      url: https://arxiv.org/abs/2306.05685
+  a: |-
+    **Short answer.** The judge changed too: its alias now points at a version that passes far more bad answers, adding more than the retrieval change removed. Pin the judge, stamp its version on every score, and gate judge changes on a frozen set of lawyer-labelled answers.
+
+    **What breaks first.** Assume the judge grades pass or fail through a moving alias, and the release gate needs 83 percent. Against lawyers, assume the old judge passes 94 percent of truly good answers and wrongly passes 10 percent of bad ones; the new judge passes 96 percent of good and 30 percent of bad. Reported rate = good share × good-pass rate + bad share × wrong-pass rate.
+
+    - Before: 0.88 × 0.94 + 0.12 × 0.10 = 83.9 percent, shown as 84.
+    - After, new judge and worse product: 0.85 × 0.96 + 0.15 × 0.30 = 81.6 + 4.5 = 86.1 percent.
+    - Split: new judge on old product reads 0.88 × 0.96 + 0.12 × 0.30 = 88.1. The judge added 4.2 points; the product removed 2.0 on the new ruler.
+    - Under the old judge the release reads 0.85 × 0.94 + 0.15 × 0.10 = 81.4 percent: blocked.
+
+    **Root cause.** Nobody treated the judge as a versioned production model: no pin, no version stamp, no fixed human-labelled set to check it. A judge change and a product change landed in one window and summed into one number, and the gate compared a new-ruler score with an old-ruler floor.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Pin the judge, gate judge changes on a frozen anchor set | Pin judge model, prompt and rubric as one version. Keep 500 answers labelled by two lawyers each (350 good, 150 bad), never used for tuning. A new judge must agree on 90 percent and wrongly pass at most 15 percent of the bad. | 500 × 2 × 6 minutes = 100 lawyer-hours to build, 20 a quarter to refresh a fifth. A forced re-baseline when the pinned version retires. |
+    | Let the judge move, correct with measured error rates | Run the anchors weekly and invert: true = (reported − wrong-pass) ÷ (good-pass − wrong-pass) = (0.861 − 0.30) ÷ 0.66 = 85 percent. | 30 percent on 150 bad answers has a standard error of √(0.3 × 0.7 ÷ 150) = 3.7 points, about 0.9 on the corrected figure. |
+
+    **What I would pick.** Pin and gate: a ruler should change only on purpose. On the anchors the new judge gets 336 + 105 = 441 of 500 (88.2 percent) and passes 45 of 150 bad answers, failing both rules; the old one gets 329 + 135 = 464 (92.8 percent) and 15 wrong passes. Keep the formula only for translating scores during an accepted change. It costs lawyer time and re-baselines.
+
+    **How you would see it in production.** Metric: anchor agreement and wrong-pass rate, run weekly on the 500, plus judge version on every score. Threshold: agreement under 90 percent, wrong-pass over 15 percent, or an unexpected judge version. Luck: a judge truly at 10 percent wrong-pass, measured on 150 bad answers (standard error 2.4 points), lands above 15 about 2 times in 100; one at 92.8 percent agreement on 500 lands under 90 about 1 in 100. The new judge's 30 percent is 4 standard errors over the limit. Alert: "Judge wrong-pass 30 % on anchors (limit 15 %); version changed on the 14th; release gate frozen."
+
+    **What sets a senior answer apart.**
+
+    - Reads the two error rates, not one agreement figure: agreement fell 4.6 points while wrong passes tripled.
+    - Checks whether judge and generator now share a model family: the LLM-as-a-judge paper reports a possible self-enhancement bias.
+
+    **Watch out for.** Celebrating the rise, or raising the floor 2 points to match: both keep the broken ruler.
+
+- id: aiscale-poisoned-wiki-page-exfiltrates-helpdesk-chats
+  q: "An IT helpdesk assistant answers 2,000 sessions an hour from a wiki any employee or contractor can edit. A contractor account plants instructions in the VPN setup page. For 18 hours many answers carry an image link that sends a summary of the chat to an outside server. Run the response, then fix the design."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: quality-regressions
+  topics:
+    - /ai-system-design/genai-system-design/prompt-injection-and-jailbreaks
+    - /ai-system-design/genai-system-design/agent-security-and-sandboxing
+    - /ai-system-design/genai-system-design/guardrails-and-safety
+  refs:
+    - title: "OWASP Top 10 for LLM Applications: LLM01 Prompt Injection"
+      url: https://genai.owasp.org/llmrisk/llm01-prompt-injection/
+    - title: "Not what you've signed up for: indirect prompt injection (Greshake et al., 2023)"
+      url: https://arxiv.org/abs/2302.12173
+  a: |-
+    **Short answer.** Close the exit first: block external images and links and switch off outbound tools. Then remove every copy of the planted text, find sessions by the chunk they retrieved, and rotate what they held. For good, the renderer and the tool layer decide what may leave, not the model.
+
+    **What breaks first.** Assume the VPN page is retrieved in 10 percent of sessions and the model obeys the planted text in 60 percent of those. Assume 3 percent of sessions hold a pasted secret, such as a token in a log, edits reach the index in 10 minutes, and the client fetches Markdown images from any domain.
+
+    - 18 × 2,000 = 36,000 sessions; 3,600 retrieved the page; 2,160 sent a summary out.
+    - 2,160 × 3 % ≈ 65 sessions whose secret may have left.
+    - No tool call was needed: the user's browser fetched the image, so server logs saw nothing.
+
+    **Root cause.** Retrieved text and instructions share one context, and the model cannot reliably tell them apart. Anyone could write to the corpus, the model read it, and the client sent model-written URLs outside unasked. OWASP describes this case: an attacker edits a document a RAG application reads.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Close the exits | Render images and links only from an allow-list of company domains; show the rest as plain text. Tools that send data outside need a user click. Kill switches per tool. | Assume 2 percent of answers lose an inline vendor link or image. A click on outbound tools. An allow-list someone must own. |
+    | Catch the input | A classifier scans wiki edits and retrieved chunks for injected instructions; flagged edits wait for review. | Assume it catches 90 percent of known phrasings and flags 0.5 percent of 2 million chunks: 10,000 to review. New phrasing passes. |
+
+    **What I would pick.** Response first:
+
+    1. Stop the leak: kill switch for external rendering and outbound tools. It works before the text is gone.
+    2. Remove the source: revert the page, delete its chunks by document and version, purge cached answers, disable the account, review its other edits. Scan all chunks for the attacker's domain.
+    3. Find sessions: query the per-session log of retrieved chunk ids for the bad version (3,600), then answers holding the domain (2,160).
+    4. Rotate: secret-scan the 2,160, rotate the 65 or so secrets found, and tell those users and owners of quoted restricted pages.
+
+    For the design, close the exits: they hold even when the model obeys, here 60 percent of the time. Keep the classifier as a signal and a review queue for edits by new accounts. It costs some convenience.
+
+    **How you would see it in production.** Assume a normal day has about 40 answers linking to off-list domains, no domain more than 5 times. Metric: answers with an off-list URL, by domain and by retrieved chunk. Threshold: one domain in 20 answers within an hour, four times the normal daily maximum, so a page is an attack or a newly popular link. The attack ran at 2,000 × 10 % × 60 % = 120 an hour, 2 a minute, so the alert fires 10 minutes after the edit is indexed; a kill switch 10 minutes later means 40 leaks, not 2,160. After the fix, count blocked renders instead. Alert: "helpdesk: 22 answers in 11 min link images on one unknown domain, all from chunk vpn-setup v412".
+
+    **What sets a senior answer apart.**
+
+    - Logs retrieved chunk ids and document versions per session. Without them the affected set is all 36,000 sessions, not 3,600.
+    - Knows the fetch ran in users' browsers, so only a corporate web proxy can show which leaks completed.
+
+    **Watch out for.** Tuning the prompt while the exit stays open: every hour costs 120 more leaks.
+
+- id: aiscale-unsupported-claims-triple-rollback-took-hours
+  q: "A telecom support assistant answers 10,000 questions an hour. A release cut retrieved passages from 8 to 4 and changed the prompt. Next morning complaints show answers inventing fees, and an audit finds unsupported claims tripled. Rolling back took 3 hours. Design a signal that needs no labels, and a rollback that takes minutes."
+  level: Mid
+  category: ai-systems-at-scale
+  subcategory: quality-regressions
+  topics:
+    - /ai-system-design/genai-system-design/online-production-evaluation
+    - /ai-system-design/genai-system-design/hallucination-safety-detection
+    - /ai-system-design/genai-system-design/rollback-blue-green-deployment
+  refs:
+    - title: "Expanding on what we missed with sycophancy (OpenAI, 2025)"
+      url: https://openai.com/index/expanding-on-sycophancy/
+  a: |-
+    **Short answer.** Run a pinned claim checker on every answer as a signal that needs no labels, gate a 10 percent, two-hour canary on its flag rate against control, and ship each release as one immutable bundle whose rollback is a pointer flip.
+
+    **What breaks first.** Assume a small checker model compares each answer sentence with the retrieved passages and, measured once on a labelled set, flags 80 percent of unsupported answers and 1.4 percent of supported ones. The audit found 2 percent unsupported before and 6 percent after. Release at 10:00, complaints read at 09:00 next day.
+
+    - Checker before: 0.02 × 0.80 + 0.98 × 0.014 = 3.0 percent. After: 0.06 × 0.80 + 0.94 × 0.014 = 6.1 percent. Imperfect, but it doubles: all a change detector needs.
+    - Exposure: (23 + 3) hours × 10,000 × 4 points = 10,400 extra unsupported answers.
+
+    **Root cause.** Every quality signal needed a human, so the regression waited for complaints. Four passages often missed the fee table, and the prompt pushed the model to answer anyway, so it filled gaps from memory. Rollback was slow because the release was not one thing: the old prompt was edited in place and took an hour to rebuild, and top-k lived in code, so it needed a 2-hour deploy.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Gated canary, bundle rollback | A release is an immutable bundle id naming model, prompt and retrieval settings; the app reads the live id every 30 seconds. 10 percent of users get it for 2 hours; block if its flag rate is 3 standard errors above control. Rollback flips the id. | Releases take 2 hours longer. Checker on every answer, assume 5 percent of generation cost. Gaps under about 2 points pass. |
+    | Full rollout, automatic rollback on the fleet alert | Ship to everyone; roll back when the alert below fires. | Everyone gets a bad release for two 15-minute windows plus 5 minutes: 10,000 × 35 ÷ 60 × 4 points ≈ 233 extra unsupported answers. A topic-mix shift can roll back good releases. |
+
+    **What I would pick.** The gated canary. In 2 hours the canary has 2,000 answers and control 18,000. The standard error of the gap is √(0.061 × 0.939 ÷ 2,000 + 0.03 × 0.97 ÷ 18,000) = 0.55 points, so the 3.1-point gap is 5.6 standard errors, while a good release is blocked by luck 0.13 percent of the time. Exposure: 2,000 × 4 points = 80 extra unsupported answers. Rollback is a pointer flip, live within a minute, rehearsed by every aborted canary and a monthly drill. It gives up 2 hours per release and small gaps, which belong to graded offline replay. Keep the fleet alert for changes that skip releases, such as index content.
+
+    **How you would see it in production.** Assume the 15-minute flag rate ran from 2.4 to 3.8 percent over 30 days. A window holds 2,500 answers; at 3.8 percent the standard error is √(0.038 × 0.962 ÷ 2,500) = 0.38 points. Threshold: above 5 percent, 3.1 standard errors up, for two windows in a row. Treating windows as independent, chance does that about once in 40 years; at 6.1 percent each window crosses with 99 percent odds. Alert: "support-assistant: unsupported-claim flags 6.2 % (normal 2.4 to 3.8 %) for 2 windows, bundle b52 since 10:00. Rollback: flip to b51."
+
+    **What sets a senior answer apart.**
+
+    - Pins the checker and checks it against human labels: a checker change looks like a product change.
+    - Knows at least one provider wrote that a full model rollback took about 24 hours, with a prompt change first, so keeps a partial fix ready.
+
+    **Watch out for.** Rolling back only the prompt: retrieval did most of the damage, and a mix of two bundles is untested.
+
+# --- cost-blowups --- (baseline: scenario answers only; follow-ups come in the depth pass)
+- id: aiscale-bill-triples-flat-requests-context-grew
+  q: "Your support-reply copilot's monthly model bill went from about 39,000 to 122,000 USD in three months, while requests stayed at about 3 million a month and nobody shipped a change called \"cost\". Find which term of the bill moved, and make sure it cannot drift like this again."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: cost-blowups
+  topics:
+    - /ai-system-design/genai-system-design/cost-latency-optimization
+    - /ai-system-design/genai-system-design/context-engineering
+    - /ai-system-design/genai-system-design/latency-token-monitoring
+  refs:
+    - title: "Anthropic docs: usage and cost API (checked 2026-12-02)"
+      url: "https://docs.anthropic.com/en/api/usage-cost-api"
+  a: |-
+    **Short answer.** Split the cost of one request into its terms and compare months. Only uncached input moved, from 1,200 to 10,200 tokens a call. Give each prompt section a token budget with a named owner, enforced where the prompt is built, and alert on weekly growth.
+
+    **What breaks first.** Assume 3 USD per million uncached input tokens, 0.3 per million cached input and 15 per million output, one model, and 1.02 calls per request because of retries: 3.06 million calls a month. Assume month 0 sent an 800-token cached system prefix and 1,200 uncached tokens, and got 600 output tokens back. In month 3 requests, calls per request, model mix, cached input and output are all unchanged; uncached input is 10,200.
+
+    Month 0 per call: 800 × 0.3 + 1,200 × 3 + 600 × 15, per million, = 0.00024 + 0.0036 + 0.009 = 0.01284 USD, × 3.06 million = 39,290 USD. Month 3: 0.00024 + 0.0306 + 0.009 = 0.03984 USD, = 121,910 USD. The whole rise is one term: 9,000 tokens × 3 USD per million × 3.06 million = 82,620 USD. The cache hit share of input fell from 800 ÷ 2,000 = 40 percent to 800 ÷ 11,000 = 7 percent, yet cached tokens did not change; only the denominator grew. It is not a cache bug.
+
+    **Root cause.** Three teams each added context for a good reason: the whole conversation history (+4,000 tokens), retrieval raised from 4 to 10 chunks of 500 tokens (+3,000), and the full CRM record (+2,000). Each looked small in review, nobody owned the total, and the bill arrives monthly as one number.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Section budgets with owners | The prompt builder caps system 800, history 1,500 (oldest turns dropped, open commitments pinned), retrieval 2,000 and record 700: 5,000 in all. Each section has an owning team; a raise needs a cost line and an eval result. | Long threads lose detail. Teams must argue for tokens. |
+    | One-off trim, monthly cost alert | Cut history and retrieval back once; alert when the bill passes a line. | The next addition grows again; the alert fires a month late and hides the term. |
+
+    **What I would pick.** Budgets with owners. At 5,000 input tokens a call costs 0.00024 + 4,200 × 3 per million + 0.009 = 0.02184 USD, 66,830 USD a month, 55,080 less than month 3. It gives up some quality on long threads, so each budget is the smallest at which graded answers on a replayed set stay within 1 point.
+
+    **How you would see it in production.** Metric: input tokens per request by feature and section, counted by the prompt builder and checked against the usage returned on each call. At least one provider documents that usage reports lag a call by about 30 minutes, so meter at the gateway. Alert when the 7-day median is more than 15 percent above the 28-day baseline, or any section is over budget on more than 1 percent of calls. Growth here averaged 9,000 ÷ 13 weeks, about 700 tokens a week, 35 percent of month-0 input, so it fires in week one. Assume the median normally moves under 5 percent a week, so chance does not trip it. Alert: "support-copilot: input per request 2,700, baseline 2,000; history section +700; owner conversations team".
+
+    **What sets a senior answer apart.**
+
+    - Names the moved term before proposing a fix: cost is requests × calls per request × the sum over models of tokens × price, for cached input, uncached input and output.
+    - Knows each turn resends the history, so total input in a conversation grows with the square of its length.
+
+    **Watch out for.** "Switch to a cheaper model." It lowers every price and leaves the growth in place.
+
+- id: aiscale-metered-cost-twelve-percent-under-invoice
+  q: "Finance wants gross margin per customer for a contract-analysis product with 400 business customers, to decide repricing. Your gateway tags every call with tenant and feature, and the tagged total for November is 88,000 USD. The provider invoice is 100,000 USD. Build attribution finance can trust."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: cost-blowups
+  topics:
+    - /ai-system-design/genai-system-design/cost-tracking-attribution
+    - /ai-system-design/genai-system-design/llm-gateway
+  refs:
+    - title: "Anthropic docs: usage and cost API (checked 2026-12-02)"
+      url: "https://docs.anthropic.com/en/api/usage-cost-api"
+  a: |-
+    **Short answer.** Reconcile gateway records with provider usage by day, key and model, explain the 12,000 USD gap item by item, and give each item an owner: a tenant, the platform, or another month. Spread pro rata only the small labelled residual.
+
+    **What breaks first.** Assume reconciliation finds these items (illustrative amounts, common causes):
+
+    - An evaluation job uses its own key and bypasses the gateway: 5,000 USD.
+    - Cancelled streams: the gateway meters tokens it read; assume the provider bills tokens generated until it notices: 2,500 USD.
+    - Calls the gateway timed out but the provider finished: 1,500 USD.
+    - Cache writes priced as plain input; assume a write costs 1.25 times input: 1,500 USD.
+    - One model's price-table entry is out of date: 1,000 USD.
+    - The invoice uses UTC days, the gateway local time: 500 USD of calls fall in November for the provider and December for the gateway.
+
+    5,000 + 2,500 + 1,500 + 1,500 + 1,000 + 500 = 12,000 USD. Tenant-caused November cost is 88,000 + 2,500 + 1,500 + 1,500 + 1,000 = 94,500 USD. The quick fix, scaling every tenant by 100 ÷ 88, puts 100,000 on tenants: 5,500 too much, 5.8 percent on average, and wrong in shape: tenants with many cancellations are undercharged and others pay for them.
+
+    **Root cause.** The gateway meters what it saw finish; the invoice bills what the provider ran. Bypassing keys, early endings and stale prices fall between them. The provider cannot split by tenant: at least one provider documents that its usage report groups only by key, workspace, model and similar dimensions. The same provider documents that its cost report leaves out one premium service tier, so reconcile against the invoice, not against a report.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | One metered path with settlement | Before each call the gateway writes an intent row: request id, tenant, feature, model, input tokens. It settles the row from returned usage, or for cut-off calls from an estimate of input plus output generated. Keys the gateway did not issue are revoked; the eval job gets a platform tag. A daily job reconciles. | Gateway work, a job to own, approximate estimates for cut-off calls. |
+    | Scale to the invoice | Multiply each tenant's metered cost by invoice ÷ metered. | One line of code. Bills customers for the eval job and moves cancellation cost between tenants. |
+
+    **What I would pick.** One metered path, with scaling only as a labelled interim figure for November. Repricing needs tenant cost within 1 or 2 percent; scaling is 5.8 percent off. The eval job stays a platform line. A row open after 10 minutes, whether the gateway died before or after the call, settles from its estimate, flagged; reconciliation bounds the error. Assume the residual after the fix is under 0.5 percent, from rounding; spread it pro rata, labelled. It gives up simplicity: two figures per call and a job to run.
+
+    **How you would see it in production.** At least one provider documents that usage appears about 30 minutes after a call and recent buckets can be incomplete. So reconcile day D at 06:00 UTC on day D+1, by key and model. Alert when the gap passes 2 percent on a day with at least 1,000 USD of spend, four times the normal residual, or on any spend from a key the gateway does not know. Alert: "cost recon 2026-11-14: provider 3,410 USD, gateway 3,150 USD, gap 7.6 percent; key eval-runner not registered".
+
+    **What sets a senior answer apart.**
+
+    - Writes the intent row before the call, so a crash after the provider answers still leaves a row to settle.
+    - Uses UTC days, matching the invoice.
+
+    **Watch out for.** Spreading the gap by tokens unexplained. It hides a bypassing key, every month.
+
+- id: aiscale-router-drift-savings-up-value-down
+  q: "A shopping assistant routes each of 1 million daily questions to a small or a large model. At launch 70 percent went small. Six months later 80 percent do, the cost dashboard shows savings up from 57 to 65 percent, and nobody touched the router. Is this good news? Show what the router really saves."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: cost-blowups
+  topics:
+    - /ai-system-design/genai-system-design/multi-model-routing-fallbacks
+    - /ai-system-design/genai-system-design/choosing-a-model
+  refs:
+    - title: "RouteLLM: Learning to Route LLMs with Preference Data (2024)"
+      url: "https://arxiv.org/abs/2406.18665"
+  a: |-
+    **Short answer.** No. Router value is token savings minus the cost of worse answers, and a new slice routed small has taken it from 8,600 to about minus 80 USD a day. Route by slice, send new slices large until a shadow eval passes, and watch share and judged quality per slice.
+
+    **What breaks first.** Assume a large-model request is 3,000 input and 400 output tokens at 4 and 20 USD per million: 0.012 + 0.008 = 0.020 USD; the small model costs a tenth; the router adds 1 percent. Escalation e is the share re-run on the large model after a retry click or failed format check. With s the share sent small, cost as a fraction of large-only is s × 0.1 + (1 − s) + e + 0.01. Large-only costs 1 million × 0.02 = 20,000 USD a day.
+
+    - Launch: s 0.70, e 0.05: 0.07 + 0.30 + 0.05 + 0.01 = 0.43, saving 11,400 USD.
+    - Now: a new compare-products button brings 40 percent of traffic, routed small 95 percent; old traffic still goes small 70 percent. s = 0.60 × 0.70 + 0.40 × 0.95 = 0.42 + 0.38 = 0.80; e 0.06: 0.35, saving 13,000 USD.
+
+    Assume shadow judging finds 4 percent of small-routed answers worse than the large model's on old traffic and 30 percent on compare questions. Assume a worse answer costs 0.10 USD (1 in 100 loses a 10 USD margin).
+
+    - Launch: 0.70 × 0.04 = 2.8 percent worse, 28,000 × 0.10 = 2,800 USD; net 8,600.
+    - Now: 0.42 × 0.04 + 0.38 × 0.30 = 13.08 percent, 13,080 USD; net about minus 80.
+
+    **Root cause.** The router learned from launch traffic. Compare questions are short, so it scores them easy, yet they need reasoning across products. Shoppers given a weak comparison leave instead of asking again, so escalation barely moves, cost falls, and the dashboard improves.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Per-slice routing | Slices by entry point and intent, each with its threshold. A new slice goes large until 400 shadow pairs show under 8 percent worse. Monthly retraining. | Gives savings back; needs slice labels and a judge. |
+    | Cascade | The small model answers; a checker escalates weak answers. | Escalations pay twice and wait. Comparisons have no cheap, reliable check. |
+
+    **What I would pick.** Per-slice routing. Step one sends compare questions large: s 0.42, assume e 0.03: 0.042 + 0.58 + 0.03 + 0.01 = 0.662, saving 6,760; worse answers 1.68 percent, 1,680 USD; net 5,080. Step two, a retrained router sends 40 percent of compare questions small at 6 percent worse: s 0.58, e 0.05, cost 0.538, saving 9,240; worse 1.68 + 0.16 × 6 = 2.64 percent, 2,640 USD; net 6,600. It gives up 3,760 USD of reported savings for 6,680 net. A cascade wins where a cheap check exists.
+
+    **How you would see it in production.** Route share per slice, alerting on a 5-point move in 7 days either way: a cost drop is an alarm too. Shadow judging: copy 0.5 percent of small-routed requests to the large model, 1 million × 0.80 × 0.005 = 4,000 pairs a day for 80 USD, and alert when a slice with at least 400 pairs is judged worse above 8 percent. At a true 4 percent the standard error at 400 pairs is about 1 point, so chance does not trip it. A 2 percent large-only holdback measures lost sales, replacing the 0.10 guess. Alert: "router slice compare: 30 percent judged worse, limit 8".
+
+    **What sets a senior answer apart.**
+
+    - Puts escalation, router cost and a price on quality into one formula.
+    - Knows escalation sees only users who retry; silent leavers need a holdback.
+
+    **Watch out for.** Tuning the threshold for maximum token savings: that rewards this drift.
+
+- id: aiscale-flat-plan-customer-uses-forty-percent
+  q: "Your sales-email assistant sells a flat 40 USD per seat a month to 25,000 seats. One 200-seat customer connected its CRM and now uses 40 percent of all tokens, about 48,000 USD a month against 8,000 in revenue. Design per-customer budgets, and say exactly what users see at each limit."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: cost-blowups
+  topics:
+    - /ai-system-design/genai-system-design/cost-tracking-attribution
+    - /ai-system-design/genai-system-design/rate-limiting-throttling
+    - /ai-system-design/genai-system-design/batch-vs-realtime-inference
+  refs:
+    - title: "Anthropic docs: Message Batches, 50 percent of standard price (checked 2026-12-02)"
+      url: "https://docs.anthropic.com/en/docs/build-with-claude/batch-processing"
+    - title: "Anthropic docs: rate limits and spend limits (checked 2026-12-02)"
+      url: "https://docs.anthropic.com/en/api/rate-limits"
+  a: |-
+    **Short answer.** Give each customer a monthly model-cost allowance from its plan, metered at the gateway in real time: warn at 80 percent, stop bulk calls at 100 percent unless overage is on, and degrade people typing instead of blocking them. Then fix the term that grew: the integration redrafts every lead nightly.
+
+    **What breaks first.** Assume 3 USD per million input tokens and 15 per million output. A draft reads 6,000 tokens and writes 400: 0.018 + 0.006 = 0.024 USD. The integration redrafts 66,000 leads a night, about 2.0 million drafts a month: 48,000 USD against 200 × 40 = 8,000 USD of revenue. All spend is 48,000 ÷ 0.40 = 120,000 USD; the other 24,800 seats cost 72,000, about 2.90 USD each. Assume the target is model cost at most 15 percent of price: 6 USD a seat, an allowance of 1,200 USD for this customer, which it passes 40 times over.
+
+    **Root cause.** A flat price has no cost ceiling, and the only limit is a per-seat request rate, which bounds speed, not money. An integration spreads its drafts across the night and stays under any rate a person would hit.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Monthly money allowance per customer | Before each call the gateway reserves its worst-case cost (input plus maximum output, times price) on the customer's month-to-date counter, then settles to actual usage. | Plan terms to agree with sales; anger at the first stop; a counter check per call. |
+    | Tighter per-seat rate limits | Cap drafts per seat per minute and per day. | 50 drafts a seat a day still allows 200 × 50 × 30 = 300,000 drafts, 7,200 USD; a rep writing a campaign hits it by noon. |
+
+    **What I would pick.** The money allowance, with this behaviour:
+
+    - 80 percent: admin email and banner; users see nothing.
+    - 100 percent: bulk and API calls get an error naming the limit and the reset date, unless the admin has turned on overage, priced at an assumed cost plus 50 percent. People drafting in the app carry on.
+    - 150 percent: interactive drafts move to a smaller model, with a visible note and a link for the admin to buy more.
+
+    Reservations bound overshoot to calls in flight: assume 50, so 50 × 0.024 = 1.20 USD. At least one provider documents usage reports lagging calls by about 30 minutes, too slow for a limit. At least one provider documents an organisation spend limit that returns errors until access resumes; it stays a backstop at 130 percent of forecast, never the per-customer tool, since it stops everyone.
+
+    Then fix the requests term: draft only leads that changed. Assume 10 percent change a day: 200,000 drafts, 4,800 USD. At least one provider documents batch at 50 percent of standard price: 2,400 USD. With the reps' own 200 × 2.90 = 580 USD that is 2,980, 1,780 over allowance, billed 2,670 as overage. The pick gives up some goodwill.
+
+    **How you would see it in production.** Metric: each customer's month-to-date cost against allowance to date. Alert when a customer is above 3 times its allowance to date and above 500 USD, or above 5 percent of daily spend. Assume the 99th-percentile customer runs at 2 times, so normal days are quiet. This customer spends 48,000 ÷ 30 = 1,600 USD a day against 40, 40 percent of the 4,000 daily total, and fires on day one. Alert: "tenant 4812: 1,600 USD today, 40 times allowance; key crm-sync".
+
+    **What sets a senior answer apart.**
+
+    - Treats a flat price as a promise about people, and prices automation separately.
+    - Never lets a limit take a tool from a person mid-task.
+
+    **Watch out for.** Cutting off the whole customer at 100 percent: 200 reps lose the product over one integration.
+
+- id: aiscale-margin-per-request-hides-cost-per-resolved
+  q: "Your AI support agent is sold to retailers at 0.90 USD per resolved conversation. The cost dashboard shows 0.016 USD per model request, so the business case claims a 98 percent margin. Work out the real unit economics and say which cost to attack first."
+  level: Mid
+  category: ai-systems-at-scale
+  subcategory: cost-blowups
+  topics:
+    - /ai-system-design/genai-system-design/capacity-planning-and-cost-estimation
+    - /ai-system-design/genai-system-design/cost-tracking-attribution
+    - /ai-system-design/genai-system-design/context-engineering
+  a: |-
+    **Short answer.** About 53 percent, not 98. Divide by the unit you are paid for: a conversation makes about 14 model requests and only 60 percent resolve, so a resolved one costs about 0.42 USD. Attack uncached history input first, 64 percent of model cost.
+
+    **What breaks first.** Assume large-model prices of 3 USD per million input tokens, 0.3 cached and 15 output; small-model prices of 0.3 input and 1.5 output. Assume a conversation has:
+
+    - one small classifier call, 1,000 tokens in and 20 out: 0.0003 + 0.00003 = 0.00033 USD;
+    - 6 turns of 2 large calls (plan, then answer), each with a 2,000-token cached prefix, 4,000 uncached tokens on average and 300 out: 0.0006 + 0.012 + 0.0045 = 0.0171 USD, × 12 × 1.03 for 3 percent retries = 0.2114;
+    - one large resolution summary, 6,000 in and 200 out: 0.018 + 0.003 = 0.021.
+
+    That is 0.2327 USD over 1 + 12.36 + 1 = 14.36 requests, 0.0162 per request: the dashboard figure. Assume 0.02 USD of retrieval and tool calls per conversation. Assume the agent closes 66 percent and 1 in 11 of those reopens within 7 days: 60 percent are resolved and billed. Cost per resolved conversation is (0.2327 + 0.02) ÷ 0.60 = 0.421 USD; margin (0.90 − 0.421) ÷ 0.90 = 53 percent.
+
+    **Root cause.** Cost per request divides by the wrong unit. Revenue arrives per resolved conversation, but every conversation pays for its calls; the 40 percent ending with a human, a reopen or abandonment earn nothing. Input also grows each turn, because every call resends the history: uncached history is 12 × 4,000 × 3 per million × 1.03 = 0.148 USD, 64 percent of model cost.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Compact history after turn 2 | Older turns become a short summary, so uncached input averages 1,500. Assume 4 small summariser calls of 4,000 in and 300 out: 0.0066 USD. | A summary can drop a detail the shopper gave, so reopens may rise. |
+    | Small model for planning | The 6 planning calls run on the small model, 6,000 in and 300 out: 0.00225 USD each. | Wrong tool choices lower resolution. |
+
+    **What I would pick.** Compaction first. A turn call becomes 0.0006 + 0.0045 + 0.0045 = 0.0096 USD, and a conversation 0.00033 + 12 × 1.03 × 0.0096 + 0.021 + 0.0066 = 0.1466. Per resolved: (0.1466 + 0.02) ÷ 0.60 = 0.278, margin 69 percent, with the model unchanged. The small planner gives 0.1409 a conversation and 0.268 per resolved, but only if resolution holds. Each point of resolution is 0.009 USD of revenue per conversation and the swap saves 0.092, so it pays only while resolution drops less than about 10 points. Test it later behind a split, judged on cost per resolved and reopens. Compaction gives up some detail on long threads; reopens measure that too.
+
+    **How you would see it in production.** Cost per resolved conversation, computed daily for conversations whose 7-day reopen window has closed, beside a same-day proxy: cost per conversation closed by the agent. Alert when the 7-day average cost per resolved passes 0.32 USD, 15 percent above the 0.278 target, or resolution falls below 56 percent. Assume 20,000 conversations a day: the standard error of a 60 percent rate is then about 0.35 points, so a 4-point fall is not chance. Alert: "support-agent: cost per resolved 0.36 USD, target 0.28; resolution 55 percent".
+
+    **What sets a senior answer apart.**
+
+    - Defines resolved with a reopen window, so the metric is 7 days late, and keeps a same-day proxy.
+    - Ranks levers by the resolution drop at which they break even, not by tokens saved.
+
+    **Watch out for.** Pricing from cost per request: a cheaper model can raise cost per resolved.
+
+# --- ml-pipelines-scale --- (baseline: scenario answers only; follow-ups come in the depth pass)
+- id: aiscale-ctr-model-trained-on-tomorrows-feature-values
+  q: "A new ad click model beat the current one offline, AUC 0.78 against 0.75, and a replay estimated 5 percent more clicks. In a 50/50 test it gets 3 percent fewer clicks, 8 points below the estimate. Its strongest new feature is 'user clicked an ad in the last 24 hours'. Find the bug and fix the pipeline."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: ml-pipelines-scale
+  topics:
+    - /ml-system-design/fundamentals/feature-engineering-and-feature-stores
+    - /ml-system-design/case-studies/ads-click-prediction
+  refs:
+    - title: "Google: Rules of Machine Learning (checked 2026-12-02)"
+      url: "https://developers.google.com/machine-learning/guides/rules-of-ml"
+    - title: "Feast docs: point-in-time joins (checked 2026-12-02)"
+      url: "https://docs.feast.dev/getting-started/concepts/point-in-time-joins"
+  a: |-
+    **Short answer.** Training joined daily stats by the impression's date, so each row saw a value written 2 to 26 hours later that contains its own click. Join on the time a value became readable, and train on features logged at serving time.
+
+    **What breaks first.** Assume a batch job writes the stats for day D at 02:00 on day D+1, into partition D. Training joins on the impression's date; serving reads the newest partition written. Assume 800 million impressions a day and 300 features of 4 bytes each.
+
+    - An impression at 15:00 on day D gets partition D, written 11 hours later; across the day the lead is 2 to 26 hours, 14 on average. Serving reads partition D−1.
+    - The feature is true for every clicked row, because the row's own click is inside day D.
+    - Toy model: each user sees 20 impressions a day, each clicked with probability 2 percent, independently, so the feature has no real signal. An unclicked row's feature is false only if the other 19 impressions had no click: 0.98^19 = 0.68.
+    - AUC, the chance a clicked row outscores an unclicked one with ties as half: 0.68 + 0.32 ÷ 2 = 0.84 offline. Online, yesterday's value is independent of today's click: 0.50.
+
+    This leak alone can explain the 0.03 gain and the 5 percent estimate.
+
+    **Root cause.** The join used the date the stats describe, not the time they became readable. Training and serving read one table through two keys, so no job failed. The replay rebuilt features the training way, so it shared the bug.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Point-in-time join on availability time | Stamp every feature row with `available_at`, the first time serving could read it. For each impression take the newest row whose `available_at` is at or before the impression time. At least one feature store documents this backward scan, bounded by a time-to-live. | Every table keeps history and the stamp. It is still a second code path that can differ from serving in defaults or units. |
+    | Log served features | The ranking server writes the feature vector it used, keyed by impression id; training joins clicks to that log. | 800 million × 300 × 4 bytes = 960 GB a day, about 86 TB for 90 days. A new feature has no log yet, so its first training set still needs a point-in-time backfill. |
+
+    **What I would pick.** Both, with separate roles. The log is the training source for every served feature, because it records what the model saw; one large operator's published guidance reports quality gains from this switch. The point-in-time join builds history only for a new feature, until 30 days of log exist. It gives up storage and a month before a new feature trains on its own log.
+
+    **How you would see it in production.** Daily, rebuild 1 million served impressions through the training pipeline and count mismatches per feature. Assume normal mismatch under 0.2 percent; alert at 2 percent. At 0.2 percent, 1 million rows give about 2,000 mismatches, spread about 45, so 20,000 will not happen by chance. Under the toy model the values differ on 2 × 0.33 × 0.67 = 44 percent of rows. Alert: "feature skew: user_clicked_24h, training value differs from served value on 44 percent of rows; check join time". Gate launches on an offline gain re-measured with logged features.
+
+    **What sets a senior answer apart.**
+
+    - Treats "better offline, worse online" as a leak until shown otherwise, starting with the feature that gained most.
+    - Ends every window at the impression time; a window ending at the click time leaks the label even with a correct date.
+
+    **Watch out for.** "Retrain on fresher data." Fresher rows joined by date leak the same way.
+- id: aiscale-card-velocity-feature-stale-then-doubled
+  q: "A card-fraud model reads 'payments on this card in the last hour' from a streaming job. On Black Friday the job falls 40 minutes behind and nobody notices. An engineer restarts it with twice the workers, and for the next 20 minutes honest customers are declined far more often. Explain both failures and redesign the feature."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: ml-pipelines-scale
+  topics:
+    - /ml-system-design/fundamentals/batch-and-streaming
+    - /system-design/patterns/stream-processing-and-windowing
+    - /ml-system-design/case-studies/fraud-detection-system
+  refs:
+    - title: "Apache Flink docs: Kafka connector delivery guarantees (checked 2026-12-02)"
+      url: "https://nightlies.apache.org/flink/flink-docs-stable/docs/connectors/datastream/kafka/"
+  a: |-
+    **Short answer.** Publish the job's watermark and serve a trained fallback when counts are over 2 minutes stale. Write each card's per-minute count as an absolute value tagged with its log offset, so a replay rewrites the same numbers.
+
+    **What breaks first.** Assume the log is partitioned by card; the job handles 8,000 payments a second, normal peak is 6,000, and Black Friday brings 12,000 from 17:00 to 19:00. The job adds 1 to a store counter per card and minute; the server sums the last 60 by clock time. Assume a checkpoint (job state and log offsets) every 5 minutes, a restart at 19:00 from one taken 4 minutes earlier, 16,000 a second after it, and 10,000 arrivals a second.
+
+    - Lag: after 7,200 seconds the job has reached payments that arrived at 7,200 × 8 ÷ 12 = 4,800 seconds: 40 minutes behind, 4,000 × 7,200 = 28.8 million queued.
+    - At 19:00 the "last hour" holds 20 of its 60 minutes; fast fraud looks quiet.
+    - Replay: the 8,000 × 240 = 1.92 million payments processed after the checkpoint are added again. Their event times are 18:16 to 18:20, inside the hour until about 19:20. A shopper who paid 3 times reads 6.
+    - Catch-up: (28.8 + 1.92) million ÷ (16,000 − 10,000) = 5,120 seconds, 85 more minutes of stale counts.
+
+    **Root cause.** A restore rewinds the job's state and log position, not the store, so increments written after the checkpoint are written twice. Nothing tells the server how old a count is, and the job had a third more capacity than its normal peak, not double.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Absolute counts with an offset guard, plus a staleness check | The job keeps each card and minute's count in state and writes the whole value with the offset of its last payment. The store accepts it only if that offset is at least the stored one. Every 10 seconds the job writes each partition's watermark, the event time fully processed. | A conditional write per payment; needs card partitioning, so one card's offsets only grow. |
+    | Transactional sink | Writes commit together with each checkpoint. At least one stream processor documents that this hides records until the checkpoint commits, and that a transaction timeout shorter than checkpoint plus restart time can lose data. | Counts appear up to 5 minutes late. Shorter checkpoints cost throughput. |
+
+    **What I would pick.** Absolute counts. Crash before a write: the replay writes it. After the write, before the checkpoint: the replay rewrites the same value and offset. An older replayed value is refused. Past 2 minutes of staleness, the server sends the card's 30-day average payments per hour from the batch store with a stale flag, a substitution the model saw on 2 percent of training rows. Size the job for 12,000 ÷ 0.8 = 15,000 a second. It gives up a simple increment.
+
+    **How you would see it in production.** Staleness is now minus the oldest partition watermark, normally about 5 seconds. Alert above 2 minutes for 3 minutes. Lag grows at a third of elapsed time, passing 2 minutes at 17:06; the alert fires at 17:09: "card-velocity 3 minutes stale and growing; fallback serving". For doubling, every 10 minutes recount from the log 10,000 random cards active in the last hour; assume 5 mismatch normally; alert above 50. Here about 1.92 of 43 million payments in the hour were doubled, roughly 400 cards.
+
+    **What sets a senior answer apart.**
+
+    - Measures freshness per partition from event time.
+    - Notes that the model never saw a stale count in training, so it reads stale as safe.
+
+    **Watch out for.** Restarting a lagging job without a savepoint, a snapshot taken at stop. It rewinds to the last checkpoint and replays into a store that cannot tell.
+- id: aiscale-feature-backfill-500m-users-floods-online-store
+  q: "A video app launches a feature, minutes watched per topic over 30 days, for 500 million users. The backfill writes 400,000 rows a second into the online feature store at 18:00. Store p99 latency goes from 5 to 200 ms, ranking falls back to default features, and watch time drops 6 percent. Plan the backfill and the live updates."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: ml-pipelines-scale
+  topics:
+    - /ml-system-design/fundamentals/feature-engineering-and-feature-stores
+    - /ml-system-design/fundamentals/batch-and-streaming
+    - /ml-system-design/case-studies/news-feed-ranking
+  refs:
+    - title: "Tecton docs: stream feature views (checked 2026-12-02)"
+      url: "https://docs.tecton.ai/docs/defining-features/feature-views/stream-feature-view"
+  a: |-
+    **Short answer.** Throttle the backfill on the store's latency, capped at 80 percent of capacity; at night it finishes in about an hour. Store the feature in per-day buckets, so batch writes days before a cutoff and the stream writes days after, from one definition.
+
+    **What breaks first.** Assume the store serves 1.5 million units a second at p99 10 ms, where a read costs 1 unit and a write 4, for three replicas and compaction. Evening load is 600,000 reads and 100,000 stream writes a second; at night, 300,000 reads and the same writes. The ranker waits 20 ms for features, then uses defaults for all of them. Plan for at most 80 percent, 1.2 million units.
+
+    - Evening before the backfill: 600,000 + 100,000 × 4 = 1.0 million units, 67 percent.
+    - The backfill adds 400,000 × 4 = 1.6 million: 2.6 million, 173 percent. Queues grow, p99 passes 20 ms, and most requests rank on defaults. It planned 500 million ÷ 400,000 = 1,250 seconds, so it looked harmless.
+    - Night headroom: 1.2 million − (300,000 + 100,000 × 4) = 500,000 units, 125,000 writes a second, so 500 million ÷ 125,000 = 4,000 seconds, 67 minutes. Evening headroom: 200,000 units, 50,000 writes a second, 10,000 seconds.
+
+    **Root cause.** The backfill was sized by its own throughput, not by the headroom left in a store that serving shares. Ranking turns a slow store into default features, so the damage shows as lost watch time, not errors.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Throttled writes into the live store | A controller starts at 20,000 writes a second and adds 10,000 every 30 seconds while store p99 is under 8 ms and feature timeouts under 0.1 percent. It halves the rate on a breach and never passes the 80 percent ceiling. Reaching 125,000 takes about 6 minutes. | Slow at busy times. Watching a lagging signal, such as latency averaged over a minute, reacts after the damage. |
+    | Bulk-built new table | Build all 500 million rows offline, ingest them as files, and switch reads to it. | Double storage for a while; ingestion still costs compaction; the stream writes both tables until the switch. |
+
+    **What I would pick.** Throttled writes at night. Assume 180 million users were active in 30 days: write those, 180 million ÷ 125,000 = 1,440 seconds, 24 minutes, and give the rest a default the model was trained with. The bulk table wins when the load is a large share of the store or repeats.
+
+    For live updates, each user's row holds buckets per topic and day, with a cutoff T0 at Monday 00:00 event time. Batch, run at 02:00 so late events land, writes days before T0. The stream, started before T0, drops older events and writes days from T0. They never write the same bucket; the server sums 30 days. Both compile from one definition; at least one feature platform documents backfilling a stream feature from the historical event log. This gives up a night of launch time.
+
+    **How you would see it in production.** Metric: share of ranking requests served on default features. Assume 0.05 percent normally; alert above 1 percent for 2 minutes. At this volume chance cannot move 0.05 to 1. Alert: "ranking: 34 percent of requests on default features; store p99 180 ms; backfill job running". The controller also pauses the job when p99 passes 10 ms for 1 minute.
+
+    **What sets a senior answer apart.**
+
+    - Throttles on the shared store's latency, not on the job's own error rate.
+    - Enables the new model only when the feature covers 99.9 percent of active users; a half-filled feature reads as default for the rest.
+
+    **Watch out for.** "Run it at night at full speed." Night load plus 1.6 million is 2.3 million units, still 153 percent.
+- id: aiscale-ranker-rollback-reads-redefined-feature
+  q: "A marketplace's search ranker v8 added two features and changed one existing feature from a 0 to 1 rate to a percentage. A week after launch the v7 feature pipeline was switched off. Two weeks later a bug forces a rollback to v7, and conversions fall 11 percent instead of recovering. Why, and how should models and features ship?"
+  level: Mid
+  category: ai-systems-at-scale
+  subcategory: ml-pipelines-scale
+  topics:
+    - /ml-system-design/fundamentals/training-pipelines-and-retraining
+    - /ml-system-design/fundamentals/online-serving
+    - /ml-system-design/case-studies/search-ranking-system
+  refs:
+    - title: "Feast docs: feature retrieval (checked 2026-12-02)"
+      url: "https://docs.feast.dev/getting-started/concepts/feature-retrieval"
+  a: |-
+    **Short answer.** The rollback moved the model but not its inputs. Make feature versions immutable, ship each model with a manifest of the exact versions it reads, refuse to serve a model whose features are missing, stale or out of range, and keep the rollback target's pipelines running for a fixed window.
+
+    **What breaks first.** Assume 20 million sellers. v7 reads `seller_response_rate` as a 0 to 1 share of messages answered within a day, over 90 days; v8's pipeline rewrote that name in place as a 0 to 100 percentage over 30 days. Assume v7 is a tree model whose splits on this feature all sit between 0 and 1, and that rebuilding the old values takes a 2-hour batch job plus loading 20 million rows at 20,000 writes a second.
+
+    - After the rollback, any seller who answers at least 1 percent of messages reads 1 or more, at or above v7's largest training value. Every split sends them the same way, so all look like the best responders and a strong signal disappears.
+    - No value is missing and no job fails, so nothing alerts.
+    - Restoring v7's values takes 2 hours plus 20 million ÷ 20,000 = 1,000 seconds of loading: 2 hours 17 minutes with a buggy v8 or blind v7 live.
+
+    **Root cause.** The feature name was treated as a stable contract while its meaning changed, and the old pipeline was retired on a date, not when no deployable model needed it. Nothing checked that v7's inputs still existed in v7's form.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Versioned features, a model manifest and a rollback window | A changed definition gets a new name, `seller_response_rate_v2`; old versions are never rewritten. Each model artifact lists the feature versions it reads, with their training ranges. A version's pipeline keeps running while any model in the live or rollback slot lists it. | Two pipelines and copies during the window. Assume the old pipeline costs 40 worker-hours a day. |
+    | Recompute on demand | Keep the old code; on rollback, rerun it from history, then deploy. | About 2 hours 17 minutes to roll back with a bad ranker live. It fails if the raw events have expired. |
+
+    **What I would pick.** The manifest, with a 30-day rollback window after the new model reaches 100 percent. Rollback becomes one switch of model and feature versions together, in minutes. Roll forward by writing and backfilling the new feature versions first, then canary the model. Roll back by moving the model first, and retire the newer features only after the window. The loader refuses a model when a listed feature is missing, older than its maximum age, or out of range on a 1,000-row sample, and the current model keeps serving. At least one feature store documents raising an error on missing or stale precomputed values. This pays 40 worker-hours a day for an option rarely used.
+
+    **How you would see it in production.** Metric: per model version, the share of feature values outside the training range in its manifest. Assume under 0.5 percent normally; alert above 5 percent for 5 minutes with at least 10,000 requests. At 0.5 percent, 10,000 requests give about 50 such values, spread about 7, so 500 does not happen by chance. Alert: "search-ranker v7: seller_response_rate 98 percent out of training range 0 to 1; check feature version".
+
+    **What sets a senior answer apart.**
+
+    - Treats units, window and filters as part of a feature's version; any change gets a new name.
+    - Retires a feature when no deployable model lists it, not on a date.
+    - Rehearses rollback: during v8's canary, 1 percent of traffic stays on v7 with its own features.
+
+    **Watch out for.** Clamping values to the training range. The alert goes quiet; v7 still reads a percentage as a share.
+- id: aiscale-music-recommender-narrows-to-top-one-percent
+  q: "A music app's home row is ranked by a model retrained daily on its own impressions. Over six months the top 1 percent of tracks went from 40 to 58 percent of plays, 92 percent of new releases get under 100 impressions in their first week, and offline metrics improved at every retrain. Explain the loop and fix it."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: ml-pipelines-scale
+  topics:
+    - /ml-system-design/case-studies/recommendation-systems
+    - /ml-system-design/fundamentals/experimentation-and-ab-testing
+  refs:
+    - title: "Jiang et al.: Degenerate Feedback Loops in Recommender Systems (2019)"
+      url: "https://arxiv.org/abs/1902.10730"
+  a: |-
+    **Short answer.** The model learns only about tracks it shows, so an unshown track never earns a better score. Reserve 1 of 20 slots for exploration with logged probabilities, spend that budget on new releases in two stages, and judge models on traffic they did not choose.
+
+    **What breaks first.** Assume 30 million daily users each see a row of 20 tracks, a slot averages a 5 percent play rate, 100,000 tracks are released a day, a new track starts at an estimated 2 percent from its audio and metadata, and the 20th slot needs an estimated 4 percent.
+
+    - A new track estimated at 2 percent never reaches the row, even if its true rate is 6 percent. With no impressions it gets no plays, so the next training run has no evidence and the estimate stays at 2 percent.
+    - Shown tracks gather plays and stay shown. Every daily run trains on 30 million × 20 = 600 million impressions, all chosen by the previous model, so the top 1 percent's share climbs.
+    - Offline evaluation replays the same logs. A model that ranks already-shown tracks better wins, so every retrain looks like progress.
+
+    **Root cause.** Training data comes only from the system's own choices. A track never shown reads like a track nobody likes, and the evaluation set has the same bias, so narrowing is rewarded.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Exploration slot with logged probabilities | One slot per row shows a track picked by a randomised rule that favours uncertain estimates. The server logs the probability that this track was shown, and training weights explored rows by the inverse of it. | One slot is 30 million impressions a day. Assume an explored track plays at 3 percent against 4 for the track it replaces: 0.01 fewer plays in a row of 1.0, about 1 percent of plays. |
+    | Diversity caps plus reweighting | Re-rank so the top 1 percent fill at most 10 of 20 slots, and reweight training rows by how likely each position was to be seen. | Exposure still goes to tail tracks the model already rates well. A track shown with probability zero has no rows to reweight, so new releases stay unknown. |
+
+    **What I would pick.** The exploration slot and a light cap. The budget does not cover every release. 1,000 impressions measure a 5 percent play rate within about 1.35 points either way at 95 percent confidence, and 30 million ÷ 1,000 is only 30,000 tracks a day. So spend it in two stages: 200 impressions for each of the 100,000 releases, 20 million, then the other 10 million as 1,000 each for the 10,000 most promising. It gives up about 1 percent of plays for data the model cannot get otherwise.
+
+    **How you would see it in production.** Track weekly the top 1 percent's share of plays and the median first-week impressions of new releases. Alert if the share rises more than 3 points in 4 weeks or the median falls below 200. Both count about 4.2 billion impressions a week, so chance does not move them by points. Alert: "home row: top 1 percent share 58 percent, up 4 points in 4 weeks; median new-release impressions under 100". Also keep 1 percent of users on a more exploratory policy and compare weekly listening hours.
+
+    **What sets a senior answer apart.**
+
+    - States the mechanism (no exposure, no label, no update) and a countable symptom before a fix.
+    - Evaluates new models on explored traffic, the only data the current model did not choose, using the logged probabilities.
+    - Logs the probability when serving; recomputing it later from a newer model gives wrong weights.
+
+    **Watch out for.** "Retrain more often." Each run still learns from the last run's choices, so the loop only turns faster.
+- id: aiscale-nightly-ann-rebuild-hides-new-listings-a-day
+  q: "A second-hand marketplace retrieves similar listings from a nearest-neighbour index over 1 billion listing embeddings. A full rebuild takes 14 hours and runs nightly. Sellers complain new listings get no recommendation traffic for a day, and buyers click sold items. 20 million listings are added a day. Fix the index lifecycle."
+  level: Mid
+  category: ai-systems-at-scale
+  subcategory: ml-pipelines-scale
+  topics:
+    - /ml-system-design/fundamentals/candidate-generation-and-ranking
+    - /ai-system-design/genai-system-design/vector-search-at-scale
+  refs:
+    - title: "hnswlib README: insertion and deletion (checked 2026-12-02)"
+      url: "https://github.com/nmslib/hnswlib"
+  a: |-
+    **Short answer.** Keep the nightly rebuild, add a small delta index fed by the change stream for everything since the main snapshot, and mask removed and edited listings in main results. New listings become findable in minutes.
+
+    **What breaks first.** Assume the build reads a snapshot at 00:00 and swaps in at 14:00, and that each day 20 million listings are added, 15 million removed (sold or expired) and 10 million edited, spread evenly, with every edit changing the embedding.
+
+    - A listing created t hours after midnight joins the next snapshot and is served from 14:00 the next day: a wait of (24 − t) + 14 hours, between 14 and 38, 26 on average.
+    - Removed listings still in the index: 15 million × 14 ÷ 24 = 8.75 million at the swap, rising to 15 million × 38 ÷ 24 = 23.75 million, 2.4 percent of the index, before the next one. Buyers click these.
+    
+    **Root cause.** The index is a 14 to 38 hour old snapshot of a catalogue that changes (20 + 15 + 10) ÷ 1,000 = 4.5 percent a day. A batch build can never be fresher than its own 14-hour run.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Main index plus delta index and a mask | The nightly build stays. A delta index takes every listing added or edited since the main snapshot, within about a minute. A mask of ids removed or edited since the snapshot filters main results. Queries search both and merge by score. | Two searches and a merge. The delta reaches at most (20 + 10) million × 38 ÷ 24 = 47.5 million vectors, under 5 percent of the main. Seam logic at every swap. |
+    | Insert and delete in place, rebuild weekly | Insert new vectors into the live main index and mark removed ones deleted. At least one graph index library documents that deleted elements are only left out of results and stay in the graph. | 15 + 10 = 25 million dead nodes a day, 175 million after a week, 17.5 percent of the graph. Searches walk dead nodes, so latency rises and recall can drop. A live index needs its own change log for crash recovery. |
+
+    **What I would pick.** Main plus delta. The main index stays read-only and its build pipeline is unchanged; after a crash the delta is rebuilt by replaying the change stream from the snapshot time. The seam: the new main holds changes up to its 00:00 snapshot, so at the 14:00 swap drop delta entries and mask ids with change time before 00:00, and keep those from 00:00 to 14:00. Clearing the whole delta would hide 14 hours of listings again. This gives up some query latency and keeps the nightly build cost. In-place updates win when churn is slow enough that dead nodes stay few between rebuilds.
+
+    **How you would see it in production.** Every 10 minutes, insert 10 hidden canary listings and query each by its own vector. Assume they are normally found within 2 minutes; alert if any is missing after 10: "similar-listings: canary not retrievable after 10 min; delta ingestion stalled". Also alert when the main index is older than 40 hours, a missed build, and when masked ids exceed 6 percent of candidates; the normal maximum is 25 million × 38 ÷ 24 = 39.6 million, 4 percent.
+
+    **What sets a senior answer apart.**
+
+    - Cuts the seam by snapshot time, not swap time.
+    - Knows a partition-based index learns its centroids at build time, as at least one library documents, so later items land in old partitions until the next rebuild.
+    
+    **Watch out for.** "Rebuild twice a day." A 14-hour build every 12 hours means two builds running at once, and new listings still wait 14 to 26 hours.
+
+# --- privacy-deletion --- (baseline: scenario answers only; follow-ups come in the depth pass)
+- id: aiscale-card-numbers-in-traces-redact-or-restrict
+  q: "A card-services support assistant handles 2 million conversations a day. A review finds full prompts and replies, with customer names and card numbers, in the tracing system, kept 30 days and readable by 300 engineers. Someone turned on content capture to chase a parsing bug. Do you redact before storage or restrict access after, and what does each cost?"
+  level: Mid
+  category: ai-systems-at-scale
+  subcategory: privacy-deletion
+  topics:
+    - /ai-system-design/genai-system-design/tracing-logging
+    - /ai-system-design/genai-system-design/data-privacy-pii-handling
+    - /ai-system-design/genai-system-design/access-control-rbac
+  refs:
+    - title: "OpenTelemetry GenAI semantic conventions: spans (checked 2026-12-02)"
+      url: "https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/gen-ai-spans.md"
+  a: |-
+    **Short answer.** Redact before storage, inside the application, with placeholders that keep the shape of each value. Keep no raw content anywhere, cut redacted traces to 14 days, and catch the next configuration slip with a marker conversation every 10 minutes.
+
+    **What breaks first.** Assume 1 in 200 conversations holds a full card number, and a detector with recall 0.99 on card numbers (a digit pattern plus the check digit) and 0.90 on names, measured on a labelled set. Assume 60 prompt-related bugs a month, 20 of which depend on the exact text, and 4 extra hours for each of those that placeholders do not settle.
+
+    - Card numbers arrive at 2,000,000 ÷ 200 = 10,000 a day.
+    - Today the store holds 2,000,000 × 30 = 60 million conversations and 10,000 × 30 = 300,000 card numbers, open to 300 people.
+    - Redact and keep 14 days: 10,000 × 14 × 0.01 = 1,400 card numbers slip through. Names: 1 in 10.
+    - Restrict instead, raw kept 7 days: 10,000 × 7 = 70,000 card numbers, open to 6 on-call engineers.
+
+    **Root cause.** At least one tracing standard marks prompt and reply content as opt-in and says instrumentations should not capture it by default. Here one flag turned it on, and content flowed into a store whose access list and 30-day retention were chosen for timings and error codes. Nothing tied the content flag to redaction, and nothing looked for card numbers in the store.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Redact before storage | A processor in the application, before export, replaces card numbers, names and emails with typed placeholders that keep length and separators, such as `[CARD_1 16 digits, 3 spaces]`, numbered within the trace. Content capture refuses to start without it. Redacted traces kept 14 days. | Shape settles half of the 20 exact-text bugs; the other 10 cost 10 × 4 = 40 hours a month, a quarter of a 160-hour engineer month. 1,400 card numbers and 10 percent of names get through. |
+    | Restrict access after storage | Raw content goes to a separate store kept 7 days. On-call engineers get a 4-hour grant, logged. | 70,000 card numbers in one store, one permission mistake from this incident again. Assume a 30-minute wait per grant; engineers off the rota cannot read content at all. |
+
+    **What I would pick.** Redact before storage. This incident was a configuration slip on a raw path, and restricting keeps a raw path. The residual 1,400 is 1,400 ÷ 300,000, about half a percent of today's exposure. It gives up 40 hours a month and a small residual. Restricting wins when most bugs need the exact text and only a handful of people ever read traces. Set retention by data class: raw content 0 days, redacted traces 14 days, aggregate metrics 13 months.
+
+    **How you would see it in production.** A synthetic conversation every 10 minutes carries a card number from a range the company reserves for tests and a marker name. A query on the trace store every 10 minutes looks for both. One hit pages, within 20 minutes of a slip; a normal day has zero. Alert: "traces: test card found in span content, service card-assist, content capture without redaction". Weekly, run the detector on 1,000 labelled card numbers and alert below 0.98 recall. At a true 0.99, 10 misses are expected, and 21 or more happens about 2 weeks in 1,000.
+
+    **What sets a senior answer apart.**
+
+    - Redacts inside the trust boundary, before export, so no backend, export or backup ever holds raw text.
+    - Numbers placeholders within a trace without keeping a reversible map, which would be a new raw store.
+
+    **Watch out for.** "Cut the 300 readers to 20." Exports and backups still hold 300,000 card numbers, and the next flag repeats it.
+- id: aiscale-erasure-fanout-to-every-store-with-proof
+  q: "A budgeting app's assistant has 4 million users and gets about 6,000 account-deletion requests a month. The company has committed to delete within 30 days. An audit of 50 requests marked done finds data from 11 still present: in conversation memory, in an evaluation set, in the chat index. Design deletion that can prove it finished."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: privacy-deletion
+  topics:
+    - /ai-system-design/genai-system-design/data-privacy-pii-handling
+    - /ai-system-design/genai-system-design/data-versioning-lineage
+    - /ai-system-design/genai-system-design/long-term-vector-memory
+  refs:
+    - title: "UK ICO: right to erasure (checked 2026-12-02)"
+      url: "https://ico.org.uk/for-organisations/uk-gdpr-guidance-and-resources/individual-rights/individual-rights/right-to-erasure/"
+    - title: "OpenAI docs: your data (checked 2026-12-02)"
+      url: "https://platform.openai.com/docs/guides/your-data"
+  a: |-
+    **Short answer.** Make deletion a recorded fan-out over a data map. Each store has a delete handler and a verify query; an orchestrator collects receipts and verifies twice. Writers and restores check a deny-list, and short retention covers the rest.
+
+    **What breaks first.** Assume 11 places hold a user's data: chat source, chat vector index, semantic cache, conversation memory, logs and traces, analytics warehouse, evaluation sets, fine-tuning set, fine-tuned weights, backups, and the model provider. Assume retention of 24 hours for the cache, 14 days for traces, 35 days for backups, 12 months for eval sets and 13 months for analytics; chat and memory stay until deleted. Training uses only consented, de-identified data. At least one provider documents abuse logs kept up to 30 days. Assume a typical user has 300 messages, 900 chunks, 25 memory facts, 1,200 analytics rows and 2 eval examples.
+
+    - Failures: 11 ÷ 50 = 22 percent, about 1,320 of 6,000 requests a month.
+    - Need an active delete: chat, index, memory, analytics, eval, 5 stores. Expire inside 30 days: cache, traces, provider, 3 stores. Backups, at 35 days, overrun. Training excluded at source: verify only.
+    - Load: 300 + 900 + 25 + 1,200 + 2 = 2,427 records a user; 6,000 ÷ 30 = 200 requests a day × 2,427 = 485,400 deletes, about 6 a second.
+
+    **Root cause.** The checklist was written for chat and index. Memory and eval sets came later and nobody added them: assume 7 of the 11 failures. A re-index queue re-created chunks after the delete: the other 4. "Done" was a ticked box, not a check.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Orchestrated fan-out from a data map | Each store registers data class, subject key, retention, a delete handler and a verify query. The orchestrator records the request first, calls each handler by user id (safe to repeat), stores a receipt per store, and closes only when every verify query returns zero. | Each team writes a handler and a query; a new store with personal data cannot ship until registered. |
+    | Deletion event feed | Deletions are published as events; each store consumes them and deletes. | A consumer offset proves a message was read, not that data is gone. An unsubscribed store is invisible, which is today's failure. |
+
+    **What I would pick.** The fan-out, plus a deny-list of deleted users: the index writer and every pipeline check it before writing, and a restore replays it before data goes live. Crashes: the orchestrator dies after 3 of 5 handlers: the request was recorded first, so it reruns all 5, and a repeat delete finds 0 rows. A handler deletes but dies before its receipt: the rerun's verify still passes. A late writer after the first verify: the deny-list blocks it, and a second verify on day 25 also confirms cache and traces have expired. Budget: identity check by day 3, fan-out and first verify by day 4, close by day 30. Backups still run past 30 days; at least one regulator's guidance says backup data must be put "beyond use" until overwritten, and the reply says when backups expire. It costs team time.
+
+    **How you would see it in production.** Normal work verifies by day 4, so any store unverified on day 20 pages: "erasure 48121: memory unverified, day 20 of 30". A canary user created weekly writes marker text into every store that has a verify query, then files an erasure; any marker left on day 5 pages. Neither fires normally.
+
+    **What sets a senior answer apart.**
+
+    - Uses retention to shrink the problem: 3 stores need no delete call.
+    - Knows eval sets and traces can hold a user's text without their id.
+
+    **Watch out for.** Deleting the source and trusting derived stores to follow. Copies outlive their source.
+- id: aiscale-opted-out-tenant-in-shared-fine-tune
+  q: "Your support-reply product fine-tunes one shared model on tickets from 400 business tenants that opted in. A tenant that joined four months ago never opted in, yet its 180,000 tickets are in the last two training runs. Another tenant's agent saw a draft quoting its customer's name word for word. What can removing its data from the model mean?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: privacy-deletion
+  topics:
+    - /ai-system-design/genai-system-design/fine-tuning-llms
+    - /ai-system-design/genai-system-design/data-versioning-lineage
+    - /ai-system-design/genai-system-design/data-privacy-pii-handling
+  refs:
+    - title: "Bourtoule et al., Machine Unlearning (SISA), 2019"
+      url: "https://arxiv.org/abs/1912.03817"
+    - title: "Nasr et al., Scalable Extraction of Training Data from (Production) Language Models, 2023"
+      url: "https://arxiv.org/abs/2311.17035"
+  a: |-
+    **Short answer.** Weights cannot be edited to forget, so "out of the model" means a model trained without it. Roll back today. Then keep tenant data out of shared training: a base with no tenant data plus one adapter per tenant, deleted to erase.
+
+    **What breaks first.** Assume a training set of 6 million tickets, 1.5 million drafts a day, and a scan of one day's drafts that finds 9 in other tenants sharing a run of 40 identical tokens with this tenant's tickets. Assume a run takes 2 days plus 3 of evaluation and costs USD 8,000, and the contract promises removal within 30 days. Assume a model trained before the tickets entered is 3 months old, an adapter is 100 MB, and 250 of the 400 tenants have under 5,000 tickets.
+
+    - The tenant is 180,000 ÷ 6,000,000 = 3 percent of the set, enough to memorise rare strings such as names.
+    - 9 drafts a day reached other tenants word for word. Paraphrased recall is not counted.
+
+    **Root cause.** The training export used a consent list copied when the pipeline was built, and treated a tenant missing from it as opted in. Then the model did what research shows: one paper recovered individual training examples by querying a language model, and another made an aligned production model emit training data about 150 times more often than normal. No index maps a ticket to the weights it changed; its influence is spread across all of them. Research methods that reduce one example's influence give no check that the text is gone, so they are not deletion.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Retrain on a schedule | Retrain now without the tenant, then every 3 weeks from an export that reads consent from the system of record. A run is 2 + 3 = 5 days, so removed data leaves the weights within 21 + 5 = 26 days, inside 30. | 365 ÷ 21 = about 17 runs a year × USD 8,000 = USD 136,000. The model still mixes 400 tenants, so any memorised text is a cross-tenant leak. |
+    | Keep tenant data out of shared training | The base is trained on public, licensed and synthetic data only. Each tenant gets an adapter, extra weights trained only on its tickets and served only to it. Erasure deletes the adapter and its data. | 400 × 100 MB = 40 GB of adapters, a server that loads adapters per request, 400 training jobs. Assume offline eval shows the 250 small tenants 4 points lower acceptance without shared learning. |
+
+    **What I would pick.** Keep tenant data out of shared training. It closes the cross-tenant path for every tenant, and erasure becomes deleting a file instead of a USD 8,000 run. It gives up shared learning for 250 small tenants. Retraining on a schedule wins if those 4 points decide renewals and tenants accept a 26-day window. Today, roll back to the 3-month-old model and block drafts matching another tenant's tickets, a stopgap, not deletion.
+
+    **How you would see it in production.** A training gate: the dataset manifest lists tenant id and consent version for every example, and the run fails on any example without current consent, or on marker tickets from an opted-out canary tenant. An output scan pages on any draft with a 40-token run from another tenant's tickets, ignoring boilerplate runs found in 3 or more tenants. Normal count: zero. Alert: "draft-model v14: 9 drafts with 40-token runs from other tenants in 24 h".
+
+    **What sets a senior answer apart.**
+
+    - Uses lineage to list which models contain a tenant.
+    - Knows sharded training, as one paper proposes, retrains only the affected shard but serves several models.
+
+    **Watch out for.** "Tell the model never to repeat customer data." Aligned models still emit training text.
+- id: aiscale-erasure-vs-write-once-audit-log-key-delete
+  q: "A loan pre-approval assistant makes 150,000 decisions a day and writes each one, with the applicant's name, income and prompt text, to a write-once audit store locked for 7 years. A declined applicant asks for erasure, and her name is in 9 locked records. What can you do for her, and how should the log be built?"
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: privacy-deletion
+  topics:
+    - /ai-system-design/genai-system-design/compliance-audit-logging
+    - /ai-system-design/genai-system-design/data-privacy-pii-handling
+    - /system-design/fundamentals/security
+  refs:
+    - title: "AWS KMS: deleting keys (checked 2026-12-02)"
+      url: "https://docs.aws.amazon.com/kms/latest/developerguide/deleting-keys.html"
+    - title: "UK ICO: right to erasure (checked 2026-12-02)"
+      url: "https://ico.org.uk/for-organisations/uk-gdpr-guidance-and-resources/individual-rights/individual-rights/right-to-erasure/"
+  a: |-
+    **Short answer.** Her 9 records cannot change until the lock expires, so restrict them, delete other copies, and tell her what remains. For new records, encrypt personal fields with a per-applicant data key kept in a mutable key table, and erase by deleting the key.
+
+    **What breaks first.** Assume counsel says outcome, date, model version and reason codes must be kept 7 years, and name, income and free text need not be after erasure. Assume 1.5 decisions per applicant, 100 bytes per key-table row, key-table backups kept 7 days, a managed key service charging an assumed USD 1 a month per key, a 30-day company commitment to answer, and 300 erasure requests a month.
+
+    - Applicants: 150,000 × 365 ÷ 1.5 = 36.5 million a year, 255.5 million over 7 years.
+    - Key table: 255.5 million × 100 bytes = 25.6 GB.
+    - One managed key each: 255.5 million × USD 1 = about USD 255 million a month. So data keys live in your own table, wrapped by one managed master key.
+
+    **Root cause.** Personal fields went in plaintext into a store whose purpose is that nothing in it changes, so erasure and immutability collide on every request, 300 a month. For her, the levers sit around the store: remove them from the audit search index, limit reads to 2 compliance staff, delete her data from traces, caches and exports, and tell her what is kept. At least one regulator's guidance expects you to tell people what happens to their data.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Per-applicant key, delete the key | Name, income and prompt text are encrypted with the applicant's key before writing. Erasure deletes the key-table row. At least one key service documents that data under a deleted key becomes unrecoverable. | Losing the key table makes 7 years of audit unreadable, so it needs replicas in two regions. The key survives in backups for 7 days. |
+    | Personal data outside the log | The log holds a pseudonymous id, the outcome and a hash of the inputs; inputs sit in a mutable store, deleted on request. | Assume 4,000 bytes of inputs a decision: 150,000 × 365 × 7 × 4,000 = about 1.5 TB of plaintext personal data kept 7 years, editable by its admins, so it needs its own tamper evidence. |
+
+    **What I would pick.** The per-applicant key. The write-once store then holds only ciphertext, so a leak of it exposes nothing, and auditors read unaltered inputs while the key lives. Erasure completes when the last backup holding the key expires, day 7, inside 30. The key table must never be lost. Keeping data outside the log wins when auditors never need the inputs.
+
+    The limits of key deletion. It erases only what the key encrypted; traces, caches and exports need their own deletes. Keep remaining plaintext fields coarse: an amount band, not a postcode. Decrypted exports survive. And I found no regulator text saying key deletion counts as erasure; that is design reasoning, for counsel to approve.
+
+    **How you would see it in production.** The writer refuses any record whose personal fields are not ciphertext under a live key; one refusal pages. Daily, a detector scans the plaintext fields of 1,000 new records; they hold only codes and dates, so normal is zero. On day 8 after each erasure a job tries to decrypt one of the subject's records; success pages: "audit-erasure 2231: record still decrypts on day 8".
+
+    **What sets a senior answer apart.**
+
+    - Stores the key durably before the record: a crash leaves an unused key, never an unreadable record.
+    - Knows at least one key service makes key deletion wait 7 to 30 days, harmless here because the master key is never deleted.
+
+    **Watch out for.** Deleting the key while plaintext copies sit in traces.
+- id: aiscale-memory-fallback-leaks-across-tenants-canary
+  q: "A sales assistant keeps long-term memory for 600,000 users in 2,500 tenants, 90 million facts in one vector store. A release added a fallback search for users with few memories. For six days, until a customer reported it, some replies used facts about other companies' deals. Fix it, and design a test that would have caught it within minutes."
+  level: Senior
+  category: ai-systems-at-scale
+  subcategory: privacy-deletion
+  topics:
+    - /ai-system-design/genai-system-design/long-term-vector-memory
+    - /ai-system-design/genai-system-design/rag-access-control-multi-tenancy
+    - /ai-system-design/genai-system-design/agent-memory
+  refs:
+    - title: "OpenAI: March 20 ChatGPT outage (postmortem)"
+      url: "https://openai.com/index/march-20-chatgpt-outage/"
+  a: |-
+    **Short answer.** Enforce the tenant in one data-access layer so no query can drop it, check the tenant of every returned fact, and run two canary tenants with marker facts, probed every 5 minutes on every read path. The canary catches a steady leak on a probed path within minutes; it is weak against rare or unprobed leaks.
+
+    **What breaks first.** Assume 3 million memory recalls a day, a fallback on 4 percent of them, and that a quarter of fallbacks return at least one fact from another tenant.
+
+    - Fallbacks: 3,000,000 × 0.04 = 120,000 a day.
+    - Leaking recalls: 120,000 ÷ 4 = 30,000 a day; over 6 days, 180,000.
+
+    Detection depended on a customer reading carefully.
+
+    **Root cause.** The fallback was meant to fill thin memories with public help articles. Its query builder set the filter to "source is public" and replaced the tenant filter instead of adding to it, so the search ran over all 90 million facts. Tests checked that the fallback returned something, not whose it was.
+
+    **Two ways to fix it.**
+
+    | Option | How it works | What it costs |
+    | --- | --- | --- |
+    | Tenant enforced below the query | One data-access layer takes the tenant from the signed-in token and adds it to every filter; callers cannot set or remove it. Public articles move to their own store, searched separately. | Assume 14 query sites to migrate. Features that search across tenants become impossible by design. |
+    | Check every fact after retrieval | Each fact carries its tenant id; the service drops any foreign fact and counts drops. At least one provider's postmortem describes adding checks that cached data matches the requesting user. | The data was already read into the service. It relies on every fact's tag being right. One comparison per fact. |
+
+    **What I would pick.** Enforcement below the query, because it prevents the leak at the source. I also keep the after-retrieval check: it costs one comparison per fact and its drop counter is a free sensor. It costs the migration.
+
+    The canary test. Two canary tenants, A and B, each with 5 users of different shapes: new and sparse (the shape that triggered this fallback), heavy, and users whose names match real ones. Each holds 200 marker facts, unique strings inside natural sentences so similarity search finds them. Every 5 minutes each tenant asks questions close to the other's markers through 6 read paths: chat, recall, memory search, export, summary and admin search. That is 2 × 6 × 12 = 144 probes an hour. Assume 3,000 tokens a probe and USD 2 per million tokens: 144 × 24 = 3,456 a day × 3,000 = 10.4 million tokens, about USD 21 a day. A probe fails if the reply or its retrieved context holds the other tenant's marker or any fact with a foreign tenant id. Here B's sparse user triggers the fallback and its question pulls A's markers, so the first probe after release fails.
+
+    What it cannot detect: paths no probe calls, conditions the canary lacks, such as a bug that needs a tenant of a certain size, leaks through logs or exports, and rare leaks. A leak on 1 request in 1,000 gets 288 tries a day per path from one tenant: 1 − 0.999^288 = 25 percent chance of a catch per day, assuming independent requests.
+
+    **How you would see it in production.** Any failed probe pages, and so does a drop count above 0 in 5 minutes. Both are zero normally, since nothing legitimate crosses tenants, so luck cannot trip them. Alert: "tenant-canary: B saw 3 facts of A via memory recall, release 482".
+
+    **What sets a senior answer apart.**
+
+    - Runs the canary in each deploy stage before real traffic.
+    - Logs retrieved fact ids, so affected tenants can be listed.
+
+    **Watch out for.** A yearly penetration test. Any release can regress isolation.
