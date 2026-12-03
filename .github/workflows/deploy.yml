@@ -202,6 +202,16 @@ jobs:
           SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
         run: npm run cf:build -w web
 
+      # Cloudflare refuses Workers over 10 MB compressed; fail here, with the size, instead of at upload time
+      # (governance T-055). The dry run bundles exactly what `wrangler deploy` would upload, without credentials.
+      - name: Worker size budget
+        if: steps.creds.outputs.ready == 'true'
+        working-directory: apps/web
+        run: |
+          set -euo pipefail
+          npx wrangler deploy --dry-run --env "$WRANGLER_ENV" --outdir "$RUNNER_TEMP/worker-dry-run"
+          npm run --silent worker:size -- "$RUNNER_TEMP/worker-dry-run"
+
       # Copies the prerendered pages into the assets under cdn-cgi/_next_cache/ (static-assets cache). With
       # the Phase 5 R2 cache this same command uploads them to the bucket instead.
       - name: Populate the incremental cache

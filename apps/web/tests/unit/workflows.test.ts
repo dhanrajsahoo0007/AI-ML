@@ -370,6 +370,22 @@ describe("deploy: missing Cloudflare credentials fail when DEPLOY_REQUIRED is tr
   });
 });
 
+describe("the Worker size gate runs right after every OpenNext build (T-055)", () => {
+  it.each([
+    ["deploy.yml", "deploy"],
+    ["preview.yml", "build"],
+  ])("%s", (file, jobName) => {
+    const steps = load(file).jobs[jobName]!.steps!;
+    const build = steps.findIndex((s) => s.run?.includes("npm run cf:build -w web"));
+    const gate = steps.findIndex((s) => s.run?.includes("worker:size"));
+    expect(build).toBeGreaterThan(-1);
+    expect(gate).toBe(build + 1);
+    expect(steps[gate]!.run).toMatch(/wrangler deploy --dry-run --env "?\$?\w+"? --outdir/);
+    // A dry run needs no Cloudflare credentials.
+    expect(steps[gate]!.env?.CLOUDFLARE_API_TOKEN).toBeUndefined();
+  });
+});
+
 describe("ci-gate is the one required check", () => {
   const rulesets = path.resolve(dir, "../rulesets");
   type Ruleset = {
