@@ -8,4 +8,21 @@
 | `G-DOC-00` | docs | all | Register missing or invalid | registers |
 | G-DOC-01 | docs | all | Risk review overdue | risk-register.md |
 | G-DOC-02 | docs | all | Table and CHECKS disagree | this file |
+| G-IP-01 | any | all | See governance/README.md | registers |
+| G-IP-02 | any | all | See governance/README.md | registers |
+| G-IP-03 | any | all | See governance/README.md | registers |
+| G-IP-04 | any | all | See governance/README.md | registers |
+| G-IP-05 | any | all | See governance/README.md | registers |
+| G-IP-06 | any | all | See governance/README.md | registers |
+| G-CL-01 | any | all | See governance/README.md | registers |
+| G-PR-01 | any | all | See governance/README.md | registers |
+| G-PR-02 | any | all | See governance/README.md | registers |
+| G-PR-03 | any | all | See governance/README.md | registers |
+| G-PR-04 | any | all | See governance/README.md | registers |
+| G-SEC-01 | any | all | See governance/README.md | registers |
+| G-SEC-02 | any | all | See governance/README.md | registers |
+| G-SEC-03 | any | all | See governance/README.md | registers |
+| G-OPS-01 | any | all | See governance/README.md | registers |
+| G-OPS-02 | any | all | See governance/README.md | registers |
+| G-CAL-01 | any | all | See governance/README.md | registers |
 <!-- prettier-ignore-end -->
