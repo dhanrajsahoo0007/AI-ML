@@ -53,7 +53,7 @@ function hook(command: string, cwd: string, { env = {}, raw }: { env?: Record<st
     input,
     encoding: "utf8",
     cwd: plain,
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env },
+    env: { NODE_ENV: "test", PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...env },
   });
   return { code: result.status, stderr: result.stderr };
 }
