@@ -24,6 +24,24 @@ const PAGES = [
 
 const median = (level, option) => [level, { ...option, aggregationMethod: "median" }];
 
+// One page has its own total-blocking-time budget (owner decision, 2026-12-04; governance risk R-14). The
+// Transformer article lays out about 5,700 elements, most of them in 15 diagrams below the fold, and measures about
+// 218 ms on CI runners. Two attempts to cut that without removing content (content-visibility, per-diagram hydration
+// boundaries) made it worse. Every other page keeps 150 ms. Lower this again if the page is split or its diagram
+// markup is trimmed; do not add pages here without an owner decision.
+const HEAVY_DIAGRAM_PAGE = "/ai-system-design/genai-system-design/transformer-architecture";
+const TBT_BUDGET_MS = 150;
+const HEAVY_DIAGRAM_PAGE_TBT_BUDGET_MS = 250;
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const heavyPattern = `${escapeRegExp(HEAVY_DIAGRAM_PAGE)}$`;
+
+const assertionsWith = (tbtBudgetMs) => ({
+  "largest-contentful-paint": median("error", { maxNumericValue: 2000 }),
+  "total-blocking-time": median("error", { maxNumericValue: tbtBudgetMs }),
+  "cumulative-layout-shift": median("error", { maxNumericValue: 0.05 }),
+  "categories:performance": median("warn", { minScore: 0.95 }),
+});
+
 module.exports = {
   ci: {
     collect: {
@@ -39,12 +57,11 @@ module.exports = {
       },
     },
     assert: {
-      assertions: {
-        "largest-contentful-paint": median("error", { maxNumericValue: 2000 }),
-        "total-blocking-time": median("error", { maxNumericValue: 150 }),
-        "cumulative-layout-shift": median("error", { maxNumericValue: 0.05 }),
-        "categories:performance": median("warn", { minScore: 0.95 }),
-      },
+      // Each URL matches exactly one entry: the heavy diagram page, or everything else.
+      assertMatrix: [
+        { matchingUrlPattern: `^(?!.*${heavyPattern}).*$`, assertions: assertionsWith(TBT_BUDGET_MS) },
+        { matchingUrlPattern: heavyPattern, assertions: assertionsWith(HEAVY_DIAGRAM_PAGE_TBT_BUDGET_MS) },
+      ],
     },
     upload: {
       target: "filesystem",
