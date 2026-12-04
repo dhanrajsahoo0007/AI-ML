@@ -3330,7 +3330,7 @@
 
         **Watch out for.** A merged counter for redemptions too. Two regions each approving 8,000 of 10,000 leaves -6,000 with nothing to collect.
 
-# --- sharding-resharding --- (baseline: scenario answers only; follow-ups come in the depth pass)
+# --- sharding-resharding ---
 - id: scale-reshard-16-to-64-replay-never-catches-up
   q: "An order store holds 10 TB on 16 relational shards, placed by hash of customer id mod 16, and takes 50,000 writes a second. You are moving to 64 shards with no downtime. Twelve hours after the bulk copy finished, the new shards are further behind than when it ended. Why, and what is your cutover plan?"
   level: Senior
@@ -3346,37 +3346,124 @@
     - title: "Herding elephants: lessons learned from sharding Postgres at Notion"
       url: https://www.notion.com/blog/sharding-postgres-at-notion
   a: |-
-    **Short answer.** The applier is slower than the writes it chases, so the new shards never catch up. Batch it, in source order, well above peak write rate, then cut over each old shard in five steps, each with a way back.
+    **Short answer.** The applier is slower than the writes it chases, so it never catches up. Batch it, in source order, well above peak write rate, then cut over each old shard in five steps, each with a way back.
 
-    **What breaks first.** Assume even writes, a bulk copy throttled to 50 MB/s per old shard, an applier doing one change per commit at 2,000 a second, 24 hours of change log kept, and peaks at twice the average. Under mod 64, old shard i splits into children i, i + 16, i + 32 and i + 48; the old host keeps child i, so three quarters moves.
+    **What breaks first.** Assume even writes, a bulk copy throttled to 50 MB/s of reads per old shard, an applier that starts when the copy ends at one change per commit, 2,000 a second, 24 hours of change log kept, and peaks at twice the average. Under mod 64, old shard i splits into children i, i + 16, i + 32 and i + 48; the old host keeps child i, so three quarters moves. Moving rows are mixed through the shard, so the copy reads it all.
 
     - Per old shard: 10 TB ÷ 16 = 625 GB, 469 GB moving. Writes: 50,000 ÷ 16 = 3,125 a second, 2,344 to moving rows.
-    - Copy: 469,000 MB ÷ 50 MB/s ≈ 9,400 s, 2.6 hours. Changes queued meanwhile: 2,344 × 9,400 ≈ 22 M.
-    - Replay: backlog grows 2,344 − 2,000 = 344 a second. Twelve hours later: 22 M + 344 × 43,200 ≈ 36.9 M changes, 4.4 hours behind, against 2.6 at copy end.
-    - The gap grows 344 ÷ 2,344 = 0.15 s a second: in about 6 days the log it needs is purged and the copy restarts.
+    - Copy: 625,000 MB ÷ 50 MB/s = 12,500 s, 3.5 hours. Queued meanwhile: 2,344 × 12,500 ≈ 29.3 M.
+    - Replay: backlog grows 2,344 − 2,000 = 344 a second. Twelve hours later: 29.3 M + 344 × 43,200 ≈ 44 M, 5.2 hours behind against 3.5 at copy end.
+    - Lag grows 344 ÷ 2,344 = 0.15 s a second: in about 5.3 more days the needed log is purged and the copy restarts.
 
-    **Root cause.** Catch-up converges only when apply rate exceeds arrival rate. A copy slower than new writes never finishes, and nothing errors: lag just rises.
+    **Root cause.** Catch-up converges only when apply rate exceeds arrival rate. Below it, nothing errors: lag just rises.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Batched ordered apply | 500 changes per commit, source order. Assume 8,000 a second: drains in 22 M ÷ (8,000 − 2,344) ≈ 65 min. | One stream: only 1.7 times the 4,688 a second peak; one bad change stalls all. |
-    | Parallel lanes | 8 lanes by primary key hash, each row in order. Assume 16,000 a second: drains in about 27 min. | A source transaction lands piecemeal, so children are inconsistent until lag is zero; 8 restart positions. |
+    | Batched ordered apply | 500 changes per commit, source order. Assume 8,000 a second: today's 44 M drain in 44 M ÷ (8,000 − 2,344) ≈ 130 min. | One stream: only 1.7 times the 4,688 a second peak; one bad change stalls all. |
+    | Parallel lanes | 8 lanes by primary key hash, each row in order. Assume 16,000 a second: drains in about 54 min. | Transactions land piecemeal until lag is zero; 8 restart positions. |
 
-    **What I would pick.** Batched: one restart position, transaction order kept, 8,000 ÷ 2,344 = 3.4 times the average. Use lanes if peak margin drops under 1.5. Then per old shard:
+    **What I would pick.** Batched: one restart position, transaction order kept, 8,000 ÷ 2,344 = 3.4 times the average. Use lanes if peak margin drops under 1.5. Per old shard:
 
-    1. Copy from a recorded log position, replay to under 1 s lag. Back: drop children.
-    2. Verify. Checksum each 100,000-row key range on both sides; re-check a mismatch after replay passes the parent's position. Row counts catch missing rows, a hash over all columns stale ones. Cost: reading 469 GB per side, 2.6 hours. Mirror 1 % of reads to the children and compare, to catch routing bugs. Back: drop children.
+    1. Copy in 100,000-row chunks, each in its own short snapshot. Replay from the copy's start position as row images (upsert or delete by key), so a change a chunk already holds is harmless. Back: drop children.
+    2. Verify per parent key range at one log position: a count and an all-column hash per child catch missing and stale rows. Cost: the parent's 625 GB again, 3.5 hours. Mirror 1 % of reads to catch routing bugs. Back: drop children.
     3. Flip replica reads, already lag-tolerant. Back: route them home.
-    4. Flip writes and primary reads: routers hold moving-range requests (at most 2 s), parent goes read-only for them, lag hits zero, routing version goes up, a reverse stream to the parent starts. Back: route writes to the parent, kept current by that stream.
+    4. Flip writes and primary reads: routers hold the range (at most 2 s), parent goes read-only for it, forward lag hits zero, a reverse stream starts from each child's recorded position, then the routing version rises. Back: hold, fence the children, reopen the parent once the reverse stream passes their fenced positions.
     5. After 7 quiet days, stop the reverse stream and delete moved rows in batches. No way back.
 
-    **How you would see it in production.** Per stream, replay phase only: backlog and apply against incoming rate. Page when backlog grew in each of three 10-minute windows with the applier at maximum: "reshard shard-07: apply 2,000/s, incoming 2,344/s, will not converge, log purge in 6 days".
+    **How you would see it in production.** Page when a stream's replay backlog grew in each of three 10-minute windows with the applier at maximum: "reshard shard-07: apply 2,000/s, incoming 2,344/s, will not converge, log purge in 5.8 days".
 
-    **What sets a senior answer apart.** Compares rates at the peak before starting. Prefers 4,096 fixed logical partitions of 2.4 GB mapped by a table: same cost now (partition p lies in old shard p mod 16), and later each moves alone to any host. A ring with virtual nodes also grows by any count, but its token ranges are not units to checksum and flip singly.
+    **What sets a senior answer apart.** Prefers 4,096 fixed logical partitions of 2.4 GB mapped by a table: same cost now (partition p lies in old shard p mod 16), and later each moves alone to any host. A ring with virtual nodes also grows by any count, but each join cuts new token boundaries across many hosts, so the unit you verify and flip keeps changing.
 
     **Watch out for.** Flipping writes before reads, or deleting parent rows at the flip. Both discard the only cheap rollback.
+  followUps:
+    # probe: bottleneck
+    - q: "The parent shard keeps serving 3,125 writes a second during the move. What do the 50 MB/s copy and the checksum pass cost it, and how do you pick the throttle?"
+      level: Senior
+      topics: [/system-design/patterns/online-migrations, /system-design/patterns/back-pressure]
+      a: |-
+        **Short answer.** Little, if both read from the parent's replica: the primary only feeds the log reader. Pick a throttle above a floor set by the 24 hour log and below half the replica's spare read, and let the copy back off.
+
+        **Why.** Assume the replica reads 400 MB/s, its lag-tolerant reads use 150 MB/s at peak, and rows are 1 KB.
+
+        - Replica: 400 − 150 = 250 MB/s spare; copy and checksum, each at 50 MB/s, use 20 %.
+        - Primary: one log reader, 3,125 × 1 KB ≈ 3 MB/s.
+        - Floor: the applier first needs the copy's start position when the copy ends, 625,000 ÷ r seconds later at r MB/s, and lag only falls after. That must stay under 86,400 s: r above 7.2 MB/s; keep 15 MB/s for margin.
+        - Ceiling: half the spare, 125 MB/s.
+        - 50 MB/s: a 3.5 hour copy, 29.3 M queued, drained at 8,000 − 2,344 = 5,656 a second in 86 minutes.
+        - Pause while replica lag passes 5 s or read p99 rises 20 %.
+
+        **Watch out for.** Copying from the primary because 50 MB/s looks small. Assume a 128 GB cache of hot orders: a 625 GB scan evicts them unless the engine shields its cache, so p99 rises while disk MB/s looks calm.
+    # probe: failure
+    - q: "Thirty seconds after you flip writes for old shard 7, child 39's disk fills and it refuses writes, though it still serves reads. Walk through the rollback minute by minute."
+      level: Senior
+      topics: [/system-design/patterns/online-migrations]
+      a: |-
+        **Short answer.** Roll back child 39's range alone: hold it, fence child 39, let the reverse stream pass the fence, then reopen the range on the parent. Nothing committed is lost.
+
+        **Why.** Assume a rule: over 5 % write errors for 30 s on a newly flipped child. Child 39 takes 3,125 ÷ 4 ≈ 781 writes a second; healthy children show almost no errors, so it never trips by chance. The fence, making child 39 read-only, needs no free disk.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0:30 | Child 39 full | 1 customer in 64 fails |
+        | 1:00 | Rule trips; routers hold the range | Orders wait |
+        | 1:01 | Child 39 fenced; position recorded | Orders wait |
+        | 1:02 | Reverse stream passes it; version up, parent reopened | Orders work |
+
+        From 0:30, 781 × 30 ≈ 23,000 writes fail; about 1,600 are then held up to 2 s and succeed on the parent. A write that timed out may have committed, so the app reads before retrying.
+
+        **Watch out for.** Draining before fencing. Until child 39 refuses writes its last commit is not fixed: a stale router's late order can land after the stream passed and vanish.
+    # probe: correctness
+    - q: "Range checksums compare chunks of 100,000 rows while writes continue. How do you avoid false mismatches, and what bad data would the checksums still miss that mirrored reads catch?"
+      level: Senior
+      topics: [/system-design/patterns/online-migrations]
+      a: |-
+        **Short answer.** Read both sides at the same log position. Per chunk, open a snapshot on the parent's replica and note its position P, let the shard's applier run to exactly P and pause, open a snapshot on each child, resume. Any difference is then real. Checksums still pass data stored right but read wrong.
+
+        **Why.** Assume 1 KB rows: a chunk is 100 MB, read in 2 s at 50 MB/s; the parent's 625 GB is 6,250 chunks.
+
+        - A chunk mixes four children's rows: compute a count and hash per moving child and compare each with that child's same key range.
+        - The applier pauses only while the snapshots open; it can stop at P because it applies in source order.
+        - Hash every column in key order: a missing row changes the count, a stale one the hash.
+        - One snapshot for the whole 3.5 hours would pin about 3,125 × 12,500 ≈ 39 M old row versions.
+        - Missed: a child with a case-insensitive collation, so an email lookup returns two customers; a router that hashes ids differently and asks the wrong child; a missing index, seen only as latency. Mirrored reads compare results and latency.
+
+        **Watch out for.** Letting the child compute values such as default timestamps: apply row images, not statements.
+    # probe: tradeoff
+    - q: "Why not clone each old shard to three new hosts with the database's own replication, promote them, and delete the rows each one does not own?"
+      level: Senior
+      topics: [/system-design/databases/single-leader-replication, /system-design/patterns/online-migrations]
+      a: |-
+        **Short answer.** Cloning removes the applier problem: the database's own replication keeps each clone current. Here it loses: four times the data written, 469 GB to delete on each new host, a checksum after the deletes, and still a logical reverse stream for rollback.
+
+        **Why.** Assume a clone copies at 200 MB/s per new host, replication keeps up as for today's replicas, and batched deletes remove 20,000 rows of 1 KB a second.
+
+        - Copy: 3 new hosts each take all 625 GB in 3,125 s, 52 minutes: 1,875 GB written against 469 GB.
+        - Cleanup: 469 M unowned rows per host ÷ 20,000 = 23,450 s, 6.5 hours of deletes on a live primary. Until then queries need an ownership filter.
+        - Rollback: a promoted clone is no replica; going back still needs the reverse stream.
+        - Verification: the copy is exact, but a delete filter that disagrees with the router removes owned rows. Afterwards compare each child's per-range counts and hashes with the parent's at one log position: the same 3.5 hour read the logical copy needs.
+
+        Cloning wins when no batched applier beats the peak, or when a shard splits in two and each clone deletes only half.
+
+        **Watch out for.** Comparing copy times only: the deletes load live primaries, the logical copy only a replica.
+    # probe: operations
+    - q: "You have 16 old shards to split. How many do you run at once, and how long does the whole reshard take?"
+      level: Senior
+      topics: [/system-design/patterns/online-migrations]
+      a: |-
+        **Short answer.** One shard first, then 3, then the last 12, each wave soaking a day on flipped replica reads and a day on flipped writes. Moves take about 7 days; cleanup ends 7 quiet days later, about 2 weeks in all.
+
+        **Why.** Assume the batched applier, a day of soak after each flip, write flips 10 minutes apart, and deletes at 20,000 rows a second.
+
+        - Per shard before the read flip: copy 3.5 hours, drain 29.3 M ÷ 5,656 a second = 1.4 hours, checksums 3.5 hours: 8.4 hours.
+        - A wave: 8.4 + 24 + 24 ≈ 56 hours; three waves about 169 hours, plus 2 hours of spaced flips in wave three: 7.1 days.
+        - Sizes: a bug only live traffic shows reaches 1 customer in 16 in wave one, 4 in 16 by wave two.
+        - Load: a new host receives 50 MB/s × 3/4 ÷ 3 = 12.5 MB/s; 12 at once share only on-call attention.
+        - Spaced flips: each holds writes up to 2 s, so a bad flip shows before the next.
+        - Cleanup: 469 M rows per old shard ÷ 20,000 = 6.5 hours of deletes.
+
+        **Watch out for.** Starting the next wave's copies before the soak ends. A fault found in soak then needs fixing on more shards.
 - id: scale-stale-router-writes-to-old-owner
   q: "A mobile wallet keeps balances in 4,096 logical partitions on 32 database hosts. 300 API servers route with a copy of the partition map they re-read every 10 seconds. Overnight, 8 hosts were added and about 820 partitions moved. Next morning about 8,000 payments are missing from balances. Explain it and fix the design."
   level: Senior
@@ -3390,39 +3477,106 @@
     - title: "MongoDB: mongos query router"
       url: https://www.mongodb.com/docs/manual/core/sharded-cluster-query-router/
   a: |-
-    **Short answer.** Servers that had not re-read the map kept writing to the old host, which kept the partition for rollback and accepted everything. Let hosts enforce ownership: fence the old host before the map changes, and send every write with the partition's epoch (a number raised on each move). A stale server gets "not owner", re-reads and retries.
+    **Short answer.** Servers with a stale map kept writing to the old host, which kept the partition for rollback and accepted everything. Make hosts enforce ownership: fence the old host before the map changes, and send every write with the partition's epoch (a number raised on each move); a stale server gets "not owner" and re-reads.
 
-    **What breaks first.** Assume 8,000 writes a second at night, spread evenly, so 8,000 ÷ 4,096 ≈ 1.95 per partition a second. Each server re-reads at a random point in its 10 s cycle. The mover copies, catches up to zero lag, flips the map and stops its stream; the old host keeps its copy a week, unchecked.
+    **What breaks first.** Assume 8,000 writes a second at night, spread evenly, so 8,000 ÷ 4,096 ≈ 1.95 per partition a second. Each server re-reads at a random point in its 10 s cycle. The mover copies, catches up, flips the map and stops its stream; the old host keeps its copy a week, unchecked.
 
     - Moves: 32 to 40 hosts moves 4,096 × 8 ÷ 40 ≈ 819 partitions.
-    - After a flip, servers learn within 0 to 10 s, 5 s on average, so each partition's writes go to the old host for about 5 s: 1.95 × 5 ≈ 9.8 per move.
+    - Servers learn of a flip within 0 to 10 s, 5 s on average: 1.95 × 5 ≈ 9.8 writes per move reach the old host.
     - 819 × 9.8 ≈ 8,000 writes exist only on old hosts. Nothing copies them: the stream stopped at the flip.
 
-    A lost debit is spending the balance still shows; a lost top-up is customer money gone.
+    Lost debits overstate balances; lost top-ups lose customer money.
 
-    **Root cause.** The map in the coordination store is the source of truth, but nothing enforces it. Each server's copy is up to 10 s old, and the old host answers anything. Fresher copies narrow the window, never close it: a server whose re-read fails can be minutes behind.
+    **Root cause.** The map in the coordination store is the source of truth, but nothing enforces it: each server's copy is up to 10 s old, or minutes if its re-read fails, and the old host answers anything.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Push the map, wait for every acknowledgement | All 300 servers must confirm the new version before the new host goes live. | One cut-off server blocks every move. Correct only if the writer list is complete; batch jobs are often missing. |
-    | Ownership epoch checked by the host | The map stores owner and epoch per partition. Each write carries the router's epoch; a host accepts only partitions it owns at that epoch. | A check on every request, a short write pause per move, one extra round trip for stale servers. |
+    | Push the map, wait for every acknowledgement | All 300 servers confirm the new version before the new host goes live. | One cut-off server blocks every move; batch jobs missing from the writer list break it. |
+    | Ownership epoch checked by the host | The map stores owner and epoch per partition; a host accepts a write only for a partition it owns at the write's epoch. | A check per request, a write pause per move, a retry for stale servers. |
 
-    **What I would pick.** The epoch check: it holds for any client, even unlisted ones. Keep push updates so rejections stay rare. A move becomes:
+    **What I would pick.** The epoch check: it holds for any client, even unlisted ones. Reads that decide, such as a debit's balance check, run inside its epoch-checked transaction. A move, run by a controller holding a term (a number raised at each election):
 
-    1. The old host fences the partition in its own durable metadata and refuses writes as "moving, retry".
+    1. Log the intent; the old host fences the partition in its durable metadata, answering "moving, retry".
     2. Wait until the new host applies the old host's last change; at 1.95 writes a second, under 1 s.
-    3. Compare-and-set the map from old host, epoch 7, to new host, epoch 8. If the set fails, unfence and abort.
-    4. The new host accepts epoch 8; the old host answers "not owner, epoch 8".
+    3. Compare-and-set the map from old host, epoch 7, to new host, epoch 8, under the controller's term. If the set fails, read the map: unfence only if it still names the old host at epoch 7; if it names the new host at epoch 8, finish; otherwise leave the fence.
+    4. Tell the new host epoch 8; until then it answers "moving, retry". The old host answers "not owner, epoch 8".
 
-    Crash points: if the controller dies between steps 1 and 3, the partition refuses writes until it resumes from its log or unfences (the rollback). After step 3 the old host is already fenced, whenever it learns the map. A later rollback is a move to epoch 9, fencing the new host first.
+    Walk a failed set: the first set landed, its reply lost. The retry fails and the map shows epoch 8, so the fence stays; unfencing would let both hosts take writes, last night caused by the protocol. A replacement controller resumes from the log by the same rule. A later rollback is a move to epoch 9, fencing the new host first.
 
-    **How you would see it in production.** After every move, audit the old host: rows for that partition committed after its fence must be zero; page on any, naming partition and count. Also page when one server keeps getting "not owner" for the same partition for over 60 s: it cannot refresh its map. A normal move gives about 10 rejections, cleared within 10 s.
+    **How you would see it in production.** After every move, audit the old host for rows of that partition committed after its fence; page on any, naming partition and count. It should never fire; it catches fence bugs. Also page when a server gets "not owner" for one partition for over 60 s: its map is stuck. A normal move gives about 10 rejections, cleared within 10 s.
 
-    **What sets a senior answer apart.** Fences where the data is, not in the router. Repairs the 8,000 writes from the old hosts' logs by transaction id, inserting the missing ones and recomputing balances, then reviews payments approved against stale balances.
+    **What sets a senior answer apart.** Fences where the data is, not in the router. Repairs the 8,000 writes from the old hosts' logs by transaction id, then reviews payments approved against stale balances.
 
-    **Watch out for.** Cutting the re-read to 1 s and calling it fixed. Writes to old owners drop tenfold, to about 800 a night, and are still lost.
+    **Watch out for.** Cutting the re-read to 1 s: orphan writes drop tenfold, to about 800 a night, and are still lost.
+  followUps:
+    # probe: bottleneck
+    - q: "Moves now run 200 partitions at a time, and the map is pushed to all 300 servers on every change. What load does one batch put on the coordination store, and how do you keep it small?"
+      level: Senior
+      topics: [/system-design/patterns/service-discovery-and-coordination]
+      a: |-
+        **Short answer.** If each flip is its own map version and every push makes each server fetch the whole map, one batch reads about 7.9 GB from the store in 10 seconds. Push only the version, fetch changed entries, keep one fetch in flight per server, and let "not owner" carry the new owner.
+
+        **Why.** Assume 32 B per entry, so the map is 4,096 × 32 B ≈ 131 KB; the 200 flips land within 10 s; the store serves 100 MB/s of reads.
+
+        - Naive: 200 versions × 300 servers = 60,000 fetches × 131 KB ≈ 7.9 GB, 790 MB/s, about 8 times the store's limit.
+        - Deltas: each server fetches, at most once a second, the entries changed since its version: 300 × 10 = 3,000 fetches of about 20 entries, 640 B, about 2 MB per batch.
+        - Hints: the old host answers "not owner, epoch 8, host 35", so a stale server fixes that entry alone. A wrong hint costs one more rejection, never a misplaced write: the new host checks the epoch.
+        - The 10 s re-read, today 30 full fetches a second, 3.9 MB/s, becomes a delta too.
+
+        **Watch out for.** Spreading load by delaying pushes several seconds. Writes stay correct, but every stale second adds retried writes.
+    # probe: failure
+    - q: "The move controller crashes after fencing partition 1,733 on the old host but before the map flip. What does a user see, second by second, and how does it recover?"
+      level: Senior
+      topics: [/system-design/patterns/leader-election, /system-design/patterns/service-discovery-and-coordination]
+      a: |-
+        **Short answer.** Payments on that partition spin about 16 s, until a standby finishes the move. Against the old controller waking and unfencing, every fence and unfence carries the controller's term, and a host obeys only if the coordination store shows that term current and, to unfence, the map still naming it at epoch 7.
+
+        **Why.** Assume a 15 s leader lease, the move log in the store, and apps retrying for 30 s. At 1.95 writes a second, 31 payments wait.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 s | Fenced under term 1; controller pauses | 1 partition in 4,096 spins |
+        | 15 s | Standby wins term 2, reads the log, re-fences | Spinner |
+        | 16 s | Map set to epoch 8 | Payments go through |
+        | 40 s | Old controller wakes: "unfence", term 1 | Refused: store says term 2 |
+
+        Even a host the standby never contacted refuses: it asks the store, not its memory. Commands for one partition run in turn, so an unfence checked just before term 2 lands before the standby's re-fence, which precedes the flip.
+
+        **Watch out for.** A host that unfences itself on a timer: only the current term ends a fence.
+    # probe: correctness
+    - q: "How do you repair the 8,000 writes that reached only the old hosts, given that the new hosts have since taken later writes for the same wallets?"
+      level: Senior
+      topics: [/system-design/patterns/ledgers-and-reconciliation, /system-design/patterns/idempotency]
+      a: |-
+        **Short answer.** Ship the fence first. Then replay each old host's log from where its stream stopped: insert each ledger entry whose id the new host lacks, and recompute balances from the ledger.
+
+        **Why.** Assume each change is an immutable ledger entry (payment, settlement, reversal) keyed by transaction id plus entry type, balances are sums of entries, and old hosts keep logs a week.
+
+        - Find: about 8,000 entries old hosts took for moved partitions after streams stopped.
+        - Insert with original id and time: a rerun is a no-op, and entries both hosts hold need no merge.
+        - Recompute each touched balance from entries in the same transaction; adding to the balance would double on a rerun.
+        - Reversed since: a reversal is an entry citing the original id. If the new host holds one for an orphan, insert the orphan; the two net to zero. If it was refused as "not found", insert the payment but hold the wallet for review rather than charge a cancelled payment.
+        - Withdrawals already sent to a bank get a repair flag so payout and notifications skip them.
+        - Overspend: a wallet that goes below zero when replayed in time order is held for review.
+
+        **Watch out for.** Repairing before the fence ships: the next move makes new orphans while you count.
+    # probe: tradeoff
+    - q: "During a move batch, an old host stops answering the controller but may still serve some API servers. Would you wait to fence it, or move its partitions anyway? What does each cost?"
+      level: Senior
+      topics: [/system-design/patterns/distributed-time-and-clocks, /system-design/patterns/concurrency-and-locking]
+      a: |-
+        **Short answer.** Wait by default: an unreachable host cannot be fenced, and the map binds only hosts that read it. Move anyway only when each write needs something the controller can still fence: a synchronous replica's acknowledgement.
+
+        **Why.** Assume the host owns 4,096 ÷ 40 ≈ 102 partitions, each with a replica that must acknowledge every write, with no asynchronous fallback.
+
+        - Wait: the batch skips those 102; servers that cannot reach the host fail on 1 partition in 40. Nothing is lost.
+        - Move: the controller fences each replica by epoch, promotes it and sets the map to epoch 8. The replica already holds every acknowledged write. Assume a 5 s write pause per partition, about 10 payments, against under 1 s planned.
+        - Late writes: the old host still commits a write locally but never gets the fenced replica's acknowledgement, so the client gets a timeout, never "paid". When the host returns, discard its post-fence entries; any retry reached the new owner under the same transaction id.
+        - A lease the host renews is no fence alone: a host can check it, pause, then commit late, and a slow timer stretches it.
+
+        **Watch out for.** Changing only the map: servers that still reach the old host write at epoch 7, and it accepts, unaware of epoch 8.
 - id: scale-change-live-shard-key-comment-threads
   q: "A help-desk product stores 3 billion ticket comments, 6 TB, on 32 shards keyed by hash of comment id. Opening a ticket reads all its comments, 4,000 times a second, so every open asks all 32 shards and p99 keeps rising. You must change the shard key to ticket id while the product stays up. How?"
   level: Senior
@@ -3436,38 +3590,101 @@
     - title: "MongoDB: Reshard a collection"
       url: https://www.mongodb.com/docs/manual/core/sharding-reshard-a-collection/
   a: |-
-    **Short answer.** Build a layout keyed by ticket id on new hosts, fed by change capture from all 32 old shards. Verify, then flip reads and writes one ticket-id range at a time, with a reverse stream re-keying rows to their old shards. New comment ids carry the ticket's shard; old ids use a write-once map.
+    **Short answer.** Build a ticket-id layout on new hosts, fed by change capture from all 32 old shards. Verify, then flip reads and writes one range at a time, with a reverse stream re-keying rows back. New comment ids carry the ticket's logical partition; old ids use a write-once map.
 
-    **What breaks first.** Assume 6,000 comment writes a second, per-shard query p99 25 ms with shards independent, a copy throttled to 50 MB/s per old shard, and 16 B per old-id map entry.
+    **What breaks first.** Assume 600 comment writes a second at peak, edits included (3 B in the product's 3 years is 32 new a second), per-shard query p99 25 ms with shards independent, stream lag under 2 s, a copy throttled to 50 MB/s per old shard, and 16 B per old-id map entry.
 
     - Fan-out: 4,000 opens × 32 = 128,000 shard queries a second.
-    - Tail: an open waits for the slowest of 32. The chance at least one is over 25 ms is 1 − 0.99^32 ≈ 27.5 %, against 1 % for a one-shard read.
-    - Moving: 6 TB ÷ 32 = 187.5 GB per old shard, copied in 187,500 MB ÷ 50 MB/s = 3,750 s, about an hour, in parallel. Storage is 12 TB until cleanup; each comment 6 TB ÷ 3 B = 2 KB.
+    - Tail: 1 − 0.99^32 ≈ 27.5 % of opens see a shard over 25 ms, against 1 % for a one-shard read.
+    - Moving: 6 TB ÷ 32 = 187.5 GB per old shard, copied in 187,500 MB ÷ 50 MB/s = 3,750 s, about an hour. Each comment is 6 TB ÷ 3 B = 2 KB.
 
-    **Root cause.** The key spreads inserts, but splits threads. A live key change is harder than a split: every row moves, each new shard gets changes from every old shard (so no per-old-shard flip), and lookups by comment id lose their shard.
+    **Root cause.** The key spreads inserts but splits threads. Changing it is harder than a split: every row moves, each new shard takes changes from all 32 old ones, and comment-id lookups lose their shard.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Re-key the table | Copy plus change capture into a ticket-id layout; flip by range; reverse stream re-keyed back. | 6 TB moved, storage doubled for weeks, a 48 GB old-id map (3 B × 16 B), and a reverse stream that is itself a reshard. |
-    | Keep the key, add a thread view | A view keyed by ticket id, fed asynchronously by change capture. | 6 TB more for good; 2 × 6,000 = 12,000 writes a second. Assume view lag p99 2 s: an author's refresh can lose their new comment unless the client merges it. |
+    | Re-key the table | Copy and change capture into a ticket-id layout; flip by range; re-keyed reverse stream. | 6 TB moved, storage doubled for weeks, a 48 GB old-id map (3 B × 16 B), a reverse stream that is itself a reshard. |
+    | Keep the key, add a thread view | A ticket-id view fed by change capture. | 6 TB more for good; 2 × 600 = 1,200 writes a second; with lag, an author's refresh can miss their new comment. |
 
-    **What I would pick.** Re-key: thread opens are most reads (assume 80 %), so the view would become the main copy while the old layout still costs disk and writes. The view wins when the second pattern is a minority.
+    **What I would pick.** Re-key: opens are most reads (assume 80 %), so a view would become the main copy anyway. It wins when the second pattern is a minority.
 
-    1. Co-located tables (attachments, reactions) get a backfilled ticket id column. Back: drop it.
-    2. Copy and stream all 32 sources; a row lives on one old shard, so its changes stay ordered. Back: drop the new hosts.
-    3. Verify each range by checksums and by mirroring 1 % of opens. Back: drop.
-    4. Flip reads and writes per range together, so nobody reads behind their own write: pause the range about 2 s, wait for zero lag on all 32 streams, switch, and start a reverse stream sending each row to its old shard by hash of comment id. Back: flip the range home; the old layout is current.
+    1. Attachments and reactions get a backfilled ticket id. Back: drop it.
+    2. Copy and stream all 32 sources; each row's changes come from one old shard, in order. Back: drop the new hosts.
+    3. Verify each range in chunks: snapshot all 32 source replicas, noting positions, run each applier to its position and pause, snapshot the target, resume. Compare counts and a sum of row hashes, as 32 sources share no order. Each old shard reads its 187.5 GB once, by ticket id index. Back: drop.
+    4. Flip reads and writes per range together: pause it about 2 s, wait for zero lag on all 32 streams, start the reverse stream from the target's recorded position, switch. Back: hold, fence the range on the new host, flip home once the reverse stream passes the fence.
     5. Two weeks later, stop reverse streams and drop the old layout.
 
-    New ids go straight to their shard. Old ids use the map, built once; an old id never changes ticket, so it is never stale.
+    **How you would see it in production.** Shard queries per open (now 32, target 1) and open p99. Before a range's write flip, mirror 1 % of its opens, ignoring comments changed in the last 10 s (five times the lag bound): any remaining mismatch is a bug, so it blocks. At 1.25 compared opens a second per range, 10,000 take 2.2 hours and catch a fault in 1 open of 2,000 with 99 % odds. After the flip, alert when queries per open stay above 1.5 for 10 minutes: a code path still scatters.
 
-    **How you would see it in production.** Shard queries per thread open (now 32, target 1) and thread-open p99. During the move, block a range's write flip on any mismatch in its last 10,000 mirrored reads. After it, alert when shard queries per open stay above 1.5 for 10 minutes: a code path still scatters.
+    **What sets a senior answer apart.** Makes merges link tickets, not move comments, so the old-id map, built once, never goes stale. Checks big tickets: 200,000 comments × 2 KB = 400 MB, fine on a 187.5 GB shard.
 
-    **What sets a senior answer apart.** Knows one lagging source stream of 32 delays every flip. Checks big tickets: 200,000 comments × 2 KB = 400 MB, fine on a 187.5 GB shard.
+    **Watch out for.** Updating each row's key in place: that is a delete on one shard and an insert on another with no shared transaction, so a crash between loses or duplicates a comment.
+  followUps:
+    # probe: bottleneck
+    - q: "Every new shard receives changes from all 32 old shards. What limits the move, and what happens when one source stream falls 10 minutes behind?"
+      level: Senior
+      topics: [/system-design/patterns/outbox-and-cdc, /system-design/patterns/tail-latency-and-degradation]
+      a: |-
+        **Short answer.** Not the rate: each new shard takes about 19 changes a second. The limit is coupling: an ordered applier per source that writes into all 32 targets moves at its slowest target, and every flip waits for the slowest of 32 streams. Give each source one lane per target.
 
-    **Watch out for.** Moving rows one by one as their key is updated in place: each is a delete on one shard and an insert on another with no shared transaction, so a crash between them loses or duplicates a comment.
+        **Why.** Assume 32 new shards, even spread, an applier topping out at 2,000 changes a second, and independent stream lags.
+
+        - Per source: 600 ÷ 32 = 18.75 changes a second; each new shard also gets 18.75.
+        - A stream 10 minutes behind holds 18.75 × 600 = 11,250 changes, drained in 11,250 ÷ (2,000 − 18.75) ≈ 6 s. Meanwhile no flip can start.
+        - A target stalled 30 s by a failover stops all 32 single-lane streams. With 32 × 32 = 1,024 lanes, only its 32 lanes wait; a row has one source and one target, so its order holds. Cost: 1,024 saved positions, one reader per source fanning out.
+        - If each stream is under 2 s lag 99.9 % of the time, all 32 are only 0.999^32 ≈ 96.8 % of the time: 1 flip in 31 overruns its 2 s pause.
+
+        **Watch out for.** Average lag on a dashboard. Thirty-one streams at zero and one at 10 minutes average 19 s.
+    # probe: failure
+    - q: "Halfway through, new-key range 9 has flipped reads and writes, and its reverse stream stops for 20 minutes. What do users see, and can you still roll back range 9?"
+      level: Senior
+      topics: [/system-design/patterns/online-migrations, /system-design/patterns/outbox-and-cdc]
+      a: |-
+        **Short answer.** The app looks normal: range 9 lives on the new layout. Two things lag: whatever reads old-shard change logs, and the rollback point. Freeze flips, restart the stream, roll back only after it drains.
+
+        **Why.** Assume 32 equal ranges, one reverse reader per new host applying 2,000 a second, 24 hours of log, and search and email fed from old-shard logs. Range 9 takes 600 ÷ 32 = 18.75 writes a second, 22,500 in 20 minutes.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 | Host's reverse reader stops | Nothing |
+        | 0 to 20 min | 22,500 changes queue | New comments missing from search; no emails |
+        | 5 min | Page: reverse lag over 5 min; flips frozen | Same |
+        | 20 min | Resumes, drains in 22,500 ÷ (2,000 − 18.75) ≈ 11 s | Search catches up; late emails go |
+
+        It hits every flipped range on the host, here only range 9. Normal lag is under 1 s, so the page stays quiet. A stall past the 24 hour log loses the position; rollback then needs a fresh copy.
+
+        **Watch out for.** Flipping back first and replaying later: an older queued edit can then overwrite a newer one.
+    # probe: correctness
+    - q: "Agents can merge two tickets, which today rewrites the ticket id on every comment of the merged one. What does a merge do under the new key and to the old-id map, and what do you change?"
+      level: Senior
+      topics: [/system-design/patterns/sharding, /system-design/patterns/online-migrations]
+      a: |-
+        **Short answer.** It moves rows between shards and breaks the write-once map. Stop rewriting comments: record the merge on both tickets and keep each comment under its original ticket id, shipped before the copy starts. A merged ticket's open then reads one shard per ticket.
+
+        **Why.** Assume ticket B merges into ticket A on another shard, and 1 % of opens hit a merged ticket.
+
+        - Under the comment-id key a merge updated each comment in place. Under the ticket key each of B's comments must move to A's shard: a delete and an insert on two shards, the crash the parent warns about, per comment.
+        - The map says old id to ticket B; after a rewrite it sends lookups to the wrong shard.
+        - Mid-move, a merge in an unflipped range reaches the forward applier as an update to the new key. Applied in place, the row stays on B's shard under A's id, and A's open never finds it.
+        - With links, A's open reads two shards; queries per open rise to 0.99 × 1 + 0.01 × 2 = 1.01, under the 1.5 alert.
+
+        **Watch out for.** Chains. If A later merges into Z, Z's open reads three shards; cap the chain, or consolidate long ones in a background job with its own crash-safe protocol.
+    # probe: tradeoff
+    - q: "Would you flip the new layout in 32 ranges or in 4,096 small ones? What does each choice cost?"
+      level: Senior
+      topics: [/system-design/patterns/online-migrations, /system-design/patterns/sharding]
+      a: |-
+        **Short answer.** Route by 4,096 logical partitions and flip them in growing groups. The pause does not shrink with the range, since every flip waits for all 32 source streams; flips, retries and readers grow with the count, and risk grows with range size.
+
+        **Why.** Assume 1 minute of checks per flip, the 2 s pause, and 1 flip in 31 overrunning it, since each waits for all 32 streams.
+
+        - 32 ranges: a pause holds 600 ÷ 32 × 2 = 37.5 writes; a bad flip hits 1 ticket in 32; 32 flips, about 32 minutes, 1 retry.
+        - 4,096 ranges: a pause holds under 1 write; a bad flip hits 1 ticket in 4,096; 4,096 flips take about 68 hours, with about 130 retries.
+        - Groups: 16 flips of 16 partitions, then 15 of 256: 31 flips, about half an hour. Early flips risk 1 ticket in 256; the largest 1 in 16, holding 75 writes.
+        - The table has 4,096 entries either way, so later moves can go one partition at a time.
+
+        **Watch out for.** One reverse stream per small range. If each reads its whole host's log, 4,096 ÷ 32 = 128 readers per host read the same log; run one per host, filtering by flipped partition.
 - id: scale-async-username-index-lets-duplicates-in
   q: "A game stores players on 64 shards by player id and checks that a username is free against a global index that a change stream updates, normally within 200 ms. Launch signups hit 3,000 a second for two hours and the index fell 3 seconds behind. Next day 10,800 usernames belong to two accounts. Why, and what do you change?"
   level: Senior
@@ -3487,30 +3704,102 @@
 
     - Signups: 3,000 × 7,200 s = 21.6 M. Late answers: 21.6 M × 0.0005 = 10,800.
     - A retry checks the index about 2 s after the first attempt. That row committed within those 2 s and reaches the index up to 3 s later, so the retry sees the name free and makes a second player.
-    - Two players choosing one name within 3 s also both pass; at 200 ms lag it is only rarer.
+    - Two players picking one name within 3 s also both pass; assume such pairs are few next to retries.
 
-    **Root cause.** The check reads the index and the write lands on the player's shard, with no lock between them. "Briefly stale" means every decision built on the index is wrong for the lag window, which grows when signups peak. At least one key-value store documents both halves: global indexes update asynchronously and their keys need not be unique, so the index never refuses a duplicate.
+    **Root cause.** The check reads the index and the write lands on the player's shard, with no lock between them. "Briefly stale" means every decision built on the index is wrong for the lag window, which grows at peaks. At least one key-value store documents both halves: global indexes update asynchronously and their keys need not be unique, so the index never refuses a duplicate.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Claim first | A claims table on 8 shards by hash of the lower-cased name. Signup inserts name, signup id and "pending" only if absent, creates the player, then marks the claim done. | Assume 5 ms more per signup; 3,000 ÷ 8 = 375 inserts a second per claims shard. Names on a down claims shard (1 in 8) cannot sign up. A sweeper and two extra states. |
-    | Check, then repair | Keep the async check; a job finds names with two players and makes the later one rename. | For the lag window two players share a name: invites, mentions and trades can reach the wrong one. 10,800 rename prompts after this launch. |
+    | Claim first | A claims table on 8 shards by hash of the lower-cased name. Signup inserts name, signup id, a new player id and "pending" only if no unexpired claim exists, creates that player, then marks the claim done. | Assume 5 ms more per signup; 3,000 ÷ 8 = 375 inserts a second per claims shard. A down claims shard blocks 1 name in 8. A sweeper and two extra states. |
+    | Check, then repair | Keep the async check; a job makes the later of two players rename. | Two players share a name until the job runs: invites and trades can reach the wrong one. 10,800 rename prompts after this launch. |
 
-    **What I would pick.** Claim first for usernames: players find, message and trade with each other by name, so sharing one is a safety problem. Repair suits display names that only label a profile. Gives up 5 ms and some signup availability.
+    **What I would pick.** Claim first: players find, message and trade with each other by name, so sharing one is a safety problem. Repair suits display names that only label a profile. Gives up 5 ms and some availability.
 
-    The server issues a signup id when the form opens and the retry resends it, so a retry finds its own claim. Crash points:
+    The form gets a signup id when it opens; the retry resends it and finds its own claim. Crash points:
 
-    - After the claim, before the player row: a pending claim. A sweeper checks claims pending over 5 minutes: player found, it sets done; not found, it sets expired, which frees the name.
+    - After the claim, before the player row: a pending claim. A sweeper takes claims pending over 5 minutes: player found, done; not found, expired, which frees the name.
     - After the player row (created pending, not playable), before done: the retry or the sweeper sets done.
-    - A slow request racing the sweeper: done and expired both require "still pending", so exactly one wins. If expired wins, the signup says "try again" and deletes its pending row.
+    - A slow request racing the sweeper: done and expired both require "still pending, this signup id", so exactly one wins. If expired wins, the signup says "try again" and deletes its pending row.
 
-    **How you would see it in production.** Every 5 minutes a job counts usernames with two or more players in the index. With claims it must be 0: page on any, listing names. Warn when index lag p99 stays above 1 s for 5 minutes: anything deciding from the index is wrong that long. A normal day fires neither.
+    **How you would see it in production.** Every 5 minutes a job counts usernames held by two or more active players in the index, so pending rows, even orphans a lost signup left, never count. With claims it must be 0: page on any, once the 10,800 pairs are repaired. Warn when index lag p99 stays above 1 s for 5 minutes: decisions from it are wrong that long. A normal day fires neither.
 
-    **What sets a senior answer apart.** Says the signup id alone fixes only retries, not two people racing. Repairs the 10,800 pairs: most are one person's double signup, so the empty second account goes; real conflicts keep the older owner.
+    **What sets a senior answer apart.** Says the signup id alone fixes retries, not two people racing. Repairs the 10,800 pairs: most are double signups where the user holds the retry's account, as the first answer timed out, so delete the first if it never logged in. Real conflicts keep the older owner.
 
-    **Watch out for.** Waiting a fixed time before the check. It only shrinks the window; the lag was 3 s at launch and has no bound when the stream falls behind.
+    **Watch out for.** Waiting a fixed time before the check: it only shrinks the window, and lag has no bound when the stream falls behind.
+  followUps:
+    # probe: bottleneck
+    - q: "A streamer tells 40,000 viewers to grab names from a list of 500 at 20:00. What happens to the claims shards and to signup latency?"
+      level: Mid
+      topics: [/system-design/patterns/hot-keys-and-coalescing, /system-design/patterns/rate-limiting]
+      a: |-
+        **Short answer.** The 500 names go in the first second. If losers retry as fast as they hear "taken", the claims shards drown in failed inserts and every signup slows. Limit attempts per device and let each API server remember taken names.
+
+        **Why.** Assume the viewers start within 10 s, a client tries the next name 10 times a second, a claims shard takes 4,000 inserts a second, and 100 API servers.
+
+        - The 500 names land about 62 per shard. A second insert of a name waits only for the first's 5 ms commit, then fails.
+        - Unchecked: 40,000 × 10 = 400,000 attempts a second, 50,000 per shard, 12.5 times capacity: queues pass the 2 s timeout, and normal signups time out too.
+        - One attempt a second per device: 40,000 a second reach the API servers.
+        - Each API server caches taken names for 60 s and merges concurrent checks of a name, so it asks about each at most once a minute: 500 × 100 ÷ 8 = 6,250 per shard. Arriving within about 10 s, that is 625 a second; with the normal 375, 1,000, or 25 % of capacity.
+
+        **Watch out for.** Caching "free" too: it saves nothing, since the insert decides. A stale "taken" delays a released name 60 s at most.
+    # probe: failure
+    - q: "The claims shard holding one name in eight is down for 4 minutes at peak. Walk through what signups see and what state is left behind."
+      level: Senior
+      topics: [/system-design/patterns/circuit-breaker-and-retries, /system-design/databases/sync-vs-async-replication]
+      a: |-
+        **Short answer.** One signup in eight fails for 4 minutes. About 19 caught mid-flight leave pending claims for the sweeper. The real risk: recovering on an asynchronous replica can free owned names.
+
+        **Why.** Assume the API marks a shard down after 5 s of errors, then fails its names at once, and a signup takes 50 ms from claim to done.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0:00 | Shard stops; 375 × 0.05 ≈ 19 signups between claim and done | They fail |
+        | 0:05 | API stops calling it | "Pick another name" at once |
+        | 0:00 to 4:00 | 375 a second fail, 90,000 attempts | 7 in 8 names work |
+        | 4:00 | Shard back | Normal |
+        | 5:00 | Sweeper: claims with a player row done, others expired | Some accounts exist |
+
+        A user shown an error may own an account; a later signup by email offers sign-in. Before serving from a promoted asynchronous replica, compare players created since the replica's applied position (assume under a minute) with claims: re-insert missing claims, flag names someone else took.
+
+        **Watch out for.** Asynchronous replication on the claims table to save 1 ms. Each failover can hand out owned names.
+    # probe: correctness
+    - q: "A player renames from 'Nova' to 'Vega'. In what order do you claim, update and release so that no one can take either name in between?"
+      level: Mid
+      topics: [/system-design/patterns/saga, /system-design/patterns/concurrency-and-locking]
+      a: |-
+        **Short answer.** Claim Vega, switch the name with a conditional update on the player row, mark Vega done, release Nova last. Each name stays held throughout; the player row settles every race.
+
+        **Why.** The player row carries a version raised on every name change; Vega's claim stores the player id, "pending, rename" and the version v read first.
+
+        1. Insert Vega if absent; mark Nova "releasing, to Vega". Taken: stop.
+        2. Set name Vega, version v + 1, only if the version is still v; else expire Vega.
+        3. Mark Vega done, only if pending.
+        4. Release Nova, only if its claim still names this player.
+
+        For a rename claim pending over 5 minutes, the sweeper first sets the version to v + 1 if still v, cancelling step 2. If that worked, or the name is not Vega, it expires Vega; otherwise it marks Vega done. Then done releases Nova; expired clears Nova's mark.
+
+        A slow step 2 and the cancel are conditional updates on one row, so exactly one wins: Vega expires only once nothing can make the player Vega. The same rules finish a crash after any step. Two renames at once: one wins, the other fails on the version.
+
+        **Watch out for.** Releasing Nova first: someone can take it while the update can still fail.
+    # probe: tradeoff
+    - q: "Why not shard players by username instead, so that the uniqueness check becomes a local unique index?"
+      level: Senior
+      topics: [/system-design/patterns/sharding]
+      a: |-
+        **Short answer.** Uniqueness becomes local, but every rename becomes a move of the player across shards, and every lookup by player id needs a map. The claims table already is "shard by username", applied to a 100 B row instead of the whole player.
+
+        **Why.** Assume a player's rows (inventory, friends, match history) total 2 MB and a claim row is 100 B.
+
+        - Uniqueness: a unique index on the lower-cased name in one shard; no claims, sweeper or pending state.
+        - Renames: the key changes, so 2 MB moves between shards with no shared transaction, 20,000 times a claim's 100 B, and the crash points of a cross-shard move come back.
+        - Lookups by player id, made by every game request: either a global player-id map, a second structure to keep in step the same way, or ids that embed the shard, which a rename breaks.
+        - Skew is not the reason: hashing the lower-cased name spreads names evenly.
+
+        Claims leave the player where its traffic is and move only 100 B on a rename, under conditional updates.
+
+        **Watch out for.** Thinking a unique index on each player shard enforces uniqueness. On 64 shards it only stops duplicates within one shard.
 - id: scale-cross-shard-report-move-to-warehouse
   q: "A payments platform shards 5.8 TB of payments over 48 relational shards by merchant id. Finance runs a nightly report of refunds by product category for the last 30 days across all merchants, querying every shard. It times out at 60 seconds, its retries slow checkout on some shards, and finance wants more reports. What do you do?"
   level: Mid
@@ -3523,32 +3812,98 @@
   a: |-
     **Short answer.** Stream every shard's changes into a columnar analytical store partitioned by day, and run finance reports there once all 48 streams have passed midnight. Keep per-shard rollup tables only for the few in-product totals that must be exact and current.
 
-    **What breaks first.** Assume 120 GB of payments per shard over 2 years, 500 B rows, 200 MB/s of spare sequential read or 5,000 spare random reads a second per primary, an app that times out at 60 s and tries 3 times, and a database that keeps running a query after the app gives up.
+    **What breaks first.** Assume 120 GB of payments per shard, spread evenly over 2 years, 500 B rows, 200 MB/s of spare sequential read or 5,000 spare random reads a second per primary. Assume an app that times out at 60 s and tries 3 times, a database that keeps running a query after the app gives up, and scans that each read separately.
 
     - Rows per shard: 120 GB ÷ 500 B = 240 M. Thirty days is 30 ÷ 730 = 4.1 %, about 9.9 M rows.
     - A full scan takes 120,000 MB ÷ 200 MB/s = 600 s; the date index needs 9.9 M ÷ 5,000 = 1,980 s, 33 minutes. Both far exceed 60 s.
-    - Each attempt starts a scan that keeps running, so a shard ends up with 3 scans for 10 minutes, sharing its spare read. Checkout queries on that shard queue for disk.
+    - Each attempt starts a full scan that keeps running, so a shard runs up to 3 at once: 360,000 MB ÷ 200 MB/s = 1,800 s, 30 minutes with no spare read: checkout queries queue for disk.
 
-    **Root cause.** The data is placed one merchant at a time, and the report slices by date across all merchants. Every shard reads most of its table on the disks that serve checkout, the coordinator waits for the slowest of 48, and a timeout that does not cancel the query multiplies the load.
+    **Root cause.** Data is placed by merchant; the report slices by date across all merchants. Every shard reads most of its table on checkout's disks, the coordinator waits for the slowest of 48, and a timeout that does not cancel the query multiplies the load.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Per-shard rollups | A table of refunds per day and category, updated in the payment's transaction. The report sums 50 categories × 30 days × 48 shards = 72,000 rows. | One more row update per refund. Each new report needs a new rollup and a history backfill; an unplanned slice (country, card type) is impossible. |
+    | Per-shard rollups | A table of refunds per day and category, updated in the payment's transaction. The report sums 50 categories × 30 days × 48 shards = 72,000 rows. | One more row update per refund. Each new report needs a rollup and a backfill; an unplanned slice (country, card type) is impossible. |
     | Columnar analytical store | Change capture from all 48 shards into a store partitioned by day. Assume 4 columns of 8 B per row, 5 times compression, 2 GB/s scan. | A second copy and a pipeline to run; assume under 5 minutes of lag; schema changes and deletions must flow through; numbers unfit for live decisions. |
 
     The store reads 48 × 9.9 M = 475 M rows × 32 B = 15.2 GB, compressed to about 3 GB: 1.5 s, touching only 30 day partitions.
 
     **What I would pick.** The analytical store: finance wants more reports, and each would cost a rollup and a backfill. Rollups stay for in-product totals, which are per merchant and must be exact now. It gives up freshness: reports are as of midnight.
 
-    Move a query off the shards when it touches every shard, reads more than about 1 % of each shard's rows, can accept minutes of lag, and no user waits on it. One-shard queries and fixed totals that must be current stay.
+    Move a query off the primaries when one statement reads over 240,000 rows, 0.1 % of a shard and 48 s of its spare random reads, or runs over 30 s, and it can accept minutes of lag. Queries a user waits on and totals that must be current stay.
 
-    **How you would see it in production.** On primaries, rows read per statement by caller: alert when one statement reads over 1 M rows or runs over 30 s, naming the caller: "shard 17: finance-report read 9.9 M rows in 10 min". Checkout statements read tens of rows, so normal days stay quiet. For the pipeline, page when any stream's watermark is over 15 minutes behind, and reconcile payment count and sum per shard per day between shards and store.
+    **How you would see it in production.** On primaries, rows read per statement by caller; alert at the same line, 240,000 rows or 30 s: "shard 17: finance-report passed 240,000 rows read, still running". Checkout reads tens of rows, so normal days stay quiet. For the pipeline, page when any stream's watermark is over 15 minutes behind, and reconcile payment count and sum per shard per day between shards and store.
 
-    **What sets a senior answer apart.** Runs the midnight report only after all 48 streams report a watermark past midnight; otherwise one stalled stream silently drops a shard's refunds. Notes scatter-gather was never a consistent snapshot either: each shard answered at a different moment. Sets a statement timeout in the database itself.
+    **What sets a senior answer apart.** Runs the midnight report only after all 48 streams report a commit-position watermark past midnight; otherwise one stalled stream silently drops a shard's refunds. Rows dated before midnight that commit after it are late changes, handled like any late refund. Notes scatter-gather was never a consistent snapshot either. Sets a statement timeout in the database.
 
     **Watch out for.** Pointing the report at shard replicas. It spares checkout's disks but still takes 10 minutes a shard, can make the replicas lag, and every new report adds another full scan.
+  followUps:
+    # probe: bottleneck
+    - q: "The 48 change streams feed one loader into the analytical store. What limits it, and how do you keep small files from piling up?"
+      level: Mid
+      topics: [/system-design/patterns/batching-and-pipelining, /system-design/databases/analytical-databases]
+      a: |-
+        **Short answer.** Files and commits, not rows: per-second commits per stream would make a 30-day report open millions of files. Flush every 2 minutes, compact each closed day into one file, and commit stream positions with the files.
+
+        **Why.** Assume 4 changes per payment, peaks of 3 times average, and opening a file costs 2 ms.
+
+        - New payments: 48 × 240 M = 11.5 B over 2 years, 63 M seconds: about 183 a second. Changes: 730 a second, 2,200 at peak.
+        - Per-second commits per stream: 48 × 86,400 = 4.1 M files a day. Thirty days: 124 M files × 2 ms ≈ 69 hours of opens, against the 1.5 s scan.
+        - One loader flushing every 2 minutes: 720 files a day in today's partition. A closed day compacts to one file of 183 × 86,400 × 32 B ÷ 5 ≈ 101 MB, so the report opens 30 files, plus at most 720 small ones, 1.4 s, for a day not yet compacted.
+        - Positions: each stream's position goes in the same commit as its files, so a crash resumes from the last committed batch: nothing loads twice or goes missing.
+
+        **Watch out for.** A loader per stream for speed. Rows were never the limit; 48 writers make 48 times the files.
+    # probe: failure
+    - q: "A schema change on shard 17 at 18:00 makes its stream skip changes it cannot decode, while its watermark keeps moving. What does the midnight report show, and what catches it?"
+      level: Mid
+      topics: [/system-design/patterns/outbox-and-cdc, /system-design/patterns/ledgers-and-reconciliation]
+      a: |-
+        **Short answer.** The report runs on time, missing shard 17's evening: 1 in 48 merchants loses 6 hours of payment changes, refunds included. The watermark gate misses it. Make the stream stop on any change it cannot decode, and reconcile each shard's closed day before publishing.
+
+        **Why.** Assume 730 ÷ 48 ≈ 15 changes a second per shard, and reconciliation at 06:00.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 18:00 | Column added; decoder skips changes; watermark moves | Nothing |
+        | 18:00 to 24:00 | 15 × 21,600 ≈ 324,000 changes skipped | Nothing |
+        | 00:05 | All 48 watermarks past midnight; report runs | Totals short by shard 17's refunds |
+        | 06:00 | Reconciliation finds shard 17's count short | Finance told it was wrong |
+
+        The 15 minute watermark page stayed silent: this fault does not stall watermarks. Gate instead: a shard's day is 9.9 M ÷ 30 ≈ 330,000 rows, 66 s from a replica by the date index at 5,000 a second. Compare count, amount sum and refund sum; a stream dropping only updates leaves the count right.
+
+        **Watch out for.** Skipping bad changes to keep the pipeline up. A stopped stream pages in 15 minutes; a skipping one, by finance.
+    # probe: correctness
+    - q: "A refund arrives today for a payment made 40 days ago. Where does it land in the analytical store, and which 30-day totals change?"
+      level: Mid
+      topics: [/system-design/databases/analytical-databases]
+      a: |-
+        **Short answer.** First pin down "refunds in the last 30 days" with finance. By refund date, this one counts today and no past total changes. Store each refund as its own row in today's partition, carrying its category, not as an update to the 40-day-old payment.
+
+        **Why.**
+
+        - As an update to the payment, the change lands in a partition 40 days old. A report by refund date must then scan all 730 day partitions, not 30, to find recent refunds, and an old file is rewritten for one row.
+        - As a refund row partitioned by refund date, the report still reads 30 partitions. The shard writes it in the refund's own transaction and copies the category from the payment, on the same shard, since both are keyed by merchant.
+        - By payment date instead, this refund changes no 30-day total, but every late refund changes a day already reported, so a rerun gives different numbers. Finance must accept restatements or freeze closed days.
+        - Fix one time zone for "day", or a refund at 23:30 local lands on different days in the shard and in the store.
+
+        **Watch out for.** Counting refunds by the payment's status. A payment refunded in two parts counts as one refund, at whatever amount the row holds last.
+    # probe: tradeoff
+    - q: "Should the analytical store copy only the four columns today's report needs, or the whole payment row?"
+      level: Mid
+      topics: [/system-design/databases/analytical-databases, /system-design/fundamentals/security]
+      a: |-
+        **Short answer.** Copy every column that is not sensitive. A columnar report reads only the columns it names, so extra columns cost storage, not report time, and copying only four would bring back the rollups' problem: each new slice needs a pipeline change and a backfill. Keep card and personal data out, or tokenised.
+
+        **Why.** Assume the parent's 5 times compression holds for all columns.
+
+        - Four columns: 48 × 240 M × 32 B ÷ 5 ≈ 74 GB.
+        - Whole rows: 5.76 TB ÷ 5 ≈ 1.15 TB, about 15 times more, while the 30-day report still reads its 3 GB in 1.5 s.
+        - A new slice, such as country, under four columns: change the pipeline and backfill 2 years from all 48 shards, a full scan each, 600 s at 200 MB/s, on replicas to spare checkout.
+        - Sensitive columns: each copy widens who can read card data and where a deletion must reach. Copy a token or a coarse value, country rather than address.
+        - Whole rows mean every schema change flows through, so the pipeline must handle added and dropped columns without stopping.
+
+        **Watch out for.** Copying personal data "for later". Each erasure request must then reach the store too, rewriting columnar files to drop one row.
 
 # --- fanout-counters-tail --- (baseline: scenario answers only; follow-ups come in the depth pass)
 - id: scale-thousand-shard-search-p99-partial-results
