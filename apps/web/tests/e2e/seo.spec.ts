@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { todoBusinessKeys } from "../../src/config/business";
 import { freeArticles } from "./support/registry";
 
 // @core SEO metadata, JSON-LD and security headers (plan §6 P11, §11.4). Runs against a production build
@@ -159,6 +160,33 @@ test.describe("SEO metadata @core", () => {
     const response = await request.get("/manifest.webmanifest");
     expect(response.status()).toBe(200);
     expect((await response.json()).name).toBe("TokensToScale");
+  });
+});
+
+// Governance hardening A1: while a business value a legal page uses is TODO, the page says it is a draft, is noindex
+// and is left out of the sitemap; once config/business.ts is filled, all three go away.
+test.describe("draft legal pages @core", () => {
+  const drafts = todoBusinessKeys().length > 0;
+
+  test(`legal pages ${drafts ? "are drafts" : "are in effect"}: notice, robots and sitemap agree`, async ({
+    page,
+    request,
+  }) => {
+    const sitemap = await (await request.get("/sitemap.xml")).text();
+    for (const p of ["/legal/terms", "/legal/privacy", "/legal/refunds", "/contact"]) {
+      await page.goto(p);
+      const notice = page.locator("[data-draft-notice]");
+      const robots = await page.locator('meta[name="robots"]').getAttribute("content");
+      const listed = new RegExp(`<loc>[^<]+${p}</loc>`).test(sitemap);
+      if (drafts) {
+        await expect(notice, p).toContainText("not yet in effect");
+        expect(robots, p).toMatch(/noindex/);
+        expect(listed, `${p} in the sitemap`).toBe(false);
+      } else {
+        await expect(notice, p).toHaveCount(0);
+        expect(listed, `${p} in the sitemap`).toBe(true);
+      }
+    }
   });
 });
 

@@ -7,9 +7,10 @@ import { cache, type ReactElement } from "react";
 import { compileMDX } from "next-mdx-remote/rsc";
 import remarkGfm from "remark-gfm";
 import { rehypeHeadingIds, type DocHeading } from "@/lib/doc-headings";
-import { business } from "@/config/business";
+import { business, todoBusinessKeys } from "@/config/business";
 import { licensesSchema } from "@/lib/asset-schema";
 import { resolvePlaceholders } from "./placeholders";
+import { draftKeys, draftRobots } from "./draft";
 import { ATTRIBUTIONS_SLUG, attributionsMarkdown } from "./attributions";
 import { StorageTable } from "./storage-table";
 
@@ -42,11 +43,21 @@ export interface PageDoc {
   description?: string;
   body: ReactElement;
   headings: DocHeading[];
+  /** A business value the page uses is still TODO: show the draft notice, `noindex`, leave out of the sitemap. */
+  draft: boolean;
+}
+
+function readPageSource(slug: string) {
+  return fs.readFile(path.join(process.cwd(), "content", "pages", `${slug}.mdx`), "utf8");
+}
+
+/** True while any business value the page uses is still a TODO (`src/features/pages/draft.ts`). */
+export async function isDraftPage(slug: string, todoKeys: readonly string[] = todoBusinessKeys()): Promise<boolean> {
+  return draftKeys(await readPageSource(slug), todoKeys).length > 0;
 }
 
 export const loadPageDoc = cache(async function loadPageDoc(slug: string): Promise<PageDoc> {
-  const filePath = path.join(process.cwd(), "content", "pages", `${slug}.mdx`);
-  const raw = await fs.readFile(filePath, "utf8");
+  const raw = await readPageSource(slug);
   const { data, content } = matter(raw);
   const headings: DocHeading[] = [];
   const { content: body } = await compileMDX({
@@ -68,11 +79,13 @@ export const loadPageDoc = cache(async function loadPageDoc(slug: string): Promi
         : undefined,
     body: body as ReactElement,
     headings,
+    draft: draftKeys(raw, todoBusinessKeys()).length > 0,
   };
 });
 
-/** Metadata for a page, read from its frontmatter. */
+/** Metadata for a page, read from its frontmatter. A draft page is `noindex`. */
 export async function pageMetadata(slug: string) {
-  const { title, description } = await loadPageDoc(slug);
-  return { title, description, alternates: { canonical: `/${slug}` } };
+  const { title, description, draft } = await loadPageDoc(slug);
+  const robots = draftRobots(draft);
+  return { title, description, alternates: { canonical: `/${slug}` }, ...(robots ? { robots } : {}) };
 }
