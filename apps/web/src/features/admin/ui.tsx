@@ -9,6 +9,7 @@ export const ADMIN_PAGES = [
   { href: "/admin/webhooks", label: "Webhooks" },
   { href: "/admin/sections", label: "Sections" },
   { href: "/admin/assets", label: "Assets" },
+  { href: "/admin/refunds", label: "Refunds" },
   { href: "/admin/audit", label: "Audit log" },
 ] as const;
 
@@ -17,9 +18,12 @@ export function AdminShell({
   title,
   lead,
   viewer,
+  readOnly = true,
   children,
 }: {
   current: (typeof ADMIN_PAGES)[number]["href"];
+  /** False on a page with actions (refund requests), so the label doesn't say "read-only". */
+  readOnly?: boolean;
   title: string;
   lead?: React.ReactNode;
   viewer: { email: string };
@@ -29,7 +33,9 @@ export function AdminShell({
     // data-copy-ok="page": the admin pages are tools, not content, so copy protection stays out of the way.
     <div data-copy-ok="page" data-testid="admin-page" className="mx-auto w-full max-w-[1200px] px-4 py-10 sm:px-8">
       <div className="flex flex-wrap items-baseline justify-between gap-3">
-        <p className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">Admin · read-only</p>
+        <p className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+          {readOnly ? "Admin · read-only" : "Admin"}
+        </p>
         <p className="text-[13px] text-muted-foreground">Signed in as {viewer.email}</p>
       </div>
       <nav aria-label="Admin" className="mt-4 flex flex-wrap gap-2 border-b border-hairline pb-4">

@@ -10,6 +10,7 @@ const PAGES = [
   { path: "/admin/webhooks", heading: "Webhook health" },
   { path: "/admin/sections", heading: "Sections" },
   { path: "/admin/assets", heading: "Asset library" },
+  { path: "/admin/refunds", heading: "Refund requests" },
   { path: "/admin/audit", heading: "Audit log" },
 ] as const;
 

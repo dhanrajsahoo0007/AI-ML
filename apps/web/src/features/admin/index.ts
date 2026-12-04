@@ -1,7 +1,7 @@
 // Public API of the admin feature: the page gate, the data loaders and the server-rendered building blocks of the
 // /admin pages. ui.tsx is JSX, so server-only tests must not import this index (they import the files by path);
 // the copy button island is imported by path (`@/features/admin/copy-snippet.client`).
-export { adminPage } from "./access";
+export { adminPage, assertAdminAction } from "./access";
 export { assetSnippet, filterAssets, isUnused, parseAssetQuery, tagCounts } from "./asset-filter";
 export { loadAssetManifest } from "./assets";
 export { auditSpan, recentAudit } from "./audit";

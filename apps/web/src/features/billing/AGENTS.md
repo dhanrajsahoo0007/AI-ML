@@ -12,7 +12,10 @@ except the client islands, which are imported by path.
   dispute revoked a subscription; retried by the scheduled jobs (`apps/web/src/features/jobs/scheduled.ts`).
 - `startCheckout`, `portalCustomer`, `requestCountry` (`checkout.ts`); `checkoutConsents` (`consent.ts`);
   `checkoutSummary` (`checkout-summary.ts`); `billingOverview` (`overview.ts`); `createRefundRequest`,
-  `notifyRefundRequest` (`refund-request.ts`).
+  `notifyRefundRequest` (`refund-request.ts`); `listRefundRequests`, `refundRequestDetail`, `closeRefundRequest`
+  (`refund-admin.ts`): the admin screen `/admin/refunds` and `POST /api/admin/refund-requests` (admin, fresh sign-in,
+  the `refund` limit). Closing records the decision and an `admin.refund_request_closed` audit row; it never issues
+  a refund, cancels or emails.
 - `refund-notify.ts` (no `server-only`; the scheduled jobs import it): `sendRefundRequestEmails()` builds the notice
   and receipt from the database; `retryRefundRequestNotifications()` is the hourly job `billing.refund-notifications`
   that retries a failed notification (15 minutes doubling, at most 12 hours apart, `REFUND_NOTIFY_MAX_ATTEMPTS` = 8
