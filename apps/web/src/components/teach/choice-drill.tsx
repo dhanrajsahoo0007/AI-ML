@@ -1,7 +1,7 @@
 import * as React from "react";
 import type { z } from "zod";
 import { ChoiceDrillClient } from "./lazy.client";
-import { guessTheLevelSchema, levelDrill, principleDrill, whichPrincipleSchema } from "./choice-drill-model";
+import { guessTheLevelSchema, levelDrill, principleDrill, whichPrincipleSchema } from "./choice-drill-schema";
 import { parseProps } from "./parse-props";
 import { InvalidProps } from "./props";
 

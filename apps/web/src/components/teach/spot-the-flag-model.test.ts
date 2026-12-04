@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { scoreFlags, spotTheFlagSchema, summarize, verdictOf } from "./spot-the-flag-model";
+import { scoreFlags, summarize, verdictOf } from "./spot-the-flag-model";
+import { spotTheFlagSchema } from "./spot-the-flag-schema";
 
 const sentences = [
   {

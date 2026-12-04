@@ -1,6 +1,6 @@
 import * as React from "react";
 import type { z } from "zod";
-import { decisionTreeSchema } from "./decision-tree-model";
+import { decisionTreeSchema } from "./decision-tree-schema";
 import { DecisionTreeClient } from "./lazy.client";
 import { parseProps } from "./parse-props";
 import { InvalidProps } from "./props";
