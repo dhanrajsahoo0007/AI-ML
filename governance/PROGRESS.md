@@ -319,15 +319,44 @@ Postgres 17 (224 files, 5,139 tests) all pass. Visual baselines were regenerated
 
 ### Still open
 
-| What                                                                                                                   | Why it is open                                                                                                                                                 | Who                        |
-| ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| Lighthouse on the Transformer article                                                                                  | Decided 2026-12-04: that page has its own 250 ms total-blocking-time budget (risk R-14); every other page keeps 150 ms. Trim the page later and lower it again | done; review by 2027-03-31 |
-| Signed-out practice-lab pages log a 401 from `/api/practice` in the browser console                                    | Fails the preview crawl on Node 25 only; CI (Node 22) passes. Skip the request when signed out, answer 200, or accept it                                       | owner decision             |
-| T-033 exit work: DSA originality, AI-assisted-coding scenarios built on candidate reports                              | Parked by the owner; both are release-blocked in `governance/release-blocks.yaml`                                                                              | owner, later               |
-| Guarantee "once per customer" counts a duplicate-charge refund as the guarantee used (`features/billing/guarantee.ts`) | Not stated on the refunds page                                                                                                                                 | owner decision             |
-| No admin screen for refund requests                                                                                    | Closed by hand in the database today                                                                                                                           | follow-up                  |
-| CSP rewriter, scheduled jobs, backups, migrate, mirror, edge rules, Cloudflare Access                                  | Built and unit-tested; none has run on real infrastructure                                                                                                     | owner setup, then staging  |
-| Every workflow that needs secrets                                                                                      | Skips with a notice until its secrets and variables exist (lists in root `AGENTS.md`, Runbooks)                                                                | owner setup                |
-| Migrations 0003 to 0011                                                                                                | Must be applied before this code is deployed against a real database; re-run `roles.sql` after 0009                                                            | owner (migrate workflow)   |
-| Legal wording, retention periods, the refund rule, the "no cookie banner" position                                     | Written to match the code, not reviewed by counsel                                                                                                             | owner, lawyer              |
-| Owner steps O-1 to O-14                                                                                                | See "Waiting on owner" at the top                                                                                                                              | owner                      |
+| What                                                                                      | Why it is open                                                                                                                                                 | Who                        |
+| ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| Lighthouse on the Transformer article                                                     | Decided 2026-12-04: that page has its own 250 ms total-blocking-time budget (risk R-14); every other page keeps 150 ms. Trim the page later and lower it again | done; review by 2027-03-31 |
+| Signed-out practice-lab pages log a 401 from `/api/practice` in the browser console       | Fails the preview crawl on Node 25 only; CI (Node 22) passes. Skip the request when signed out, answer 200, or accept it                                       | owner decision             |
+| T-033 exit work: DSA originality, AI-assisted-coding scenarios built on candidate reports | Parked by the owner; both are release-blocked in `governance/release-blocks.yaml`                                                                              | owner, later               |
+| CSP rewriter, scheduled jobs, backups, migrate, mirror, edge rules, Cloudflare Access     | Built and unit-tested; none has run on real infrastructure                                                                                                     | owner setup, then staging  |
+| Every workflow that needs secrets                                                         | Skips with a notice until its secrets and variables exist (lists in root `AGENTS.md`, Runbooks)                                                                | owner setup                |
+| Migrations 0003 to 0011                                                                   | Must be applied before this code is deployed against a real database; re-run `roles.sql` after 0009                                                            | owner (migrate workflow)   |
+| Visual baselines `legal-*` (`tests/e2e/__screenshots__/visual.spec.ts/`)                  | The draft notice (2026-12-04) changes `/legal/terms`; regenerate in Docker (`npm run e2e:visual:update -w web`) and review the PNGs                            | next visual run            |
+| `apps/web/tests/e2e/admin.spec.ts` with the database for `/admin/refunds`                 | Not run locally (needs a preview build with test-login); the route and queries are covered by `refund-admin.integration.test.ts`                               | CI                         |
+| `scripts/guard-release-hook.sh` installed for the folder sessions start from              | Installing it edits a `.claude/settings.json` outside this repository (`governance/README.md`, Local enforcement)                                              | owner                      |
+| A refund that ended access for a billing error still uses up the guarantee                | The provider doesn't tell us why a refund was issued; the refunds page does not say otherwise                                                                  | owner decision             |
+| Legal wording, retention periods, the refund rule, the "no cookie banner" position        | Written to match the code, not reviewed by counsel                                                                                                             | owner, lawyer              |
+| Owner steps O-1 to O-14                                                                   | See "Waiting on owner" at the top                                                                                                                              | owner                      |
+
+## Hardening on 2026-12-04
+
+Branch `feature/governance-hardening` (not pushed).
+
+- **A1** (dd1d566a): while a business value a site page uses is still TODO (`todoBusinessKeys()`), the page shows a
+  draft notice at the top, is `noindex` and is left out of the sitemap; all three go away once the values are filled
+  (`apps/web/src/features/pages/draft.ts`, `page-doc.tsx`, `site-page.tsx`, `apps/web/src/app/sitemap.ts`). Today
+  that is terms, privacy, refunds, copyright, contact and security. Tests: `draft.test.ts` (both states) and a
+  `draft legal pages @core` case in `apps/web/tests/e2e/seo.spec.ts`. Public sentence added: "This page is a draft
+  and is not yet in effect. TokensToScale does not take payments yet."
+- **A2** (420058db): only a refund that ended access (a full refund no other payment of the same subscription
+  covers) uses up the 7-day guarantee; partial refunds and refunds of duplicate charges or earlier periods don't.
+  `guarantee.test.ts`. The refunds page already says nothing that contradicts it: unchanged, no version bump.
+- **A3** (2d69aebd): `/admin/refunds` (open and recent requests, no note in the list) and `/admin/refunds/<id>` (the
+  note, audited view), closing through `POST /api/admin/refund-requests` (admin, fresh sign-in, zod, the `refund`
+  limit, `admin.refund_request_closed` audit row). It never issues a refund. `refund-admin.integration.test.ts`.
+- **B1-B3** (90ec19c3): every content, asset, route, migration, section, release and newsletter skill now carries
+  its governance step where it applies and names `npm run check:governance`; new skill `change-legal-or-privacy`;
+  root `AGENTS.md` golden rule 12 (governance) and corrected section table, API list and `CSP_MODE` values.
+- **B4** (0ddd20e4, 590011f8): `scripts/guard-release-hook.sh` for sessions started outside the repository;
+  `apps/web/tests/unit/guard-release-hook.test.ts`; install steps in `governance/README.md`.
+- **B5** (c2a5a41a): G-DOC-03 fails when a covered skill doesn't name the gate, a skill is unclassified, or
+  `.claude/settings.json` stops wiring `scripts/guard-release.sh`.
+- Verified: typecheck, lint (0 errors), format, knip, check:agents-md, check:brand, content-check,
+  `check:governance` in pr and release modes (0 errors), `REQUIRE_DB=1 npm test` (231 files, 5,196 tests) on a
+  throwaway Postgres 17, one production build, and the seo, admin (signed-out) and content-protection E2E specs.
