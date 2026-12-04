@@ -8,8 +8,8 @@ Deeper guides live next to the code: `apps/web/content/AGENTS.md`, `apps/web/ass
 `apps/web/src/server/db/AGENTS.md`, `apps/web/src/server/edge/AGENTS.md` and `apps/web/src/features/<x>/AGENTS.md`
 (billing: `apps/web/src/features/billing/AGENTS.md`).
 Step-by-step skills are in `.claude/skills/` (`add-article`, `add-section`, `release-section`, `add-asset`,
-`add-api-route`, `add-migration`, `add-dsa-problem`, `write-newsletter-issue`, `review-before-merge`,
-`governance-check`).
+`add-api-route`, `add-migration`, `add-dsa-problem`, `write-newsletter-issue`, `change-legal-or-privacy`,
+`review-before-merge`, `governance-check`).
 
 ## Product
 
@@ -20,18 +20,20 @@ practice on top. Goal: the fastest, clearest place to learn how real systems are
 confirmed at sign-up; purchases by adults), interview candidates, working engineers, and **international buyers,
 the primary source of income**.
 
-| Section (key)                             | Kind            | What it is for                                                                            |
-| ----------------------------------------- | --------------- | ----------------------------------------------------------------------------------------- |
-| GenAI & LLM Systems (`ai-system-design`)  | `docs`          | One GenAI hub in twelve groups: foundations, RAG, agents, evaluation, serving, safety     |
-| ML System Design (`ml-system-design`)     | `docs`          | Classic ML systems: feature pipelines, serving, recommendations, search ranking and fraud |
-| Classic System Design (`system-design`)   | `docs`          | Fundamentals, databases, patterns and case studies                                        |
-| Behavioral & Leadership (`behavioral`)    | `docs`          | STAR+L, Amazon LPs, FAANG & frontier AI loops, core competencies and leveling tracks      |
-| Cloud (`cloud`)                           | `docs`          | AWS / Google Cloud / Azure services by job, mapped across clouds                          |
-| AI-Assisted Coding (`ai-assisted-coding`) | `docs`          | Real-work coding rounds with an AI assistant, each with a runnable Python starter repo    |
-| Interview Practice (`interviews`)         | `question-bank` | Question library by category, answers, company tags                                       |
-| Company Questions (`companies`)           | `directory`     | Aggregates company tags from Interview Practice and DSA                                   |
-| DSA (`dsa`)                               | `problems`      | Topics and problems with an in-browser runner (public tests only)                         |
-| Newsletter (`newsletter`)                 | `newsletter`    | Issues as MDX: web archive plus double opt-in email                                       |
+| Section (key)                                             | Kind            | What it is for                                                                              |
+| --------------------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------- |
+| GenAI & LLM Foundations (`ai-system-design`)              | `docs`          | One GenAI hub in twelve groups: foundations, RAG, agents, evaluation, serving, safety       |
+| GenAI System Design (`genai-system-design`)               | `docs`          | End-to-end case studies for GenAI products, RAG and search, knowledge graphs, LLM platforms |
+| ML System Design (`ml-system-design`)                     | `docs`          | Classic ML systems: feature pipelines, serving, recommendations, search ranking and fraud   |
+| Classic System Design Fundamentals (`system-design`)      | `docs`          | Fundamentals, databases, APIs, networking and distributed design patterns                   |
+| System Design Case Studies (`system-design-case-studies`) | `docs`          | Classic interview problems: chat, video, rate limiters, payments                            |
+| Behavioral & Leadership (`behavioral`)                    | `docs`          | STAR+L, Amazon LPs, FAANG & frontier AI loops, core competencies and leveling tracks        |
+| Cloud (`cloud`)                                           | `docs`          | AWS / Google Cloud / Azure services by job, mapped across clouds                            |
+| AI-Assisted Coding (`ai-assisted-coding`)                 | `docs`          | Real-work coding rounds with an AI assistant, each with a runnable Python starter repo      |
+| Interview Practice (`interviews`)                         | `question-bank` | Question library by category, answers, company tags                                         |
+| Company Questions (`companies`)                           | `directory`     | Aggregates company tags from Interview Practice and DSA                                     |
+| DSA (`dsa`)                                               | `problems`      | Topics and problems with an in-browser runner (public tests only)                           |
+| Newsletter (`newsletter`)                                 | `newsletter`    | Issues as MDX: web archive plus double opt-in email                                         |
 
 Release states per environment are in `apps/web/content/sections.yaml` (today Cloud is `hidden` in production;
 ML System Design, Behavioral, DSA, AI-Assisted Coding and Newsletter are `off`; no hub is parked with `hubRelease` at the moment).
@@ -71,6 +73,21 @@ LCP ≤ 1.5 s, INP ≤ 100 ms, CLS ≤ 0.05; 99.9% availability; zero premium by
 10. Keep the dependency surface small: `npm run knip` must stay clean; add a dependency only when it's used.
 11. **Production data safety:** the DB boot guard refuses non-local hosts outside known `APP_ENV`s; never seed,
     truncate or run destructive SQL against a remote database; migrations are additive (expand/contract).
+12. **Governance rules** (registers in `governance/`, gate `npm run check:governance`; details under **Governance**):
+    - **Originality and licences:** content in our own words; sources only as citations; no figure whose layout
+      follows a paper, book or course unless its licence is in `apps/web/assets/LICENSES.yaml`; no logo without an
+      `ok` verdict in `governance/logo-verdicts.yaml`; DSA statements written from scratch, never from a judge.
+    - **Truthful claims:** company tags worded only by `apps/web/src/lib/company-tags.ts` ("reported" needs a source);
+      no outcome promises, invented numbers or social proof (`governance/claims.yaml`).
+    - **Registers move with the code:** a new table, cookie, storage key, vendor host or retention period goes into
+      `governance/data-inventory.yaml` or `governance/vendors.yaml` and the privacy page in the same PR.
+    - **Legal page = register = code:** a promise on a legal page matches the code and the register; a changed legal
+      page bumps its version in `governance/legal-versions.yaml` and `apps/web/src/config/legal-versions.ts`
+      (`.claude/skills/change-legal-or-privacy/SKILL.md`).
+    - **No release of a blocked section** or feature (`governance/release-blocks.yaml`); remove a block only with its
+      exit conditions met.
+    - **The gate is green before `main`:** `npm run check:governance -- --mode release` and `governance/CHECKLIST.md`;
+      never loosen a register, grow a baseline or add a `governance-allow` comment to pass it.
 
 ## Decision log (owner decisions)
 
@@ -91,7 +108,7 @@ LCP ≤ 1.5 s, INP ≤ 100 ms, CLS ≤ 0.05; 99.9% availability; zero premium by
 | 2026-11-07 | Copy protection stays on for content areas; legal, pricing and contact pages stay copyable                    |
 | Later      | Razorpay for India, i18n, a standby merchant of record (not started). Email (Resend + queue) and search exist |
 
-Open: domain and brand, prices, which articles are free, seller entity, Neon region, GitHub org, launch sections.
+Open: domain, prices, which articles are free, seller entity, Neon region, GitHub org, launch sections.
 
 ## Glossary
 
@@ -125,8 +142,8 @@ Browser ─► Cloudflare edge ─► static assets (/_next/static, fonts, /_a/*
                                  hidden → 404 unless tts_ent role=admin, x-app-version; NO database)
                                  ├─ free / entitled page ─► prerendered HTML (no database)
                                  ├─ premium, not entitled ─► rewrite to the public preview (server/edge/paywall-gate.ts)
-                                 └─ /api/* (auth, account, billing, entitlements, progress, practice, newsletter,
-                                    webhooks, csp-report, vitals, health, test) ─► Postgres
+                                 └─ /api/* (auth, account, admin, billing, entitlements, progress, practice,
+                                    newsletter, webhooks, csp-report, vitals, health, test, dev) ─► Postgres
 ```
 
 Security headers and the baseline CSP come from `apps/web/next.config.ts` via
@@ -367,7 +384,7 @@ the code, a workflow or this list names one the others miss. Values only in GitH
 (`wrangler secret put`) and the password manager.
 
 - **Environment:** `APP_ENV` (`local | preview | staging | production`, a Wrangler var per environment, inlined at
-  build), `CSP_MODE` (Wrangler var, `report-only | enforce`, runbook **Enforce the CSP**), `NEXT_PUBLIC_GIT_SHA`,
+  build), `CSP_MODE` (Wrangler var, `off | report-only | enforce`, runbook **Enforce the CSP**), `NEXT_PUBLIC_GIT_SHA`,
   `NEXT_PUBLIC_SITE_URL`.
 - **Database:** `DATABASE_URL` (Worker secret until the Hyperdrive binding exists; the scheduled jobs read it too),
   `DATABASE_URL_DIRECT` (migrations), `TEST_DATABASE_URL`, `REQUIRE_DB`, `DB_QUERY_LOG_FILE` (tests).

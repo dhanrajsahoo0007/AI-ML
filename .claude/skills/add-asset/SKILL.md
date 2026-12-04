@@ -21,10 +21,16 @@ Background: `apps/web/assets/AGENTS.md`.
    - Bad: `alt: image`
 
 4. **Record the licence.** Original work: `source: original`. Anything third-party: `source:` must be a key in
-   `apps/web/assets/LICENSES.yaml`, with attribution and trademark text where the licence needs it. Unsure about a
-   licence → don't add the file; ask the owner. **Brand logos** also need an `ok` entry with evidence in
-   `governance/logo-verdicts.yaml` first and `brand: <key>` in the sidecar (see "Logos: the verdict register" in
-   `apps/web/assets/AGENTS.md`); without one, reference the ID anyway and the page shows the name.
+   `apps/web/assets/LICENSES.yaml`, with attribution and trademark text where the licence needs it; the attributions
+   page lists it from there (check G-IP-02). Unsure about a licence → don't add the file; ask the owner.
+   - **Figures from papers, books or courses:** either the figure's licence allows reuse and is recorded in
+     `apps/web/assets/LICENSES.yaml` (with the sidecar's `source:` pointing at it), or you redesign it: a layout of
+     your own, not the original redrawn. `source: original` is only for your own design; never write "adapted from",
+     "redrawn from" or "Figure N of …" next to it (check G-IP-03).
+   - **Brand logos** need an `ok` entry with evidence in `governance/logo-verdicts.yaml` first and `brand: <key>` in
+     the sidecar (see "Logos: the verdict register" in `apps/web/assets/AGENTS.md`; check G-IP-01). A verdict of
+     `needs-permission` or `unclear` means no file: reference the ID anyway and the page shows the name.
+   - Bad: `source: original` on a redrawn transformer diagram from a paper, or a logo file whose brand has no verdict
 
 5. **Respect the limits:** kebab-case names; images ≤ 1 MB, SVG ≤ 200 KB; anything over 5 MB goes to `apps/web/assets/remote.yaml`
    (R2, needs the owner's account).
@@ -35,6 +41,6 @@ Background: `apps/web/assets/AGENTS.md`.
 7. **Reference by ID in MDX:** `<Img id="…" />`, `<Figure id="…" />`, `<Diagram id="…" />`, `<Mermaid ref="…" />`,
    `<TechIcon id="vendor/slug" />`, `<Download id="…" />`.
 
-8. **Verify:** `npm run assets -w web` (regenerates the manifest and generated files) and
-   `npm run content-check -w web`. Commit any change to `apps/web/src/lib/company-logos.ts`,
+8. **Verify:** `npm run assets -w web` (regenerates the manifest and generated files),
+   `npm run content-check -w web` and `npm run check:governance` (logo verdicts, licences, attributions). Commit any change to `apps/web/src/lib/company-logos.ts`,
    `apps/web/src/lib/brand-names.ts` or `apps/web/src/components/diagrams/animated-specs.ts`; never edit them by hand.

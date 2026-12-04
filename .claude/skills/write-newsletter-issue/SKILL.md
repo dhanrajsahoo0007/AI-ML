@@ -35,21 +35,35 @@ Start from the template `apps/web/content/newsletter/_TEMPLATE.md` (a deep dive)
    - Good: `![The agent loop](asset:diagrams/svg/newsletter/harness-engineering/agent-loop#steps)`
    - Bad: `<Figure id="…" />`, an SVG URL, or a `> [!DANGER]` callout
 
-5. **Summaries, never bodies, in feeds.** Don't change RSS or search to include the body, even for free issues.
+5. **Claims and originality, as on the site.** Your own words; sources only as citations; no figure whose layout
+   follows a paper, book or course (`.claude/skills/add-asset/SKILL.md`). A claim about a company says where it comes
+   from ("publicly reported", with a link) and implies no affiliation. No outcome promises, invented numbers or
+   social proof (`governance/claims.yaml`); the only guarantee to mention is the 7-day money-back guarantee. No logo
+   whose brand lacks an `ok` verdict in `governance/logo-verdicts.yaml`.
 
-6. **Premium issues** (`access: premium`) sent to `audience: all` carry only the summary and a link; full text goes
+6. **Summaries, never bodies, in feeds.** Don't change RSS or search to include the body, even for free issues.
+
+7. **Premium issues** (`access: premium`) sent to `audience: all` carry only the summary and a link; full text goes
    by email only to `audience: pro`.
 
-7. **Sending is the owner's step.** `.github/workflows/newsletter-send.yml` runs
-   `src/features/newsletter/send/send-issue.ts`: `--dry-run` writes an .eml under `apps/web/.build/mail` (safe for
-   agents), `--mode test` sends to the founder, `--mode broadcast` needs `status: scheduled` and the owner's
-   Resend keys. After a broadcast, a follow-up PR sets `status: sent`.
+8. **Sending is the owner's step, and the guards stay on.** Only the owner sends: through
+   `.github/workflows/newsletter-send.yml`, from `main`, in the `production` environment with its Resend keys. It
+   runs `src/features/newsletter/send/send-issue.ts`: `--dry-run` writes an .eml under `apps/web/.build/mail` (safe
+   for agents), `--mode test` sends to the founder, `--mode broadcast` needs `status: scheduled`. A broadcast
+   refuses to send while a seller detail in `apps/web/src/config/business.ts` is still TODO (the footer must name
+   the sender and its postal address), unless the list in Resend matches the confirmed subscribers exactly (list
+   reconciliation), or if the issue already has its `newsletter_broadcast` row (one send per issue and audience).
+   Never work around a refusal; fix its cause. The newsletter is release-blocked in production
+   (`governance/release-blocks.yaml`). After a broadcast, a follow-up PR sets `status: sent`.
+   - Every email keeps its one-click unsubscribe (the `List-Unsubscribe` headers and the footer link); never remove
+     or hide it, and don't add tracking beyond what the privacy page lists.
    - Bad: an agent running a broadcast, or setting `status: sent` before it went out
 
-8. **Verify:** `npm run content-check -w web` (errors block; format warnings show what a deep dive still lacks); `npm run dev` → `/newsletter/<slug>` (drafts show a `noindex` review
+9. **Verify:** `npm run content-check -w web` (errors block; format warnings show what a deep dive still lacks),
+   `npm run check:governance`; `npm run dev` → `/newsletter/<slug>` (drafts show a `noindex` review
    page outside production); a `--dry-run` render to check the email.
 
-9. **LinkedIn kit:** `npm run assets -w web`, then `npm run newsletter:kit -w web -- <slug>` writes
+10. **LinkedIn kit:** `npm run assets -w web`, then `npm run newsletter:kit -w web -- <slug>` writes
    `apps/web/.build/newsletter-kit/<slug>/`: `carousel.pdf` (cover, "In 30 seconds", one slide per figure, close),
    a PNG of every slide, `portrait.png`, `square.png`, `og.png` and `post.txt`. Give every figure a `slide:` line in its
    sidecar (the kit warns when one falls back to the caption) and keep the deck at 8–12 slides. Posting is the

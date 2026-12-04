@@ -39,21 +39,31 @@ Background: `apps/web/src/server/http.ts` (the wrapper) and `apps/web/src/featur
    Limits apply everywhere: the Workers binding on Cloudflare, a per-isolate memory counter elsewhere.
 
 5. **Zod for every input**: body (made strict by the wrapper), query and params. No `any`, no unchecked casts.
+   Keep the schema in a server module (the route file or the feature): never import zod into a module that browser
+   code imports, not even for a shared type (`apps/web/tests/unit/client-no-zod.test.ts` fails; zod in the browser
+   costs bundle size and breaks the enforced CSP).
 
 6. **GET never changes state.** Use POST/PUT/PATCH/DELETE for writes (link scanners and prefetchers issue GETs).
    Writes are behind the `api-writes` kill switch automatically (`FEATURES_KILL`,
    `apps/web/src/server/features-kill.ts`). A route that belongs to a killable feature (checkout, sign-in,
-   newsletter sign-up) declares it with `feature:`; `killable: false` only for a write that must work during an
-   incident (the one-click unsubscribe).
+   newsletter sign-up) declares it with `feature:`, so the owner can switch it off with `FEATURES_KILL` without a
+   deploy; `killable: false` only for a write that must work during an incident (the one-click unsubscribe).
 
 7. **Errors:** throw `HttpError(status, code, message)`; never return stack traces or echo secrets. Log through
    `apps/web/src/server/log.ts` with ids, never emails, cookies or tokens.
 
-8. **Business logic lives in the feature**, not in the route file: the handler parses and calls a function you can test
+8. **Register every new piece of personal data and every new host in the same change.** A new table or column of
+   user data, cookie, browser-storage key (`tts_…`) or outbound host (a `fetch` to a new API, a new script or image
+   origin) goes into `governance/data-inventory.yaml` (with purpose, retention and what account deletion does) or
+   `governance/vendors.yaml`, and onto the privacy page, in the same PR (checks G-PR-01, G-PR-02, G-PR-03;
+   `.claude/skills/change-legal-or-privacy/SKILL.md`). A new table also needs `.claude/skills/add-migration/SKILL.md`.
+   - Bad: a route that sets a new `tts_hint` cookie, with the inventory "to follow"
+
+9. **Business logic lives in the feature**, not in the route file: the handler parses and calls a function you can test
    with `createTestDatabase()` (`apps/web/src/server/db/testing.ts`).
 
-9. **Nothing premium leaks:** never return premium content to a non-entitled caller; entitlement comes from the
+10. **Nothing premium leaks:** never return premium content to a non-entitled caller; entitlement comes from the
    database (or a verified `tts_ent`), never from a request parameter or checkout redirect.
 
-10. **Tests:** a unit/integration test for the feature function and the route's auth and validation, plus an E2E
-    case if a page uses it. A bug fix includes the test that would have caught it.
+11. **Tests:** a unit/integration test for the feature function and the route's auth and validation, plus an E2E
+    case if a page uses it. A bug fix includes the test that would have caught it. Then `npm run check:governance`.

@@ -31,12 +31,18 @@ A docs hub parked inside a live section (`hubRelease`; no section uses it at the
    (`apps/web/tests/e2e/sections.profile.spec.ts` asserts on → 200 and in nav, hidden → 404 for anonymous, off →
    404). CI's `e2e-production-profile` job must be green.
 
-6. **Emergency off needs no rebuild.** The owner runs, from `apps/web`:
+6. **Run the gate and the checklist.** `npm run check:governance` on the PR; a production release reaches `main`, so
+   also `npm run check:governance -- --mode release` and every step of `governance/CHECKLIST.md` with its result
+   block in the PR (`.claude/skills/governance-check/SKILL.md`). Releasing a section publishes its content: steps 3
+   to 6 of the checklist (originality, names and marks, claims, personal data) apply to all of it, not only to the
+   one-line diff.
+
+7. **Emergency off needs no rebuild.** The owner runs, from `apps/web`:
    `npx wrangler secret put SECTIONS_KILL --env production` with a comma-separated list such as `dsa,cloud`
    (503 maintenance page at once). Undo with `npx wrangler secret delete SECTIONS_KILL --env production`. Then open
    the PR that sets the section `off`, so the next deploy matches.
    - Bad: an agent running wrangler against production, or editing `apps/web/content/sections.yaml` and expecting it to take effect
      without a deploy
 
-7. **Never read `APP_ENV` yourself** to hide something; everything follows the registry
+8. **Never read `APP_ENV` yourself** to hide something; everything follows the registry
    (`visibleSections()`, `sectionState()`).
