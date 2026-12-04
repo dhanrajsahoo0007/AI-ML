@@ -28,6 +28,7 @@ export async function billingOverview(db: Db, userId: string) {
       amountMinor: payment.amountMinor,
       createdAt: payment.createdAt,
       plan: subscription.plan,
+      subscriptionId: payment.subscriptionId,
     })
     .from(payment)
     .leftJoin(subscription, eq(subscription.id, payment.subscriptionId))

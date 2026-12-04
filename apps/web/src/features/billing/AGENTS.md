@@ -37,6 +37,8 @@ A refund or a lost dispute is decided once, when the payment's status changes (`
 - Payments store no billing period, so the 7-day window is the proxy for "same period": the shortest plan is a
   month, so two charges less than 7 days apart are for the same period, and a renewal is never that close to the
   charge before it. The time is `payment.created_at` (when we stored the payment).
+- **The guarantee is used up only by a refund that ended access** (`guarantee.ts`, same rule): a partial refund,
+  or the full refund of a duplicate charge or of an earlier period's payment, leaves the 7-day guarantee available.
 - Keeping access is written to `audit_log` as `billing.refund_access_kept` with the reason (`partial_refund`,
   `covered_by_another_payment`); ending it as `billing.access_revoked`.
 - `apps/web/content/pages/legal/refunds.mdx` and `apps/web/content/pages/legal/terms.mdx` describe exactly this:
