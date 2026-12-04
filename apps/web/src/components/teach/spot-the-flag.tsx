@@ -3,7 +3,7 @@ import type { z } from "zod";
 import { SpotTheFlagClient } from "./lazy.client";
 import { parseProps } from "./parse-props";
 import { InvalidProps } from "./props";
-import { spotTheFlagSchema } from "./spot-the-flag-model";
+import { spotTheFlagSchema } from "./spot-the-flag-schema";
 
 // Server wrapper: validates the answer from MDX, then hands it to the island. Usage in MDX:
 //   <SpotTheFlag

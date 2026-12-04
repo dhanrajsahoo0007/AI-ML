@@ -1,12 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  drillSummary,
-  guessTheLevelSchema,
-  levelDrill,
-  principleDrill,
-  scoreDrill,
-  whichPrincipleSchema,
-} from "./choice-drill-model";
+import { drillSummary, scoreDrill } from "./choice-drill-model";
+import { guessTheLevelSchema, levelDrill, principleDrill, whichPrincipleSchema } from "./choice-drill-schema";
 
 const level = {
   prompt: "Tell me about a time you improved something.",

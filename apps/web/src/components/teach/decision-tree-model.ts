@@ -1,6 +1,7 @@
-import { z } from "zod";
-
 // Data and pure helpers for <DecisionTree>: a yes/no tree whose leaves are answers.
+//
+// Loaded in the browser by decision-tree.client.tsx, so it imports nothing at runtime: zod must stay out of the
+// browser (tests/unit/client-no-zod.test.ts). The props schema is in decision-tree-schema.ts (server only).
 
 interface TreeLeaf {
   answer: string;
@@ -14,18 +15,6 @@ interface TreeQuestion {
 }
 
 export type TreeNode = string | TreeLeaf | TreeQuestion;
-
-const leafSchema = z.object({ answer: z.string().min(1), href: z.string().min(1).optional() }).strict();
-
-const treeNodeSchema: z.ZodType<TreeNode> = z.lazy(() =>
-  z.union([
-    z.string().min(1),
-    leafSchema,
-    z.object({ q: z.string().min(1), yes: treeNodeSchema, no: treeNodeSchema }).strict(),
-  ])
-);
-
-export const decisionTreeSchema = z.object({ tree: treeNodeSchema, title: z.string().min(1).optional() }).strict();
 
 export function isQuestion(node: TreeNode): node is TreeQuestion {
   return typeof node === "object" && "q" in node;

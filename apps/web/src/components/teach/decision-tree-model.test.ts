@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { decisionTreeSchema, isQuestion, leafOf, nodeAt, pathTaken, type TreeNode } from "./decision-tree-model";
+import { isQuestion, leafOf, nodeAt, pathTaken, type TreeNode } from "./decision-tree-model";
+import { decisionTreeSchema } from "./decision-tree-schema";
 
 const tree: TreeNode = {
   q: "Do reads outnumber writes 10:1?",

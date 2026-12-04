@@ -1,31 +1,17 @@
-import { z } from "zod";
-
 // Data and pure helpers for <SpotTheFlag>: a weak interview answer, sentence by sentence, in which the reader
 // picks the sentences that would cost the candidate points.
+//
+// Loaded in the browser by spot-the-flag.client.tsx, so it imports nothing at runtime: zod must stay out of the
+// browser (tests/unit/client-no-zod.test.ts). The props schema is in spot-the-flag-schema.ts (server only).
 
-const sentenceSchema = z
-  .object({
-    text: z.string().min(1),
-    /** Set on a red flag: why this sentence costs the candidate. */
-    flag: z.string().min(1).optional(),
-    /** Optional, on a sentence that is fine: why it is fine. Shown when the reader flags it by mistake. */
-    note: z.string().min(1).optional(),
-  })
-  .strict()
-  .refine((s) => !(s.flag && s.note), { message: "give a sentence `flag` or `note`, not both" });
-
-export const spotTheFlagSchema = z
-  .object({
-    title: z.string().min(1).optional(),
-    /** The interviewer's question the answer replies to. */
-    prompt: z.string().min(1),
-    sentences: z.array(sentenceSchema).min(3).max(12),
-  })
-  .strict()
-  .refine((p) => p.sentences.some((s) => s.flag), { message: "sentences: at least one needs a `flag`" })
-  .refine((p) => p.sentences.some((s) => !s.flag), { message: "sentences: at least one must be fine (no `flag`)" });
-
-export type FlagSentence = z.output<typeof sentenceSchema>;
+/** One sentence of the answer, as validated by spotTheFlagSchema. */
+export interface FlagSentence {
+  text: string;
+  /** Set on a red flag: why this sentence costs the candidate. */
+  flag?: string;
+  /** Optional, on a sentence that is fine: why it is fine. Shown when the reader flags it by mistake. */
+  note?: string;
+}
 
 /** How the reader did on one sentence. */
 export type Verdict = "caught" | "missed" | "false-alarm" | "clear";
