@@ -10,6 +10,7 @@ The table misses G-DOC-01 and lists a check that does not exist.
 | G-DOC-00 | docs | all | Register missing or invalid | registers |
 | G-DOC-02 | docs | all | Table and CHECKS disagree | this file |
 | G-XX-99 | docs | all | Nothing, it was deleted | none |
+| G-DOC-03 | docs | all | A skill does not name the gate, or the guard is not wired | skills, settings |
 | G-IP-01 | any | all | See governance/README.md | registers |
 | G-IP-02 | any | all | See governance/README.md | registers |
 | G-IP-03 | any | all | See governance/README.md | registers |
