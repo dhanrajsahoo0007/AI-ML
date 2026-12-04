@@ -2788,7 +2788,7 @@
 
         **Watch out for.** Putting the notice before the issue step to be safe. A reinsurer outage would then stop sales.
 
-# --- replication-consistency --- (baseline: scenario answers only; follow-ups come in the depth pass)
+# --- replication-consistency ---
 - id: scale-answer-shows-before-its-question
   q: "A live Q&A tool for company town halls stores questions and answers as posts in 16 shards keyed by post id. Each shard has two asynchronous followers, picked at random per read. With 20,000 viewers polling every 2 seconds, people see answers before their question, and new questions that flicker in and out. Explain both and fix each."
   level: Mid
@@ -2802,30 +2802,94 @@
     - title: Azure Cosmos DB consistency levels
       url: https://learn.microsoft.com/en-us/azure/cosmos-db/consistency-levels
   a: |-
-    **Short answer.** Two anomalies, two fixes. An answer before its question breaks consistent prefix (a reader sees writes in an order that could have happened): store each answer on its question's shard and read a page from one follower. The flicker breaks monotonic reads (no older data after newer): pin each viewer to one follower per shard and drop followers more than 1 s behind.
+    **Short answer.** An answer before its question breaks consistent prefix (a reader sees writes in an order that could have happened): store each answer on its question's shard and read a page from one follower. The flicker breaks monotonic reads (no older data after newer): pin each viewer to one follower per shard and drop followers more than 1 s behind.
 
-    **What breaks first.** Assume one follower per shard also runs an analytics export and is 4 s behind, the other is 0.3 s behind, moderators answer quick questions 2 s after they are asked, and each poll runs one query for new questions and one for new answers. With post id as shard key, a question and its answer share a shard 1 time in 16.
+    **What breaks first.** Assume one follower per shard also runs an analytics export and is 4 s behind, the other is 0.3 s behind, and moderators answer quick questions 2 s after they are asked. Assume each poll runs one query for open questions and one for their answers, each query picks a follower at random, polls start at random moments, and the page shows exactly what that poll returned.
 
-    A question at t = 0 gets its answer at t = 2 s. The answer reaches the fast follower of its shard at 2.3 s; the question is missing on the slow follower of its shard until 4 s. A poll every 2 s lands in that 1.7 s window with chance 1.7 ÷ 2 = 0.85. It shows an orphan answer if the question query hits the slow follower (1/2), the answer query a fast one (1/2), and the shards differ (15/16): 0.85 × 0.25 × 0.94 ≈ 0.2. About 4,000 of 20,000 viewers see it per quick answer.
+    A question at t = 0 gets its answer at t = 2 s. The answer reaches a fast follower at 2.3 s; the question is missing on the slow follower of its shard until 4 s. A poll lands in that 1.7 s window with chance 1.7 ÷ 2 = 0.85. It shows an orphan answer if the question query hits the slow follower (1/2) and the answer query a fast one (1/2): 0.85 × 0.25 ≈ 0.21, about 4,250 of 20,000 viewers per quick answer. Shard placement does not matter.
 
-    The flicker: a new question is on the fast follower from 0.3 s and the slow one from 4 s. That 3.7 s gap holds about two polls, and a fast-then-slow pair (chance 1/4) shows the question, then hides it. With both followers at 0.3 s neither happens: an orphan needs the question's lag to exceed 2 s plus the answer's lag.
+    The flicker: a new question is on the fast follower from 0.3 s and the slow one from 4 s. Two polls land in that 3.7 s gap with chance (3.7 - 2) ÷ 2 = 0.85, and a fast-then-slow pair (1/4) shows, then hides it: about 0.21 again. With both followers near 0.3 s, both fall to near zero.
 
-    **Root cause.** A follower replays its shard's log in order, so it always holds a prefix of that shard. Across shards nothing orders anything: question and answer travel through two logs with independent lag. Random follower choice is separate: each poll can move backwards in time.
+    **Root cause.** A follower replays its shard's log in order, so it always holds a prefix of that shard. Across shards, or across two followers of one shard, nothing orders anything: question and answer reach the reader through two log copies with independent lag. Random follower choice is separate: each poll can move backwards in time.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Re-key by question | Shard key = question id, so answers live with their question. A page reads both in one query from one follower. Each viewer is pinned to one follower per shard by viewer id. | A migration moving 15/16 of answers. A popular question loads one shard. |
-    | Carry the dependency | Each answer stores its question's shard and log position. If the reader's follower has not replayed it, hold the answer back or fetch the question from the shard leader. | A check on every render; about 4,000 leader reads per quick answer, or answers held up to 4 s. Every new cause-and-effect pair (reply to a reply, edit) needs the same plumbing. |
+    | Re-key by question | Shard key = question id, so answers live with their question. A page reads each shard's questions and answers in one query from one follower. Viewers are pinned per shard by viewer id. | A migration moving 15/16 of answers. A popular question loads one shard. |
+    | Carry the dependency | Each answer stores its question's shard and log position. If the reader's follower has not replayed it, hold the answer back or fetch the question from the shard leader. | A check on every render; about 4,250 leader reads per quick answer, or answers held up to about 2 s after commit. Every new pair (reply, edit) needs it. |
 
     **What I would pick.** Re-keying, because it makes order structural: one log, replayed in order, cannot show an answer without its question. Pinning plus the 1 s lag limit fixes the flicker. It gives up a one-time migration and some shard balance.
 
-    **How you would see it in production.** Clients count orphan answers and items that vanished between polls, per item rendered. Page above 0.1 % for 5 minutes: "town hall reads out of order: 2.1 % orphan answers". With followers at 0.3 s the count is zero, so it stays quiet on a normal day. A follower more than 1 s behind for 1 minute leaves rotation and warns.
+    **How you would see it in production.** Clients count orphan answers and vanished items per item rendered. Page above 0.1 % for 5 minutes: "town hall reads out of order: 2.1 % orphan answers". With followers near 0.3 s the count is near zero, so it stays quiet on a normal day. A follower more than 1 s behind for 1 minute leaves rotation and warns.
 
     **What sets a senior answer apart.** Gives each anomaly its own fix. Notes that re-keying alone is not enough: two queries to two followers of one shard can still break order.
 
-    **Watch out for.** Calling it read-your-writes. Viewers wrote nothing, so "read the leader after your own write" changes nothing. Pinning alone does not stop orphans either: a pinned viewer still reads two shards with different lag.
+    **Watch out for.** Calling it read-your-writes. Most viewers wrote nothing. The asker did: their question can vanish for up to 4 s, and even the fast follower misses it on a poll right after posting. Return the post's log position and show the question locally until the follower has it.
+  followUps:
+    # probe: bottleneck
+    - q: "The CEO's town hall gets 300 questions a minute, and one question collects 2,000 answers. After re-keying, what does that question's shard carry?"
+      level: Senior
+      topics: [/system-design/patterns/hot-keys-and-coalescing, /system-design/fundamentals/ajax-polling]
+      a: |-
+        **Short answer.** Bigger replies, not more writes or queries. Re-reading whole lists exhausts the hot shard's follower bandwidth within a minute, other shards within minutes. Return only rows after the shard log position the viewer has reached, and page long answer lists.
+
+        **Why.** Assume the 2,000 answers arrive over 30 minutes, an answer is 500 bytes, a question 200 bytes, and a follower serves 15,000 small queries and 200 MB a second.
+
+        - **Writes.** 300 ÷ 60 = 5 questions a second; 2,000 ÷ 1,800 s = 1.1 answers a second on one shard.
+        - **Queries.** 20,000 ÷ 2 s = 10,000 polls a second, one query per shard. With the 4 s follower out of rotation, the fast one is 67 % busy.
+        - **Bytes.** The hot reply grows to 2,000 × 500 = 1 MB, 10 GB a second. It passes 200 MB ÷ 10,000 = 20 KB at 40 answers, 40 ÷ 1.1 = 36 s in. Other shards follow: 300 ÷ 16 × 30 = about 560 questions each, 112 KB a reply.
+        - **Incremental.** A poll brings about 2.2 new answers, about 1.1 KB, 11 MB a second.
+
+        **Watch out for.** An id or timestamp cursor: it skips edited rows and late commits. Splitting the hot question's answers across shards brings back the orphans.
+    # probe: failure
+    - q: "The follower that every viewer of shard 7 is pinned to dies mid-event. What do viewers see, and how do you keep reads monotonic through the switch?"
+      level: Senior
+      topics: [/system-design/patterns/consistency-models]
+      a: |-
+        **Short answer.** With the analytics follower out of rotation, all 20,000 viewers read shard 7 from the dead one. Moving them to the 4 s follower would make 3.7 s of questions vanish for everyone. Each viewer sends the highest shard 7 position it has seen; a follower behind it answers "not yet" and the page stays as it is.
+
+        **Why.** Assume 3 missed 1 s health checks mark a follower dead, and that pausing the export lets the slow follower catch up in about 30 s.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 | Shard 7's fast follower dies; polls time out after 1 s | Shard 7's questions stop updating |
+        | 3 s | Marked dead; export paused; polls go to the slow follower | Same |
+        | 3 to 4 s | It is behind most positions: "not yet" | List kept, nothing vanishes |
+        | about 4 s | It passes the positions seen at 0 | Updates resume, 4 s late |
+        | about 33 s | Lag under 1 s | Normal |
+
+        **Watch out for.** Sending shard 7's 10,000 polls a second to its leader. Assume it has 3,000 reads a second spare: writes on the shard slow down.
+    # probe: correctness
+    - q: "A moderator edits an answer, then posts a reply to that answer. With sharding by question, does every viewer see the edit before the reply?"
+      level: Senior
+      topics: [/system-design/patterns/consistency-models]
+      a: |-
+        **Short answer.** Storage keeps the order: edit and reply sit in one shard log, so a follower holding the reply holds the edit. The poll query can still break it. "Posts with an id above the last one I saw" never returns the edit, which changes an old row. Ask for rows changed after the viewer's last position, where positions follow commit order.
+
+        **Why.** Assume each row carries its last change's position, the viewer last saw 850, and answer A dates from 700.
+
+        - **Before the fix.** The edit of A commits at 900, reply R at 901. "Ids above the last seen" returns R only. The viewer reads "as corrected above" under the old text.
+        - **After the fix.** "Changed after 850" returns A at 900 and R at 901 together, because the follower holds a prefix of the log.
+        - **The condition.** A counter assigned inside each transaction does not follow commit order: with two writers, 901 can commit before 900. A poll sees 901, moves past 900 and never returns it. Stamp rows with the commit position from the change stream, or read only up to the lowest number still uncommitted.
+
+        **Watch out for.** Keeping edits in a separate table sharded by answer id. The edit then travels another log, and the orphan problem returns.
+    # probe: tradeoff
+    - q: "Why not read everything from the shard leaders during a town hall and skip the followers?"
+      level: Mid
+      topics: [/system-design/databases/single-leader-replication]
+      a: |-
+        **Short answer.** It fixes both anomalies but needs more than the leaders have. At 20,000 viewers each leader takes 10,000 extra reads a second beside its writes. Leader reads suit small events, and even they go backwards at a leader failover.
+
+        **Why.** Assume each leader has 3,000 small reads a second spare, each poll asks every shard once, and followers replicate asynchronously.
+
+        - **Correctness.** A leader holds every commit and never goes back in time. An orphan needs the question's shard read before the question committed and the answer's shard read after the answer committed, at least 2 s later for a quick answer. A poll's queries go out together, milliseconds apart.
+        - **Load.** 10,000 polls a second put 10,000 reads on each leader, 3.3 times its spare, so new questions slow down. Leaders fit while polls stay under 3,000 a second: 3,000 × 2 = 6,000 viewers.
+        - **Failover.** A follower 0.3 s behind is promoted. Viewers who saw the old leader's last 0.3 s see those questions vanish, and some never return, because asynchronous failover lost them.
+
+        So: leaders below about 6,000 viewers, re-keyed followers with pinning above that.
+
+        **Watch out for.** Claiming leader reads give a consistent snapshot across shards. They keep order here only because a question commits seconds before its answer.
 
 - id: scale-read-your-writes-by-log-position
   q: "A marketplace's seller dashboard reads from four replicas. After saves showed old prices, the team sent every session that wrote in the last 5 seconds to the primary. On a sale day the primary overloaded, and a bulk import made replicas 8 seconds behind, so sellers saw old prices anyway. Design read-your-writes that holds at that load."
@@ -2840,28 +2904,111 @@
     - title: "PostgreSQL: high availability, load balancing and replication"
       url: https://www.postgresql.org/docs/current/warm-standby.html
   a: |-
-    **Short answer.** Replace the time window with the write's log position. Each commit returns its log position; the app keeps the highest per seller, and a read goes only to a replica that has replayed past it, else waits 100 ms, else reads the primary under a cap. Split bulk imports into small transactions.
+    **Short answer.** Replace the time window with the write's log position: the app keeps each seller's highest commit position, and reads go only to replicas past it, else wait 100 ms, else hit the primary under a cap. Split bulk imports into small, paced transactions.
 
-    **What breaks first.** Assume 30,000 active sellers, each saving a price every 20 s and reading twice a second: 60,000 reads/s and 1,500 writes/s. Assume four replicas serve 20,000 reads/s each, the primary has 10,000 reads/s spare, normal lag is 100 ms, a reload follows each save about 50 ms later, and other reads are spread evenly between a seller's saves.
+    **What breaks first.** Assume 30,000 active sellers, each saving a price every 20 s and reading twice a second: 60,000 reads/s and 1,500 writes/s. One read per save is a reload about 50 ms after it; the other 58,500 a second are spread evenly between saves. Assume four replicas serve 20,000 reads/s each, the primary has 10,000 reads/s spare, and normal lag is 100 ms. Assume replicas receive a transaction only after it commits and apply it as one unit, in commit order.
 
-    The 5 s rule sends 5 ÷ 20 = 25 % of reads to the primary: 15,000 a second against 10,000 spare, 150 %. Queries queue on the one machine that takes writes. Then the bulk import commits 400,000 rows in one transaction, replicas apply it as one unit, and lag reaches 8 s. Saves 5 to 8 s old are on no replica, yet the rule sends those reads to replicas: 3 ÷ 20 = 15 % of reads show an old price.
+    The 5 s rule sends every reload and 5 ÷ 20 = 25 % of other reads to the primary: 1,500 + 14,625 = about 16,000 a second against 10,000 spare, 160 %. Then a bulk import commits 400,000 rows in one transaction; replicas spend 8 s applying it while later commits wait, so lag reaches 8 s. Reads 5 to 8 s after a save go to replicas that lack it: 58,500 × 3 ÷ 20 = 8,775 a second, about 15 % of reads, show an old price. Replicas that replay the log as it arrives would not hold later commits back; their lag follows write volume against replay speed.
 
-    **Root cause.** A time window guesses the lag. At 100 ms a 5 s window sends 50 times too many reads to the primary; at 8 s it sends too few. The log position says exactly whether a replica has applied a commit.
+    **Root cause.** A time window guesses the lag: at 100 ms a 5 s window is 50 times too long, at 8 s too short. A log position is exact.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Log-position token | Writes return the commit's log position in a header; the session and a per-seller key (10 minute TTL) keep the highest. The router refreshes each replica's replay position every 50 ms and picks one at or past the token, else waits up to 100 ms, else uses the primary, capped at 5,000 reads/s. | Plumbing through every service, device and the router. Fallback grows with lag: at 8 s it is 8 ÷ 20 = 40 %, 24,000 reads/s; reads over the cap wait longer or fail and retry. |
-    | Overlay recent writes | The save also stores item, new price and position in a per-seller cache for 60 s. Reads go to any replica and patch items the replica has not reached. | No primary load, but only screens that know the overlay are right: sorted lists, totals and the public listing stay stale. A second copy to keep correct. |
+    | Log-position token | Writes return the commit's log position; the session and a per-seller key (10 minute TTL) keep the highest. Replica replies carry their replay position, so routers need not poll. A read goes to a replica at or past the token, else to the most advanced, which waits up to 100 ms, else to the primary, capped at 5,000 reads/s. | Plumbing in every service and app. At 8 s lag, fallback is 1,500 + 58,500 × 7.9 ÷ 20 = about 24,600 reads/s: 19,600 a second, about 157,000 in 8 s, wait over the cap with backoff and a deadline. |
+    | Overlay recent writes | The save also caches item, price and position per seller for 60 s; reads go to any replica and patch items it lacks. | No primary load, but lists, totals and the public listing stay stale. |
 
-    **What I would pick.** The token. Normally the 1,500 reloads a second wait about 50 ms on a replica, and only reads within the 100 ms lag, 0.1 ÷ 20 = 0.5 % or 300 a second, go further: 300 primary reads instead of 15,000, and every query is right. Then remove the spike: assume 1,000-row import transactions keep lag under 1 s; fallback peaks near 1 ÷ 20 = 5 %, 3,000 a second, inside the cap. It gives up plumbing work and some waiting in a spike. At least one database documents both halves: reading the log position after commit, and a replica command that waits for replay to reach it.
+    **What I would pick.** The token. Normally the 1,500 reloads wait about 50 ms, and only other reads within 100 ms of a save, 58,500 × 0.1 ÷ 20 = about 300 a second, wait at all. Almost nothing reaches the primary. Remove the spike: assume 1,000-row import transactions, paced below the replicas' apply rate, keep lag under 0.5 s; fallback peaks at 1,500 + 58,500 × 0.4 ÷ 20 = about 2,700 a second, inside the cap. At least one database documents a replica command that waits for replay to reach a position.
 
-    **How you would see it in production.** A synthetic seller saves and reads back a price every 10 s; three stale readbacks in a row page: "read-your-writes broken: 3 stale readbacks, replica lag 8.2 s". Also alert on replica lag above 2 s for 1 minute and on primary fallback above 3,000 reads/s for 2 minutes; normal is near 300.
+    **How you would see it in production.** A synthetic seller saves and reads back a price every 10 s; three stale readbacks in a row page: "read-your-writes broken: 3 stale readbacks, check save-response tokens". Under tokens, lag causes waits, not stale reads, so this means broken plumbing. Also alert on lag above 2 s for 1 minute, and on attempted primary fallbacks (served ones stop at the cap) above 4,000 a second for 2 minutes; normal is near 0, a paced import near 2,700.
 
-    **What sets a senior answer apart.** Keeps the token per seller, so phone, laptop and storefront all see it. Puts the failover epoch in the token: a position from an old primary means nothing on the new one, so read the primary once and reset.
+    **What sets a senior answer apart.** Keeps the token per seller, not per device. Puts the failover epoch in the token, so the router can tell a position the new primary holds from one that was lost.
 
     **Watch out for.** Sending every post-write read to the primary "for safety": it moves the overload.
+  followUps:
+    # probe: bottleneck
+    - q: "The router could poll each replica's replay position every 50 ms instead of reading it from replies. At 60,000 reads a second, where would that cost show up, and how stale can the position it uses be?"
+      level: Senior
+      topics: [/system-design/databases/single-leader-replication]
+      a: |-
+        **Short answer.** On the replicas, as extra queries that grow with router instances, not with reads: polling would nearly fill them. Positions carried on replies cost nothing and arrive more often. The replica makes the final check, so a stale view costs a short wait, never a stale read.
+
+        **Why.** Assume 200 app instances, each with its own router, and that a position query costs about as much as a small read.
+
+        - **Polling.** 200 × 4 replicas × 20 polls a second = 16,000 queries a second. Replicas run 60,000 + 16,000 = 76,000 of 80,000: 95 % busy.
+        - **Piggyback.** A router sends 60,000 ÷ 200 = 300 reads a second, 75 per replica, so it hears from each about every 13 ms. A replica not heard from in 1 s gets one poll: at most 800 queries a second.
+        - **Direction.** Positions only grow, so an old view errs safe: a read may wait when it need not. The replica itself checks the token, waiting up to 100 ms or refusing, which also covers a replica rebuilt from an older snapshot.
+
+        At normal lag, about 1,800 waiting reads a second for at most 0.1 s hold at most 180 connections.
+
+        **Watch out for.** Trusting the router's view alone: it breaks when a replica is rebuilt.
+    # probe: failure
+    - q: "The primary fails over at the sale-day peak while 30,000 sellers hold tokens from the old primary. Walk through the first minute."
+      level: Senior
+      topics: [/system-design/databases/sync-vs-async-replication]
+      a: |-
+        **Short answer.** Record P0, where the new primary's history starts. Tokens at or below P0 stay valid on replicas past them. A token above P0 may name a lost save: check the seller's row and say so only if it is missing.
+
+        **Why.** Assume 10 s to detect and 5 s to promote the most advanced replica. At 100 ms lag, 1,500 × 0.1 = 150 saves are lost. A position read after commit can sit past it, so a surviving save may carry a token just above P0.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 | Primary dies; 150 saves on no replica | Saves fail |
+        | 15 s | Epoch 8 starts at P0; router learns P0 | Saves resume |
+        | 15 s on | Token (7, at most P0): any replica past it | Nothing |
+        | 15 s on | Token (7, above P0): row checked; lost saves flagged | About 150 sellers: "last change not saved" |
+
+        Rebuild any replica that replayed past P0 before it serves: it holds epoch 7 writes the new primary lacks.
+
+        **Watch out for.** Comparing positions across epochs as plain numbers: an epoch 8 replica can be numerically past a lost epoch 7 position.
+    # probe: correctness
+    - q: "A seller saves a price on the phone and checks it on a laptop, and the public listing page comes from another service reading a search index. Who sees the new price, and when?"
+      level: Senior
+      topics: [/system-design/patterns/consistency-models, /system-design/databases/search-engines]
+      a: |-
+        **Short answer.** The phone at once; the laptop once the phone has shown "saved"; the seller's listing page at once, from the index or a direct read; buyers when the index catches up. Read-your-writes is owed to the writer, so only seller requests carry the token.
+
+        **Why.** Assume the index applies changes about 2 s after commit and records the highest source position it has applied.
+
+        - **Phone.** Its session holds the token from the save response.
+        - **Laptop.** The save writes the per-seller key before replying, so a laptop read after the phone shows "saved" finds it. Keep the maximum: the phone writes position 1,000, a slower laptop save writes 990 after it, and a plain overwrite lowers the token. Use an atomic "set if (epoch, position) is higher".
+        - **Seller's listing page.** The listing service compares the token with the index's applied position. If the index is behind, it reads that item from a replica at or past the token.
+        - **Buyers.** No token; they see it within about 2 s.
+
+        Only seller requests look up the key: up to 60,000 a second, against a key store assumed to take 200,000.
+
+        **Watch out for.** Making buyer pages check the token "to be safe". It does nothing for them and puts the key store on every page view.
+    # probe: tradeoff
+    - q: "Why not make every replica apply each commit before the primary acknowledges it, so every replica read is current?"
+      level: Senior
+      topics: [/system-design/databases/sync-vs-async-replication]
+      a: |-
+        **Short answer.** It gives read-your-writes to every reader, but every save then waits for the slowest of four replicas, stalls behind any big transaction, and stops when a replica fails. Synchronous apply wins with one replica and no bulk jobs.
+
+        **Why.** At least one database documents a commit mode that waits until a synchronous standby has replayed the commit, for load-balanced reads with causal consistency. Assume each replica independently stalls 50 ms or more on 1 % of commits.
+
+        - **Latency.** A save waits for the slowest of four: 1 - 0.99 × 0.99 × 0.99 × 0.99 = 3.9 % of saves take 50 ms or more, against 1 % with one replica.
+        - **Bulk import.** With the parent's replication, which applies whole transactions in commit order, every save behind the 400,000-row transaction waits up to 8 s: 1,500 × 8 = 12,000 saves stalled. Log-replaying replicas stall only while an import outruns replay.
+        - **Failure.** A dead replica blocks commits until it is dropped from the set. It must leave read rotation in the same step.
+        - **Token.** About 1,800 reads a second wait 50 ms or less; writes pay nothing.
+
+        **Watch out for.** Waiting only for receipt: a replica that has a commit but has not replayed it still serves the old price.
+    # probe: operations
+    - q: "Old app versions drop the token header, and some internal services never forward it. How do you roll the token out, and what does the router do with a token it cannot read?"
+      level: Mid
+      topics: [/system-design/patterns/online-migrations, /system-design/fundamentals/api-design]
+      a: |-
+        **Short answer.** Roll out readers before writers, so a missing token means the old behaviour, and rely on the per-seller key, which needs no client change. An unreadable token counts as missing, never as "no recent write", and is logged.
+
+        **Why.** Assume 30 % of sellers stay for 6 weeks on app versions that drop the header: 30,000 × 0.3 = 9,000 sellers.
+
+        - **Order.** Routers and replicas accept tokens first, then saves return them, then services forward them, clients last. Each step is safe alone.
+        - **Old clients.** The save writes the key on the server, so a seller request with no header still finds it by seller id. The 9,000 need no app update.
+        - **Unreadable token.** The token carries a format version, epoch and position. A bad format or unknown version falls back to the key; no key means no save in 10 minutes, so any replica will do. A newer epoch than the router knows: refresh, then route. An older one goes through the P0 check.
+        - **Retiring the 5 s rule.** Keep it only for requests with neither token nor seller id; remove it when those fall under 0.1 % of seller reads.
+
+        **Watch out for.** Failing a read whose token will not parse. One buggy release then becomes an outage.
 
 - id: scale-failover-reuses-auto-increment-ids
   q: "A helpdesk SaaS uses auto-increment ticket ids on one relational primary with asynchronous replicas. The primary dies and a replica 400 ms behind is promoted. Minutes later customers open other companies' tickets from links in notification emails, and search shows replies that do not exist. What happened, and how do you prevent it?"
@@ -2878,33 +3025,101 @@
     - title: MySQL semisynchronous replication
       url: https://dev.mysql.com/doc/refman/8.0/en/replication-semisync.html
   a: |-
-    **Short answer.** The 400 ms of unreplicated writes were lost, but their ids lived on downstream, and the new primary gave the same ids to other tenants. Never reuse ids, put the tenant in every key and link, purge the lost id range downstream at promotion, and add semi-synchronous replication to shrink the loss.
+    **Short answer.** The 400 ms of unreplicated writes were lost, but their ids lived on downstream, and the new primary gave the same ids to other tickets. Put a promotion epoch in every id so none repeats, put the tenant in every key and link, purge the lost id range downstream at promotion, and add semi-synchronous replication.
 
     **What breaks first.** Assume 1,000 writes/s, of which 50/s create tickets; health checks every 2 s, 3 misses to fail, then 15 s to promote; and a promoted replica that continues the id counter from its own highest row. On create, the app writes a cache entry (1 hour TTL), sends an index event and emails a link signed over the ticket id only. Attachments are stored under the ticket id.
 
-    At 400 ms of lag the primary held 1,000 × 0.4 = 400 writes no replica had: 50 × 0.4 = 20 tickets, ids N+1 to N+20, and 380 replies and status changes. Writes fail for about 6 + 15 = 21 s. The new primary's next id is N+1, so at 50 a second all 20 ids belong to other tenants' new tickets 20 ÷ 50 = 0.4 s after writes resume. What each system now believes:
+    At 400 ms of lag the primary held 1,000 × 0.4 = 400 writes no replica had: 50 × 0.4 = 20 tickets, ids N+1 to N+20, and 380 replies and status changes. Writes fail for about 6 + 15 = 21 s. The new primary's next id is N+1, so at 50 a second all 20 ids go to new tickets, almost all other tenants', within 20 ÷ 50 = 0.4 s of writes resuming. What each system believes:
 
-    - **Emails.** 20 customers hold signed links to N+1 to N+20. The signature fits whatever ticket has that id: another company's.
-    - **Cache.** For up to an hour, id N+k returns whichever version was cached last.
-    - **Search index.** It holds the 20 lost tickets until overwritten, and the 380 lost replies, which nothing will delete. A partial update by id mixes two tenants' fields.
-    - **Billing and attachments.** Billing counted 20 tickets that do not exist; the lost tickets' files appear on the new ones.
+    - **Emails.** 20 signed links to N+1 to N+20 now open other companies' tickets.
+    - **Cache.** The new creates overwrite the reused ids within 0.4 s, but existing tickets' entries show the 380 lost changes for up to an hour.
+    - **Search and billing.** The index keeps the 380 lost replies, which nothing deletes. Billing counted 20 tickets that do not exist, and the lost tickets' files appear on the new ones.
 
-    **Root cause.** Asynchronous replication acknowledges a commit before any replica has it, so failover loses the lag window. The leak comes from ids. Downstream systems took ids from commits the new primary never saw, and its counter handed them out again, so one id names two tickets.
+    **Root cause.** Asynchronous replication acknowledges a commit before any replica has it, so failover loses the lag window. Downstream systems kept ids from those commits, and the new counter handed them out again: one id, two tickets.
 
     **Two ways to fix it.**
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Semi-synchronous replication | A commit returns only after one replica confirms receipt. Promote only a replica that confirmed. | Assume a 4 ms commit and a 1 ms round trip to another zone: 5 ms, 25 % slower. Assume a 10 s timeout, after which the primary falls back to asynchronous, so loss returns when replicas are slow. |
-    | Never reuse ids, quarantine the lost range | Promotion raises the counter by 1,000,000, which is 1,000,000 ÷ 50 = 20,000 s (5.6 hours) of tickets, or ids come from a 64-bit generator. Tenant id goes into every cache key, link signature and file path. An "ids above N lost" event makes caches, index and billing delete or reverse them. | Every consumer must handle the event; a gap in ids. The 400 writes stay lost until rebuilt from the old primary's disk. |
+    | Semi-synchronous replication | A commit returns only after one replica confirms receipt. Promote only a replica that confirmed. | Assume a 4 ms commit and a 1 ms round trip to another zone: 5 ms, 25 % slower. At least one database documents falling back to asynchronous on a timeout; assume 10 s, after which loss returns. |
+    | Ids that never repeat, plus quarantine | An id is epoch × 2^40 + counter, with the epoch raised in a consensus store before each promotion. Tenant id goes into every cache key, link signature and file path. An "ids above N lost" event makes caches, index and billing delete or reverse them. | A consensus store, an id format change, and every consumer handling the event. The 400 writes stay lost until rebuilt from the old primary's disk. |
 
-    **What I would pick.** The second first, because it stops the cross-tenant leak in every case, including after semi-sync has fallen back. Then semi-sync: 1 ms on a 4 ms commit is cheap here. Semi-sync alone is not enough: at least one database documents falling back to asynchronous on timeout.
+    **What I would pick.** The second first; each part closes a different leak. Tenant-scoped keys stop cross-company opens. Epoch ids stop reuse, so inside a tenant one end customer cannot open another's ticket, even after a staler second failover. The quarantine removes ghosts. Until epoch ids ship, a counter jump of 1,000,000 at promotion (1,000,000 ÷ 50 = 20,000 s, 5.6 hours of tickets) is a stop-gap a staler promotion can break. Then semi-sync: 1 ms on a 4 ms commit is cheap.
 
-    **How you would see it in production.** The failover tool pages at promotion: "tickets-db promoted replica-2, 400 ms behind, about 400 writes not replicated, ids above N quarantined". Count reads where the cached ticket's tenant differs from the caller's; any nonzero count pages, and normally it is zero.
+    **How you would see it in production.** The failover tool pages at promotion: "tickets-db promoted replica-2, 400 ms behind, about 400 writes not replicated, ids above N quarantined". Links are signed over tenant, requester and ticket id. Count link opens whose signed requester differs from the ticket's, and lookups of quarantined ids; both are zero normally, so the first one pages.
 
-    **What sets a senior answer apart.** Recovers the 400 writes from the old primary's log as new rows with new ids, never under the old ones. Keeps the old primary out until its extra transactions are extracted.
+    **What sets a senior answer apart.** Recovers the 400 writes from the old primary's log as new rows with new ids, and keeps that node out until then.
 
     **Watch out for.** "Promote the most up-to-date replica." It limits loss but does nothing about reused ids.
+  followUps:
+    # probe: bottleneck
+    - q: "With semi-synchronous replication on, a batch job commits 5,000 single-row transactions a second on one connection. What happens to it?"
+      level: Mid
+      topics: [/system-design/patterns/batching-and-pipelining, /system-design/databases/sync-vs-async-replication]
+      a: |-
+        **Short answer.** It falls from 5,000 to about 870 a second: one connection cannot overlap the round trip each commit now waits for. Commit 100 rows per transaction and the round trip is paid 50 times a second instead of 5,000.
+
+        **Why.** Assume a one-row transaction takes 0.15 ms today, so one connection manages about 6,700 a second and the job runs at 75 %. Semi-sync adds the parent's 1 ms round trip to every commit.
+
+        - **One row per commit.** 1.15 ms each: 1 ÷ 1.15 ms = 870 a second. Input at 5,000 a second piles up 4,130 a second, about 14.9 million an hour.
+        - **100 rows per commit.** Assume 0.01 ms per extra row: 0.15 + 0.99 + 1 = 2.14 ms per commit, 50 commits a second, 107 ms of each second, 11 % busy.
+        - **Eight connections** also work, 8 × 870 = 6,960 a second, 72 % busy, at eight times the connections.
+        - **Timeout.** If the replica stops acknowledging for the 10 s timeout, the primary drops to asynchronous for every writer. Alert whenever semi-sync is off, since the loss window is back.
+
+        **Watch out for.** Exempting the batch session from semi-sync to restore its speed, where the database allows that. Its rows become the ones a failover loses.
+    # probe: failure
+    - q: "The old primary's disk survives. Walk through recovering the 400 lost writes without creating new conflicts."
+      level: Senior
+      topics: [/system-design/patterns/ledgers-and-reconciliation]
+      a: |-
+        **Short answer.** Keep the old node off the network, read its log past the promotion point, and replay the 400 writes on the new primary as new writes: new ids, no repeated emails, and a check against later changes.
+
+        **Why.** Assume reading the log takes 30 minutes.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 | Primary dies, 400 writes unreplicated | Writes fail |
+        | 21 s | Promoted; ids above N quarantined | 20 tickets, 380 changes missing |
+        | to 30 min | Old disk read elsewhere; 400 transactions listed | Support warned |
+        | 30 min | 20 tickets inserted with new ids; old-to-new map stored, tenant checked | Tickets and old links work |
+        | 31 min | 380 changes replayed through the map; a status change applies only if the ticket is unchanged since, else an agent decides | Replies reappear |
+
+        A unique constraint on each write's old log position stops a crashed rerun applying it twice. Replay sends no emails. Billing counts the 20 tickets again. The old node is rebuilt before it rejoins.
+
+        **Watch out for.** Restoring ids N+1 to N+20. A quarantine delete still queued for the cache or index can land later and remove the ticket.
+    # probe: correctness
+    - q: "A second failover comes 10 minutes after the first, and the only candidate is a replica still being rebuilt. Does the counter jump still stop id reuse?"
+      level: Senior
+      topics: [/system-design/patterns/unique-id-generation]
+      a: |-
+        **Short answer.** No, and a bigger problem first: promoting C throws away about 10 minutes of writes. Refuse automatic promotion above a lag limit; a human chooses: wait for C, restore B, or accept the loss. On ids, the jump counts from C's highest row and lands in B's range.
+
+        **Why.** At 50 tickets and 1,000 writes a second:
+
+        - **09:00.** B is promoted at highest id N and issues from N+1,000,001; C is being rebuilt from a backup ending at N - 5,000.
+        - **09:10.** B has taken 1,000 × 600 = 600,000 writes, including 50 × 600 = 30,000 tickets up to N+1,030,000, and dies. C has nothing above N - 5,000, so promoting it loses all of that plus up to 5,000 earlier tickets.
+        - **Jump.** C issues from N - 5,000 + 1,000,001 = N+995,001. After 5,000 tickets, 100 s, it reissues N+1,000,001, which emails and caches hold for B's ticket.
+        - **Epoch ids.** An id is epoch × 2^40 + counter: about 1.1 trillion per epoch, inside 64 bits. B is epoch 1, C epoch 2: disjoint, however far behind C is.
+
+        A fixed jump is safe only while the promoted replica is under 1,000,000 ids behind.
+
+        **Watch out for.** Keeping the epoch in the database being promoted: a stale replica carries a stale epoch.
+    # probe: tradeoff
+    - q: "Why not just switch ticket ids to random UUIDs and skip the quarantine?"
+      level: Mid
+      topics: [/system-design/patterns/unique-id-generation, /system-design/databases/b-trees]
+      a: |-
+        **Short answer.** Random UUIDs end reuse, so the cross-tenant link leak stops. They do nothing for ghosts: the index, caches, emails and billing still name the 20 lost tickets and 380 lost changes. Keep the quarantine, and if ids change, make them time-ordered.
+
+        **Why.**
+
+        - **Reuse.** With 122 random bits, the chance of any repeat among 10 billion ids is about 1 in 10^17. No jump, no epoch.
+        - **Ghosts.** Search still shows the lost replies and billing still counts the lost tickets. Only an "ids lost" event, or a check of each id against the database, removes them.
+        - **Size.** Assume 500 million ticket and reply rows, with the id in the primary key and three indexes: 16 bytes instead of 8 adds 8 × 4 × 500 million = 16 GB.
+        - **Write locality.** Random ids land on random index pages. With an index bigger than memory, many of the 1,000 writes a second first read a page from disk. Time-ordered 128-bit ids, or the epoch-plus-counter 64-bit ids, keep inserts at the right-hand edge.
+        - **Migration.** Every link, foreign key, export and partner integration changes format.
+
+        **Watch out for.** Dropping the tenant check because a random id is hard to guess. A leaked link then opens the ticket for anyone.
 
 - id: scale-multi-node-cache-lock-double-billing
   q: "An API platform bills usage hourly. For each of 400,000 accounts a worker takes a lock on a majority of five independent cache nodes with a 30-second expiry, writes the hour's line items and rewrites the draft invoice. After a memory-heavy release, about 200 accounts an hour are charged twice. Show how two workers held the lock, and fix it."
@@ -2919,36 +3134,96 @@
     - title: How to do distributed locking (Martin Kleppmann)
       url: https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html
   a: |-
-    **Short answer.** A lock on independent cache nodes rests on timing and gives the database nothing to check. Take the lock from a consensus store that returns an increasing fencing token, and make every billing transaction compare it with the account's fence column before writing.
+    **Short answer.** A lock on independent cache nodes rests on timing and gives the database nothing to check. Make each run replace the hour's line items instead of appending, and allow the replace only when the run's input is at least as new as the stored version. The lock then only saves duplicate work.
 
-    **What breaks first.** Assume 400,000 jobs an hour (111 a second) of about 2 s each. A lock counts as held when 3 of 5 nodes accept it within 50 ms, and each node expires the key 30 s later by its own clock. The queue redelivers jobs unacknowledged after 30 s. Since the release, stop-the-world garbage-collection pauses over 30 s hit about 1 job in 2,000: 400,000 ÷ 2,000 = 200 double charges an hour. For one account:
+    **What breaks first.** Assume 400,000 jobs an hour (111 a second) of about 2 s each. A lock counts as held when 3 of 5 nodes accept it, and each node expires the key 30 s later by its own clock. The queue redelivers jobs unacknowledged after 30 s. Since the release, stop-the-world garbage-collection pauses over 30 s hit about 1 job in 2,000: 400,000 ÷ 2,000 = 200 double charges an hour.
 
-    - **t = 0.** Worker W1 sets the key on nodes A, B and C.
-    - **t = 1.5.** W1 has computed 12 USD. A pause starts.
-    - **t = 30.** The keys expire and the queue redelivers the job.
-    - **t = 31.** W2 locks A, B and C, bills, and releases at t = 33.
-    - **t = 41.5.** W1 resumes and writes the same charges, never asking about the lock: 12 USD billed twice.
+    Pauses: W1 locks and freezes for 45 s; at 30 s the keys expire and the queue hands the job to W2, which bills; W1 wakes and appends the same line items again.
 
-    A "still mine" check before writing fails too: the pause can fall between check and write.
+    A clock step needs no pause. W1 takes nodes 1, 2 and 4 at t = 0 for a 2 s job. At t = 0.5 a time sync steps node 4's clock 40 s forward, and node 4 drops the key as expired. At t = 1 the re-rating job, rerunning this hour for a new rate card, asks all five: 1 and 2 refuse, 3, 4 and 5 grant. Two holders, both appending.
 
-    **Root cause.** The lock assumes pauses shorter than the expiry, bounded network delay, and clocks that run at nearly the same rate and never jump. Pauses break the first. A clock step breaks the last: if NTP moves node C's clock 30 s forward at t = 10, C drops the key, and any second worker gets C, D and E at t = 11 while W1 still counts A, B and C. Five nodes add availability, not safety.
+    **Root cause.** The lock assumes pauses shorter than the expiry and clocks that never jump. Each node keeps its own timer, so five nodes add availability, not safety. Appending turns any overlap into a second charge.
 
-    **Two ways to fix it.**
+    **Two ways to fix it.** Replacing the hour's rows alone ends the double charge: two runs over the same usage write the same rows. What remains is order: an older run must not replace a newer one.
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Fencing token from a consensus store | The lock service returns a number that rises with every grant. Each billing transaction first sets the account's fence to its token where the stored fence is not higher; zero rows updated means abort. | A consensus cluster (111 grants a second is light), a check in every write path, failure found after the work. The invoice email cannot check a token. |
-    | Once-only key, lock only for efficiency | A unique key on account and hour, inserted with the line items, makes a second run fail. The cache lock only saves duplicate work. | Right for a pure insert. The draft invoice rewrite and the re-rating job, which reruns an hour on purpose, need "newest holder wins", which a once-only key cannot express. |
+    | Fencing token from a consensus store | The lock service returns a number that rises with every grant; each transaction raises the account's fence to it only where the stored fence is lower, else aborts. | A consensus cluster (111 grants a second), and a new hazard: if its counter goes backwards, billing stops. |
+    | Replace conditional on input version | Each run records its input version: rate-card version, then the highest usage sequence it read for the hour. The transaction replaces the (account, hour) rows only where the stored version is not higher, and recomputes the draft invoice from stored rows. | A version column on 400,000 rows an hour. The usage store must number events in order, and a rater code change must raise the version. |
 
-    Fence walk: W1 gets token 9,001, W2 9,002. W2's transaction raises the fence to 9,002 and commits. W1 wakes, its update with 9,001 matches zero rows, and rolls back. The fence stops an older holder landing after a newer one, not two runs in order, so each run replaces the hour's line items, and a repeat changes nothing.
+    Version walk: W1 read usage to sequence 52,000 and paused; a late event arrived; W2 read to 52,040 and committed. W1's replace, allowed only over versions up to 52,000, matches zero rows. With no late event it rewrites the same rows.
 
-    **What I would pick.** The fencing token, because the job rewrites shared state and re-rating reruns hours, so the database must order holders, not forbid repeats. It costs a consensus store and a change to every writer.
+    **What I would pick.** The conditional replace. Both stated needs order by data: late usage raises the sequence and re-rating raises the rate-card version, so the newer input wins in any arrival order. It adds no cluster. The fence wins when the work has no orderable input, such as usage pulled from a partner with no sequence.
 
-    **How you would see it in production.** Hourly, count accounts with duplicate line items for one hour; 1 or more pages: "double billing: 214 accounts in the 14:00 hour". Warn when a job outlives the 30 s expiry. After the fix, count fenced rejections: near 0 normally, a rise means pauses are back.
+    **How you would see it in production.** Hourly, count accounts with duplicate line items in an hour; any pages: "double billing: 214 accounts in the 14:00 hour". After the fix it is zero by construction, so a page means a writer bypasses the replace. Warn on jobs outliving the 30 s expiry: about 200 an hour while pauses persist, near 0 once the GC is fixed.
 
-    **What sets a senior answer apart.** Separates locks for efficiency (a rare double run is fine; one cache node will do) from locks for correctness, which need a storage check. States the clock assumption.
+    **What sets a senior answer apart.** Separates locks for efficiency from locks for correctness, and orders writes by the data's own version where one exists.
 
     **Watch out for.** Raising the expiry to 5 minutes: a longer pause still breaks it, and a crashed worker blocks its account that long.
+  followUps:
+    # probe: bottleneck
+    - q: "Billing moves to every 5 minutes, so there are 4.8 million runs an hour. What does the version check cost, and what would a fencing-token consensus store have to carry?"
+      level: Senior
+      topics: [/system-design/patterns/leader-election, /system-design/patterns/service-discovery-and-coordination]
+      a: |-
+        **Short answer.** The version check costs one comparison inside writes the database makes anyway. A per-account fence would put about 2,700 writes a second on the consensus store, half its limit. Fence by range instead: 64 leases of 15 s, each holder running about 42 jobs at once.
+
+        **Why.** 400,000 × 12 = 4.8 million runs an hour, ÷ 3,600 = 1,333 a second. Assume a grant and a release are each one majority write, and the store takes 5,000 a second.
+
+        - **Per account.** 1,333 × 2 = 2,667 writes a second, 53 % busy; 5,000 ÷ 2,667 = 1.9 times growth fills it.
+        - **Per range.** 400,000 ÷ 64 = 6,250 accounts a range, each billed every 300 s at 2 s a job: 6,250 × 2 ÷ 300 = about 42 jobs in parallel per holder. Renewing every 5 s is 64 ÷ 5 = about 13 writes a second. The holder writes its token into each account's fence.
+        - **Blast radius.** A pause on one holder stalls 6,250 accounts until its 15 s lease lapses, and fences its 42 in-flight jobs. With 1,024 ranges, about 200 renewals a second, that falls to about 390 accounts and 3 jobs.
+
+        **Watch out for.** Dropping a moved range's in-flight jobs: the new token rejects them, so redeliver them.
+    # probe: failure
+    - q: "The usage store, which numbers the events that run versions come from, is restored from a backup taken an hour earlier. What happens to billing, and how do you restart it safely?"
+      level: Senior
+      topics: [/system-design/patterns/concurrency-and-locking]
+      a: |-
+        **Short answer.** Stored bills stay right, but late usage can go unbilled silently: new events get sequence numbers that stored versions already cover, so reruns can lose. Raise the sequence above the highest stored version before ingest reopens.
+
+        **Why.** Assume upstream keeps 24 hours of events, a 10-minute restore, and 15 minutes to replay the lost hour.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 | Usage store lost; events wait upstream | Usage graphs stop |
+        | 10 min | Restored an hour back; sequence raised above the highest stored version plus 1,000,000 | Same |
+        | 10 to 25 min | Lost hour replayed with higher numbers | Usage reappears |
+        | 25 min | Touched hours rerun and win on higher versions | Drafts current |
+
+        Without the raise, a rerun that includes a late event can carry a lower version than a run that never saw it, and its replace matches zero rows. The margin covers runs that read numbers but have not committed. Page when rejected replaces pass 10 a second for 1 minute (normal: under 0.1).
+
+        **Watch out for.** Resetting stored versions to zero so reruns pass. A run paused since before the loss then replaces newer rows with older input.
+    # probe: correctness
+    - q: "The job also uploads a usage CSV to object storage. How do you stop a paused worker's older CSV from replacing the newer one?"
+      level: Senior
+      topics: [/system-design/databases/object-storage]
+      a: |-
+        **Short answer.** The object store cannot compare versions, so never let two runs with different input write the same object name. Put the input version in the name and let the conditional database transaction choose which object is current.
+
+        **Why.** Walk the parent's version case with one shared name, usage/acct/14.csv:
+
+        - **Before.** W2 (sequence 52,040) uploads and commits. W1 (52,000) wakes and uploads the same name. Its database write is rejected, but the older CSV has already replaced the newer one, and customers download it.
+        - **After.** W2 uploads usage/acct/14/52040.csv, then its conditional transaction sets the hour's current-CSV column to that name. W1 uploads 52000.csv, which replaces nothing, and its transaction matches zero rows, so nothing points at it. Two runs with the same version write the same rows under the same name, which is harmless.
+
+        Crash points: before the upload, nothing changed. After the upload but before the commit, an object nobody points at; a daily sweep deletes unreferenced objects older than a day. After the commit, done. A rerun with newer input uploads a new name and moves the pointer forward.
+
+        **Watch out for.** Picking the newest object by upload time. W1's late upload is the newest, so the paused worker wins again.
+    # probe: tradeoff
+    - q: "When is a lock on a single cache node, with no token, good enough?"
+      level: Mid
+      topics: [/system-design/patterns/concurrency-and-locking]
+      a: |-
+        **Short answer.** When the lock only saves work and something else keeps the result right, as the version check does here. Losing the lock then costs only CPU. It is never enough alone for a write two holders can both land.
+
+        **Why.** Assume the node restarts once a month and keeps nothing across a restart.
+
+        - **Cost of losing it.** About 111 × 2 = 222 jobs hold a lock at any moment. A restart frees all of them, so at most 222 accounts run twice, 444 CPU-seconds a month, and each repeat rewrites the same rows.
+        - **No tokens from it.** A counter on one node starts again after a restart, so tokens would go backwards and every fence would reject. Tokens need a store that survives restarts.
+        - **Good fits.** Warming caches, precomputing usage summaries the next run recomputes anyway, and this billing job once every write is a versioned replace.
+        - **Bad fits.** Anything that appends, charges a card or sends a message, where a duplicate is a second charge or a second email. A file under a fixed name is a bad fit too: a late run overwrites it.
+
+        **Watch out for.** Adding nodes to make it safe. More nodes add availability, not ordering; the parent's five failed the same way.
 
 - id: scale-active-active-wallet-region-loss
   q: "A digital wallet runs active-active in two regions 60 ms apart, with asynchronous replication and last-write-wins on each balance row. A user's two phones spend from one balance in both regions within a second. A week later the east region fails with 1.5 seconds of replication lag. Work through both incidents and redesign it."
@@ -2969,7 +3244,7 @@
 
     The conflict. The balance is 100 USD. At t = 0 phone 1 pays 80 through east, which writes 20. At t = 0.1 s phone 2 pays 70 through west, which has not seen east's write yet (lag 200 ms), approves and writes 30. Each region applies the other's row; last-write-wins keeps the later timestamp, 30. 150 USD was spent from 100 and the record says 30: 80 USD of debit is gone. Had west's clock been 3 s slow, east's 20 would win and the 70 would vanish. Clocks pick which debit is lost, not whether.
 
-    The region failure. East dies with 1.5 s of lag: 2,000 × 1.5 = 3,000 writes never reached west. East's users cannot pay for about 60 s until traffic moves. Then 2,400 stranded payments can be spent again in west, and 600 top-ups look missing. If east's storage returns, a stranded row is older than any later west write to that wallet, so for every wallet used in west meanwhile it is dropped again.
+    The region failure. East dies with 1.5 s of lag: 2,000 × 1.5 = 3,000 writes never reached west. East's users cannot pay for about 60 s until traffic moves. Then 2,400 stranded payments can be spent again in west, and 600 top-ups look missing. If east's storage returns, last-write-wins drops its stranded rows again for every wallet used in west meanwhile.
 
     **Root cause.** Two regions write the same row with no coordination, and last-write-wins settles a clash by discarding a write. Overwriting a balance destroys the history needed to repair it.
 
@@ -2977,18 +3252,83 @@
 
     | Option | How it works | What it costs |
     | --- | --- | --- |
-    | Home region plus ledger entries | A directory maps each wallet to a home region that takes all its writes. Each payment or top-up is an entry with a unique id; the home region computes the balance. Failover moves homes and accepts the lag window; returning entries merge by id. | Assume 10 % of users are away from home: they pay 60 ms more. Up to 1.5 s of entries is missing until east returns, and must be rebuilt from card network and merchant records if its storage is lost. Some wallets end negative and need collection. |
+    | Home region plus ledger entries | A directory maps each wallet to a home region that takes all its writes. Each payment or top-up is an entry with a unique id; the home region computes the balance. Failover moves homes and accepts the lag window; returning entries merge by id. | Assume 10 % of users are away from home: they pay 60 ms more. Up to 1.5 s of entries is missing until east returns, or rebuilt from card network records if its storage is lost. Some wallets end negative. A small witness in a third site, holding no data, lets the home directory decide by majority, so a cut cannot leave both regions writing. |
     | Synchronous majority of three regions | Each entry commits only after another region has it. Concurrent writes to one wallet fail and retry. | A third region, and a round trip to the nearest other region (60 ms if the third is no closer) on all 4,000 writes a second. |
 
-    A mergeable counter is a third choice: it keeps both debits, 100 - 80 - 70 = -50, so nothing is lost, but it cannot enforce a floor of zero.
+    **What I would pick.** Home regions with ledger entries, plus a spending cap of, say, 50 USD in total on wallets moved by a failover, kept until the failed region's entries are merged, bounding double spending. Normally there are no conflicts and home users pay no extra latency; a failure loses at most the lag, which a union by id recovers. Synchronous wins where no loss window is allowed. Payments to a merchant wallet homed in the other region touch two homes and go through an outbox.
 
-    **What I would pick.** Home regions with ledger entries, plus a spending cap of, say, 50 USD for the first hour on wallets moved by a failover, bounding double spending. Normally there are no conflicts and home users pay no extra latency; a failure loses at most the lag, which a union by id recovers. Synchronous wins where no loss window is allowed.
-
-    **How you would see it in production.** Page when replication lag stays above 1 s for 30 s: lag is the money at risk. Any write accepted for a wallet homed elsewhere pages: routing is broken. After failover, report the failed region's entries past the last replicated position.
+    **How you would see it in production.** Page when replication lag stays above 1 s for 30 s: lag is the money at risk. Any write accepted for a wallet homed elsewhere pages; it is zero by construction, so any count means broken enforcement. After failover, report the failed region's entries past the last replicated position.
 
     **What sets a senior answer apart.** Matches each data type to an answer: home region for money, mergeable types for counters, accepted loss for a profile photo.
 
     **Watch out for.** "Use better clocks." Perfect clocks only make last-write-wins pick consistently; it still drops a payment.
+  followUps:
+    # probe: bottleneck
+    - q: "On a sale day wallet writes triple to 12,000 a second. What limits the design first, and what happens to the money at risk?"
+      level: Senior
+      topics: [/system-design/databases/multi-leader-replication]
+      a: |-
+        **Short answer.** Replication apply in the other region. On one in-order thread it falls behind, so lag, the money a region failure strands, grows all through the sale. Apply in parallel, partitioned by wallet.
+
+        **Why.** Assume each region applies the other's stream in order on one thread at up to 5,000 entries a second, so the normal 2,000 is 40 % busy.
+
+        - **Sale.** 6,000 a second per region against 5,000: 1,000 a second pile up. After 10 minutes 600,000 entries wait, applied 600,000 ÷ 5,000 = 120 s late. A failure then strands 600,000 entries, not 3,000.
+        - **Alert.** Lag passes 1 s about 5 s in (5,000 entries waiting, 1 s of apply), and the parent's alert pages 30 s later.
+        - **Parallel apply.** Hash wallet id to 8 threads, each in order: 40,000 a second, so 6,000 is 15 %. Each entry touches one wallet, so per-wallet order is what matters.
+        - **Cost.** The copy is no longer a prefix of the other region's log: wallet A's 10:00:01 entry can land before wallet B's 10:00:00 one, so a cross-wallet report there can mix moments. The failover report must start from the slowest thread's position.
+
+        **Watch out for.** Parallel apply without per-wallet order. A west copy could then show a payment before the top-up that funded it.
+    # probe: failure
+    - q: "East comes back after 40 minutes with its 3,000 stranded entries. Walk through the merge, and what do users with a negative balance see?"
+      level: Senior
+      topics: [/system-design/patterns/ledgers-and-reconciliation]
+      a: |-
+        **Short answer.** Insert each stranded entry whose id west lacks, recompute those wallets, and keep the cap until then. Users left negative see the recovered payment and a request to top up.
+
+        **Why.** Assume payment and top-up ids are created once and reused on retry, so a retried payment lands once and a retried top-up charges the card once.
+
+        | Time | What happens | What the user sees |
+        | --- | --- | --- |
+        | 0 | East fails; 3,000 entries not in west | Payments fail; up to 600 top-ups missing |
+        | 60 s | Homes move west; 50 USD cap | Some balances too high |
+        | 40 min | East's unreplicated entries inserted where the id is absent | Top-ups appear; old payments reappear |
+        | 42 min | Balances recomputed; cap lifted | A few see a negative balance |
+
+        West showed B. The truth was B + t - p for stranded top-ups t and payments p, and p is at most B + t since east enforced the floor. Spending s up to 50 leaves B + t - p - s, never below -50: at most 2,400 wallets, 120,000 USD.
+
+        **Watch out for.** Lifting the cap after a fixed hour: if east stays down longer, the bound goes.
+    # probe: correctness
+    - q: "A network cut splits east from west for 2 minutes, but both regions stay up. What stops both from taking payments for an east-homed wallet?"
+      level: Senior
+      topics: [/system-design/patterns/leader-election, /system-design/patterns/distributed-time-and-clocks]
+      a: |-
+        **Short answer.** A lease on each region's homes, checked by the database that writes the entry. The parent's three-site directory grants east a 20 s lease; east's database refuses entries after it lapses. The directory moves homes only after 30 s without a renewal.
+
+        **Why.** Assume renewals every 5 s, east timing each lease from its request, and clock rates within 1 %.
+
+        - **Cut with east isolated.** East's last renewal was at most 5 s earlier, so its database stops by 20 s. The directory, west plus witness, waits 30 s from that renewal, then moves homes to epoch 8. A 20 s lease on a clock 1 % slow lasts 20.2 s; 30 s on a clock 1 % fast is 29.7 s: 9.5 s to spare.
+        - **East still reaching the witness.** East keeps its homes; west refuses them.
+        - **Paused app server.** It wakes at 50 s; east's database checks the lease at commit and refuses. A database pause over 9.5 s between check and commit is the rare case the cap bounds.
+        - **Clock step.** Leases run on elapsed time, so an NTP jump moves nothing. East learns epoch 8 before writing again.
+
+        **Watch out for.** Letting each region decide by its own timeout: in a cut, each thinks the other is dead.
+    # probe: tradeoff
+    - q: "Loyalty points in the same app can be earned in both regions. Would you treat them like money?"
+      level: Mid
+      topics: [/system-design/databases/automatic-conflict-resolution]
+      a: |-
+        **Short answer.** Earning, no: an earn only adds, so earns from both regions merge as a union of entries, with no home and no conflict. Spending, mostly yes: a redemption needs the floor of zero, so it goes to the home region, or to a per-region allowance for users who roam.
+
+        **Why.** Assume a balance of 10,000 points.
+
+        - **Earns.** Each is an entry; the balance is their sum. Order does not matter, so either region accepts earns, and a region failure only delays the stranded ones.
+        - **Last-write-wins on a points total** would drop earns exactly as it dropped the 80 USD debit.
+        - **Redemptions at home.** Same as money: one place checks the floor, and a user away from home pays the 60 ms.
+        - **Allowance.** The home grants each region a share, say 5,000 points each, to redeem locally with no round trip. Neither can take the total below zero, and if one region fails the other still redeems its 5,000. Unused allowance moves back through the home.
+
+        Decide by what a redemption gives away: a gift card is money, so home only; a free coffee can use allowances.
+
+        **Watch out for.** A merged counter for redemptions too. Two regions each approving 8,000 of 10,000 leaves -6,000 with nothing to collect.
 
 # --- sharding-resharding --- (baseline: scenario answers only; follow-ups come in the depth pass)
 - id: scale-reshard-16-to-64-replay-never-catches-up
