@@ -33,6 +33,7 @@ import gRel01 from "./g-rel-01-release-blocks";
 import gDoc00 from "./g-doc-00-registers";
 import gDoc01 from "./g-doc-01-risk-reviews";
 import gDoc02 from "./g-doc-02-readme-table";
+import gDoc03 from "./g-doc-03-agent-guidance";
 
 export const CHECKS: Check[] = [
   // identity
@@ -66,4 +67,5 @@ export const CHECKS: Check[] = [
   gDoc00,
   gDoc01,
   gDoc02,
+  gDoc03,
 ];

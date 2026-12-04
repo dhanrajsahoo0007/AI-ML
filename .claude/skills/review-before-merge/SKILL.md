@@ -37,6 +37,12 @@ Run from the repo root. Paste the commands you ran and their results into the PR
    - no secrets, tokens, account IDs or anything from Mythical; secret names only
    - migrations additive; new dependencies actually used
    - a bug fix includes the test that would have caught it
+   - content in our own words, figures and logos licensed (`governance/logo-verdicts.yaml`, `apps/web/assets/LICENSES.yaml`),
+     company claims worded as the data supports, no outcome promises
+   - every new table, cookie, storage key, vendor host or retention period is in its register and on the privacy
+     page; a legal page, its register and the code say the same thing
+     (`.claude/skills/change-legal-or-privacy/SKILL.md`)
+   - no section or feature in `governance/release-blocks.yaml` released where its block forbids it
 
 9. **Docs:** update the nearest `AGENTS.md` and any skill whose steps changed.
 

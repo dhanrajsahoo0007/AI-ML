@@ -57,7 +57,7 @@ security, accessibility, pricing FAQ), fills in business placeholders, and rende
 ## Extend it
 
 New site page: add `content/pages/<slug>.mdx` with `title` and `description` frontmatter, a thin route that calls
-`loadPageDoc` and renders `<SitePage>`, a line in `STATIC_PATHS` of `apps/web/src/app/sitemap.ts`, and a visual
+`loadPageDoc` and renders `<SitePage>`, a line in `SITE_PAGES` of `apps/web/src/app/sitemap.ts`, and a visual
 baseline if it should be snapshot.
 
 ## Tests

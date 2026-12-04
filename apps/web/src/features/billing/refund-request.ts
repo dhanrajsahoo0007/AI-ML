@@ -27,7 +27,12 @@ export const refundRequestBody = z.object({
 /** The guarantee for a user's payments, as Account → Billing shows it (billingOverview uses the same query). */
 async function guaranteeFor(db: Db, userId: string, now: Date = new Date()): Promise<GuaranteeResult> {
   const payments = await db
-    .select({ status: payment.status, createdAt: payment.createdAt, plan: subscription.plan })
+    .select({
+      status: payment.status,
+      createdAt: payment.createdAt,
+      plan: subscription.plan,
+      subscriptionId: payment.subscriptionId,
+    })
     .from(payment)
     .leftJoin(subscription, eq(subscription.id, payment.subscriptionId))
     .where(eq(payment.userId, userId))

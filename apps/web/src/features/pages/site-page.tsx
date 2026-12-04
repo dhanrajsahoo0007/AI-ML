@@ -1,5 +1,6 @@
 import { Breadcrumb } from "@/components/breadcrumb";
 import { PageHeader } from "@/components/ui/editorial";
+import { DRAFT_NOTICE } from "./draft";
 import { loadPageDoc } from "./page-doc";
 
 // Layout for simple site pages (legal, contact, security). These pages stay copyable and printable on purpose
@@ -23,6 +24,15 @@ export async function SitePage({
       className="mx-auto w-full max-w-4xl px-4 pt-6 pb-20 md:px-8 min-[1440px]:max-w-none min-[1440px]:px-12 min-[1920px]:px-16"
     >
       <Breadcrumb items={[{ label: "Home", href: "/" }, ...(crumb ? [{ label: crumb }] : []), { label: doc.title }]} />
+      {doc.draft && (
+        <p
+          role="note"
+          data-draft-notice
+          className="mt-6 rounded-2xl border border-amber-300 bg-amber-50 p-5 text-[15px] text-amber-950 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100"
+        >
+          {DRAFT_NOTICE}
+        </p>
+      )}
       <PageHeader className="mt-10 mb-10 border-b border-hairline pb-10" title={doc.title} lead={doc.description} />
       {contents && sections.length > 3 && (
         <nav aria-label="Contents" className="mb-12 rounded-2xl border border-hairline bg-paper-2/60 p-6">

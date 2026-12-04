@@ -3,7 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { isFreshSession, withPageSession } from "@/features/auth";
 import type { Db } from "@/server/db/client";
 import { writeAudit } from "@/server/db/admin-queries";
-import type { RequestSessionInfo } from "@/server/http";
+import { HttpError, type RequestSessionInfo } from "@/server/http";
 
 // Access to /admin (plan §10.5, §11.1, §11.2). Every admin page calls adminPage() itself: layouts are not
 // re-rendered on client navigation between sibling pages, so a check in the layout alone would not cover them.
@@ -67,4 +67,20 @@ export async function adminPage<T>(
   if (!outcome || outcome.gate === "not_found") notFound();
   if (outcome.gate !== "ok") redirect(reauthUrl(path));
   return { viewer: outcome.viewer, data: outcome.data };
+}
+
+/**
+ * The same gate for an admin action (an API route with `auth: "admin"`): an admin whose sign-in is older than 10
+ * minutes gets 403 `reauth_required`, anyone else 404; both are written to audit_log with `target`.
+ */
+export async function assertAdminAction(db: Db, auth: RequestSessionInfo, target: string): Promise<void> {
+  const gate = adminGate(auth);
+  if (gate === "ok") return;
+  await writeAudit(db, {
+    actor: auth.user.id,
+    action: gate === "reauth" ? AUDIT_ACTIONS.reauth : AUDIT_ACTIONS.denied,
+    target,
+  });
+  if (gate === "reauth") throw new HttpError(403, "reauth_required", "Sign in again to continue");
+  throw new HttpError(404, "not_found", "Not found");
 }

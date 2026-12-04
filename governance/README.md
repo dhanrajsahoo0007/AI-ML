@@ -65,6 +65,7 @@ One row per check in `CHECKS` (`apps/web/scripts/governance/checks/index.ts`); G
 | G-DOC-00 | docs | all | A register is missing or fails its schema | every register |
 | G-DOC-01 | docs | all (warn; error in release) | An `open` or `accepted` risk has a review date in the past | `risk-register.md` |
 | G-DOC-02 | docs | all | A check in `CHECKS` has no row in this table, or a row names no check | this file, `CHECKS` |
+| G-DOC-03 | docs | all | A skill in `COVERED_SKILLS` (those that create or change content, assets, routes, migrations, sections, releases or legal text) never names `check:governance`, a skill folder is in neither `COVERED_SKILLS` nor `EXEMPT_SKILLS`, a covered skill is gone, or `.claude/settings.json` no longer runs `scripts/guard-release.sh` as a `PreToolUse` hook on Bash | `.claude/skills/*/SKILL.md`, `.claude/settings.json`, `checks/g-doc-03-agent-guidance.ts` |
 <!-- prettier-ignore-end -->
 
 The weekly run (`.github/workflows/governance-weekly.yml`) runs `scheduled` mode and keeps one issue titled
@@ -151,7 +152,36 @@ The weekly run (`.github/workflows/governance-weekly.yml`) runs `scheduled` mode
   staging or production, migrations against a remote database, and repository visibility changes.
 - `.claude/settings.json` runs it before every shell command of a Claude Code session in this repository (a
   `PreToolUse` hook; exit code 2 blocks the command and shows the reason). Other agent tools should wire the same
-  script to their own pre-command hook.
+  script to their own pre-command hook. G-DOC-03 fails if `.claude/settings.json` stops wiring it.
+- **Sessions started in another folder** (working in a checkout or worktree of this repository by path) don't load
+  this repository's `.claude/settings.json`. For them, `scripts/guard-release-hook.sh` is the hook: it exits 0 at
+  once for commands that mention none of push, merge, wrangler, migrate, `gh repo` or `gh api`; otherwise it finds
+  the folder the command targets (a leading `cd <path> &&`, else `git -C <path>`, else the payload's `cwd`), walks up
+  to its git checkout, and runs that checkout's `scripts/guard-release.sh` with the same payload only when the
+  checkout's `origin` ends with `/AI-ML.git` or `/AI-ML` (`GUARD_HOOK_REPO` changes the name). Any other folder
+  passes untouched, and the hook never blocks on its own failure (it prints one line and exits 0). Install it once
+  per folder you start sessions from:
+  1. Copy it somewhere stable outside the worktrees, e.g.
+     `cp scripts/guard-release-hook.sh ~/.claude/hooks/guard-release-hook.sh && chmod +x ~/.claude/hooks/guard-release-hook.sh`.
+  2. In that folder's `.claude/settings.json`, add a `PreToolUse` hook on `Bash` whose command is the copy's
+     absolute path:
+
+     ```json
+     {
+       "hooks": {
+         "PreToolUse": [
+           {
+             "matcher": "Bash",
+             "hooks": [{ "type": "command", "command": "/Users/<you>/.claude/hooks/guard-release-hook.sh" }]
+           }
+         ]
+       }
+     }
+     ```
+
+  3. Check it: `printf '%s' '{"tool_input":{"command":"git push origin main"},"cwd":"<a worktree>"}' |
+GUARD_GOVERNANCE_CMD=false ~/.claude/hooks/guard-release-hook.sh; echo $?` prints the guard's refusal and `2`.
+     Re-copy the script when it changes (`apps/web/tests/unit/guard-release-hook.test.ts` covers it).
 - `.pre-commit-config.yaml` runs the gate on `git push` for people (`pre-commit install --hook-type pre-push`).
 - GitHub is the backstop: the `main` ruleset in `.github/rulesets/` requires the `ci-gate` check, which includes
   the `governance` job.

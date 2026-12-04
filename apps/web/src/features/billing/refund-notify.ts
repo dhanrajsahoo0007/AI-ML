@@ -76,7 +76,12 @@ export async function sendRefundRequestEmails(
     .limit(1);
   if (!row || !row.userId) return false;
   const payments = await db
-    .select({ status: payment.status, createdAt: payment.createdAt, plan: subscription.plan })
+    .select({
+      status: payment.status,
+      createdAt: payment.createdAt,
+      plan: subscription.plan,
+      subscriptionId: payment.subscriptionId,
+    })
     .from(payment)
     .leftJoin(subscription, eq(subscription.id, payment.subscriptionId))
     .where(and(eq(payment.userId, row.userId), lte(payment.createdAt, row.createdAt)))
