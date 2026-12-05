@@ -70,7 +70,7 @@ describe("content/sections.yaml", () => {
     assert.deepEqual(states["system-design-case-studies"], everywhere);
     assert.deepEqual(states.interviews, everywhere);
     assert.deepEqual(states.companies, everywhere);
-    assert.deepEqual(states.cloud, { local: "on", preview: "on", staging: "on", production: "hidden" });
+    assert.deepEqual(states.cloud, { local: "on", preview: "on", staging: "on", production: "on" });
     assert.deepEqual(states.behavioral, { local: "on", preview: "on", staging: "on", production: "off" });
     assert.deepEqual(states.dsa, { local: "on", preview: "on", staging: "off", production: "off" });
     assert.deepEqual(states.newsletter, { local: "on", preview: "on", staging: "on", production: "off" });
@@ -152,9 +152,9 @@ describe("release states per environment", () => {
   it("shows everything in local", () => {
     withEnv("local", () => assert.equal(visibleSections().length, allSections().length));
   });
-  it("hides Cloud and drops ML System Design, Behavioral, DSA and Newsletter in production", () => {
+  it("shows Cloud and drops ML System Design, Behavioral, DSA and Newsletter in production", () => {
     withEnv("production", () => {
-      assert.equal(sectionState("cloud"), "hidden");
+      assert.equal(sectionState("cloud"), "on");
       assert.deepEqual(
         visibleSections().map((s) => s.key),
         [
@@ -162,16 +162,17 @@ describe("release states per environment", () => {
           "genai-system-design",
           "system-design",
           "system-design-case-studies",
+          "cloud",
           "interviews",
           "companies",
         ]
       );
       assert.deepEqual(hiddenRoutes(), {
         env: "production",
-        hidden: ["/cloud"],
+        hidden: [],
         off: ["/ml-system-design", "/behavioral", "/dsa", "/ai-assisted-coding", "/newsletter"],
       });
-      assert.equal(isPathVisible("/cloud/aws/compute"), false);
+      assert.equal(isPathVisible("/cloud/aws/compute"), true);
       assert.equal(isPathVisible("/cloudy"), true);
       assert.equal(isPathVisible("/system-design/databases"), true);
     });
