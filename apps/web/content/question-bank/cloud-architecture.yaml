@@ -1,4 +1,311 @@
 # Cloud architecture questions that are not written inside an article: cross-cloud design scenarios that belong to
 # no single page (subcategory `scenarios`). All answers are written by TokensToScale.
 # Entry format: see system-design-fundamentals.yaml. `category: cloud-architecture`, `subcategory` from taxonomy.yaml.
-[]
+
+- id: cloud-three-tier-survives-zone-failure
+  q: Design a three-tier web app on the cloud of your choice that keeps serving when one availability zone fails.
+  level: Senior
+  category: cloud-architecture
+  subcategory: scenarios
+  topics:
+    [
+      /cloud/networking/vpc-and-subnets,
+      /cloud/resilience/ha-patterns,
+      /cloud/networking/load-balancing,
+      /cloud/data/managed-relational,
+    ]
+  a: |-
+    **Short answer.** Spread every tier across at least three zones in one region: a regional load balancer in public subnets, stateless app servers in an autoscaling group across private subnets, and a managed database with a synchronous standby in another zone. Size the fleet so two zones can carry the peak alone.
+
+    **Why.** A zone is a failure domain: power, cooling and network inside it can fail together. The design works only if nothing important lives in one zone.
+
+    | Tier | What goes in each zone | What happens when a zone dies |
+    | --- | --- | --- |
+    | Edge | The load balancer is regional and spans the zones | It stops sending to the dead zone after its health checks fail |
+    | App | One or more servers per zone, no local state | The autoscaler replaces the lost servers in the healthy zones |
+    | Data | Primary in one zone, synchronous standby in another | The managed service promotes the standby, usually in a minute or two |
+    | Outbound | One NAT gateway per zone, or a zone-redundant one | Private servers in the healthy zones keep reaching the internet |
+
+    The capacity rule is called N+1: with three zones, each must hold half the peak, so losing one leaves exactly enough. Sessions and baskets go in a shared database or cache, never in server memory.
+
+    On AWS this is an Application Load Balancer, an Auto Scaling group and RDS Multi-AZ. On Google Cloud it is a regional managed instance group behind a load balancer, with a Cloud SQL high-availability instance. On Azure it is a zone-redundant Application Gateway, a Virtual Machine Scale Set across zones and a zone-redundant Azure SQL or PostgreSQL flexible server.
+
+    **Follow-ups the interviewer may ask.**
+    - What about the region failing? That is disaster recovery: a second region, with its own RPO and RTO.
+    - Why not one big server per zone? Fewer, larger servers make each loss a bigger share of capacity.
+
+    **Watch out for.** Hidden single-zone parts: one NAT gateway, a cache node with no replica, or a file share in one zone. Each one turns a zone failure into an outage.
+
+- id: cloud-pick-dr-tier-for-checkout
+  q: The business says checkout may lose at most 1 minute of orders and be down at most 15 minutes if a whole region fails. Which disaster recovery design do you propose, and what does it cost?
+  level: Senior
+  category: cloud-architecture
+  subcategory: scenarios
+  topics: [/cloud/resilience/dr-strategies, /cloud/resilience/multi-region, /cloud/resilience/backups-and-vaults]
+  a: |-
+    **Short answer.** A warm standby in a second region: the database replicates continuously to a read replica there, and a small, always-running copy of the app scales up when you fail over. Backup and restore and pilot light cannot meet a 15-minute RTO; active-active would, but costs far more than these targets need.
+
+    **Why.** The two numbers pick the tier. RPO is how much data you may lose, so 1 minute rules out nightly or hourly backups and needs continuous replication. RTO is how long you may be down, so 15 minutes rules out building servers from scratch.
+
+    | Tier | Typical RPO | Typical RTO | Fits 1 min / 15 min? |
+    | --- | --- | --- | --- |
+    | Backup and restore | Hours | Hours | No |
+    | Pilot light (data replicated, app off) | Minutes | Tens of minutes to an hour | Usually not: starting the app tier is too slow |
+    | Warm standby (data replicated, small app running) | Seconds to a minute | Minutes | Yes |
+    | Active-active | Near zero | Near zero | Yes, at about double the cost |
+
+    The cost of warm standby is a second, smaller copy of everything that must run: a replica database, a couple of app servers, and the data transfer between regions. Raise the second region's quotas in advance, or the failover stalls on a limit.
+
+    **Follow-ups the interviewer may ask.**
+    - Who decides to fail over? A person, after a fixed wait, so a short blip does not cause a split.
+    - How do you prove it works? A full failover drill on a schedule, timed against the RTO.
+
+    **Watch out for.** Forgetting the time to decide. If the runbook says "wait 10 minutes to be sure", only 5 minutes are left for the switch itself.
+
+- id: cloud-landing-zone-for-five-teams
+  q: A startup with five product teams is moving everything into one cloud account. How would you structure accounts, identity and guardrails instead?
+  level: Senior
+  category: cloud-architecture
+  subcategory: scenarios
+  topics:
+    [
+      /cloud/fundamentals/accounts-and-governance,
+      /cloud/fundamentals/landing-zones,
+      /cloud/fundamentals/identity-and-access,
+    ]
+  a: |-
+    **Short answer.** One organization with separate accounts (projects or subscriptions) per team and per environment, grouped into folders for production, non-production and security. People sign in once through a single identity provider with MFA, workloads use roles instead of keys, and organization-level guardrails block the few things nobody should ever do.
+
+    **Why.** An account is the strongest boundary a cloud offers: its own permissions, quotas and bill. One shared account means one mistake, one leaked key or one runaway test can reach everything.
+
+    - **Structure.** Folders for production, non-production, security and shared services. Each team gets a dev and a prod account; production accounts sit only in the production folder.
+    - **Central accounts.** A log archive account that teams can write to but not delete from, a security tooling account, and a network hub if teams need private connectivity.
+    - **Identity.** Single sign-on with MFA, permission sets per role, no long-lived user keys. Pipelines use workload identity federation.
+    - **Guardrails.** Allowed regions only, no public storage, audit logging cannot be turned off, no new long-lived keys.
+    - **Cost.** Required tags or labels for team and environment, and a budget alert per account.
+
+    On AWS these are Organizations, OUs, service control policies and IAM Identity Center. On Google Cloud they are the resource hierarchy, folders, projects and organization policies. On Azure they are management groups, subscriptions, Azure Policy and Microsoft Entra ID.
+
+    **Follow-ups the interviewer may ask.**
+    - How does a team get a new account? Account vending: a pipeline creates it with the baseline already applied.
+    - What about break-glass access? Two emergency accounts, kept out of normal policies, with an alert on every sign-in.
+
+    **Watch out for.** Guardrails added after the fact. Applying a deny policy to a busy organization can break running pipelines, so test it on a non-production folder first.
+
+- id: cloud-photo-upload-pipeline
+  q: Users upload photos from a mobile app. Design the upload, resize and delivery path so that the app servers never handle the image bytes.
+  level: Senior
+  category: cloud-architecture
+  subcategory: scenarios
+  topics:
+    [
+      /cloud/data/object-storage,
+      /cloud/compute/serverless-functions,
+      /cloud/networking/cdn-edge-and-waf,
+      /cloud/resilience/secrets-management,
+    ]
+  a: |-
+    **Short answer.** The app server issues a short-lived signed upload URL; the phone uploads straight to an object storage bucket; the upload event starts a function that writes resized copies to a second bucket; a CDN serves the resized copies. The app server only signs URLs and stores metadata.
+
+    **Why.** Image bytes are large and slow. Sending them through app servers ties up connections and memory, and the servers scale on traffic they do not need to see.
+
+    1. **Sign.** The app checks the user, then returns a signed URL valid for a few minutes, for one object name, with a size limit.
+    2. **Upload.** The phone sends the file directly to the uploads bucket.
+    3. **Process.** The bucket's "object created" event triggers a function that makes thumbnails and writes them to the public-facing bucket. Failed events go to a dead-letter queue.
+    4. **Serve.** A CDN in front of the resized bucket caches images near users; only the CDN may read the bucket.
+
+    The same shape works on each cloud: S3 presigned URLs, S3 events and Lambda, CloudFront; Cloud Storage signed URLs, Eventarc and Cloud Run functions, Cloud CDN; Blob Storage SAS tokens, Event Grid and Azure Functions, Front Door.
+
+    **Follow-ups the interviewer may ask.**
+    - What if the same event arrives twice? Make the function idempotent: the output name is derived from the input name, so a retry overwrites the same file.
+    - How do you stop abuse? Size and content-type limits on the signed URL, and a per-user upload rate limit in the app.
+
+    **Watch out for.** A public uploads bucket. Only the processed bucket is served, and only through the CDN.
+
+- id: cloud-leaked-access-key-response
+  q: A long-lived cloud access key with admin rights was pushed to a public code repository two days ago. Walk through your response.
+  level: Senior
+  category: cloud-architecture
+  subcategory: scenarios
+  topics:
+    [
+      /cloud/fundamentals/identity-and-access,
+      /cloud/resilience/threat-detection,
+      /cloud/resilience/secrets-management,
+      /cloud/start-here/practice-lock-down-a-leaky-account,
+    ]
+  a: |-
+    **Short answer.** Contain first: disable the key now, then rotate anything it could have read. Then investigate with the audit log, remove what the attacker created, and fix the cause so no long-lived keys exist to leak.
+
+    **Why.** Two days is plenty of time for an attacker to create new users, keys or machines. Disabling the one key does not undo what was done with it.
+
+    1. **Contain.** Disable, then delete, the leaked key. Do not wait for the investigation.
+    2. **Scope.** Search the audit log for every call made with that key: which identities, resources and regions it touched.
+    3. **Clean up.** Remove users, keys, roles and machines the attacker created; check for unexpected compute, often crypto-mining.
+    4. **Rotate.** Rotate every secret the key could read, such as database passwords in a secret store.
+    5. **Fix the cause.** Move workloads to roles and short-lived credentials, people to single sign-on with MFA, and add secret scanning to the repository.
+    6. **Prevent.** A guardrail that blocks new long-lived keys, and an alert that pages on high-severity detection findings.
+
+    **Follow-ups the interviewer may ask.**
+    - Is removing the commit enough? No. The key was public; assume it was copied the moment it was pushed.
+    - Who do you tell? Security and leadership now; customers and regulators if personal data was read.
+
+    **Watch out for.** Rotating first and investigating later without a record. Take the audit evidence before you delete anything the attacker made.
+
+- id: cloud-cut-bill-by-thirty-percent
+  q: The cloud bill grew 40% in six months and you are asked to cut it by 30% without hurting reliability. Where do you look, in what order?
+  level: Senior
+  category: cloud-architecture
+  subcategory: scenarios
+  topics:
+    [
+      /cloud/operations/finops-and-cost-tools,
+      /cloud/operations/cloud-cost-models,
+      /cloud/fundamentals/pricing-basics,
+      /cloud/networking/nat-and-egress,
+    ]
+  a: |-
+    **Short answer.** First make the bill explainable by team and service, then remove waste, then right-size, and only then buy commitments for the steady base that remains. Committing before cleaning locks in waste.
+
+    **Why.** Most growth comes from a few lines. You need to know which before choosing a lever.
+
+    | Order | Lever | What you look for |
+    | --- | --- | --- |
+    | 1 | Allocation | Tags or labels per team; a billing export to a warehouse; untagged spend named and owned |
+    | 2 | Waste | Idle machines, forgotten test environments, unattached disks, old snapshots, debug-level logs |
+    | 3 | Right-sizing | Servers and databases running at low processor use; move them a size down |
+    | 4 | Architecture | Data leaving through NAT or across regions; private endpoints, caching, storage lifecycle rules |
+    | 5 | Purchasing | Commitments for the always-on base; spot capacity for interruptible batch work |
+
+    Reliability is protected by doing these in that order and keeping the autoscaling maximums and the standby capacity untouched.
+
+    **Follow-ups the interviewer may ask.**
+    - How do you stop it growing back? Budgets and anomaly alerts per team, and a monthly review of cost per order or per user.
+    - When is a commitment wrong? When usage is about to change, for example before a move to serverless.
+
+    **Watch out for.** Cutting the second zone or the DR replica to hit the number. That saves money until the first outage.
+
+- id: cloud-low-latency-for-a-far-region
+  q: Most users are in the UK, but a growing group in Australia sees 3-second page loads. How do you make the site fast for them, step by step?
+  level: Senior
+  category: cloud-architecture
+  subcategory: scenarios
+  topics:
+    [
+      /cloud/networking/cdn-edge-and-waf,
+      /cloud/resilience/multi-region,
+      /cloud/fundamentals/regions-zones-edge,
+      /cloud/networking/dns,
+    ]
+  a: |-
+    **Short answer.** Start with the edge: a CDN for static files and images, and a global front door that ends TLS close to users. If the pages themselves are still slow, add a read-only stack in an Australian region with a read replica of the database, and route users there by latency. Keep writes in the UK until a single writer becomes the problem.
+
+    **Why.** Distance adds round trips. Each step removes some and costs more than the last.
+
+    | Step | What it fixes | Cost and risk |
+    | --- | --- | --- |
+    | CDN for static files | Images, scripts and styles come from nearby | Low |
+    | Global front door | The TLS handshake and connection setup happen near the user | Low |
+    | Caching dynamic pages at the edge | Product pages that change rarely | Medium: stale prices if invalidation is wrong |
+    | Read stack in a second region | Every read is local | Higher: replication lag, a second fleet, data residency rules |
+
+    Measure first with real-user timings split by country, so you know whether the slow part is the files, the handshake or the server.
+
+    **Follow-ups the interviewer may ask.**
+    - What about checkout? It writes, so it still goes to the UK; a few hundred milliseconds there is acceptable.
+    - How do you route users? Latency-based DNS or the front door's own routing, with health checks so a failed region is skipped.
+
+    **Watch out for.** Read-after-write surprises. A customer who just placed an order may not see it on a replica that is a second behind, so read their own recent data from the primary.
+
+- id: cloud-migrate-vm-app-short-downtime
+  q: You must move a business-critical app from on-premises VMs to the cloud with less than one hour of downtime. How do you plan it?
+  level: Senior
+  category: cloud-architecture
+  subcategory: scenarios
+  topics:
+    [
+      /cloud/operations/migration-and-modernization,
+      /cloud/data/database-migration,
+      /cloud/networking/hybrid-connectivity,
+      /cloud/fundamentals/landing-zones,
+    ]
+  a: |-
+    **Short answer.** Build the landing zone and a private link to the data centre first, map every dependency from real network traffic, then replicate the servers and the database continuously to the cloud. On the night, stop writes, let replication catch up, switch DNS and test. Downtime is only that final switch, and a rollback plan exists before you start.
+
+    **Why.** Copying data during the outage is what makes migrations long. Continuous replication moves the bulk days before, so the outage only covers the last few minutes of changes.
+
+    1. **Prepare.** Landing zone, VPN or dedicated link, DNS time-to-live lowered days ahead.
+    2. **Discover.** Inventory and dependency mapping over several weeks, so monthly jobs show up.
+    3. **Replicate.** Server replication for the app VMs; change data capture for the database.
+    4. **Rehearse.** A test cutover into an isolated copy, timed end to end.
+    5. **Cut over.** Freeze writes, wait for zero lag, promote, switch DNS, run smoke tests.
+    6. **Roll back if needed.** A clear trigger and deadline; reverse replication keeps the old side current.
+
+    **Follow-ups the interviewer may ask.**
+    - Which of the 7 Rs is this? Rehost for the app servers, often replatform for the database.
+    - What usually goes wrong? A forgotten server or a hard-coded IP address that nobody mapped.
+
+    **Watch out for.** Modernizing during the move. Move first, prove it runs, then change one thing at a time.
+
+- id: cloud-order-events-queue-stream-bus
+  q: An order service must trigger payment capture, a confirmation email and analytics. Which messaging services do you use, and how do you avoid charging a customer twice?
+  level: Senior
+  category: cloud-architecture
+  subcategory: scenarios
+  topics:
+    [
+      /cloud/data/streaming-and-messaging-services,
+      /cloud/start-here/queues-vs-streams,
+      /cloud/resilience/quotas-and-retries,
+    ]
+  a: |-
+    **Short answer.** Publish one "order placed" event to a topic or event bus. Payment and email each get their own queue, so each is retried on its own. Analytics reads a stream it can replay. Payment capture uses an idempotency key, the order id, so a redelivered message cannot charge twice.
+
+    **Why.** The three consumers need different things.
+
+    | Consumer | Needs | Fits |
+    | --- | --- | --- |
+    | Payment | Exactly one charge, retries on failure | A queue, plus an idempotency key at the payment provider |
+    | Email | At least once, may be delayed | A queue with a dead-letter queue |
+    | Analytics | Every event, in order, replayable | A stream kept for several days |
+
+    Managed queues deliver at least once, so duplicates will happen. The fix is in the consumer, not the queue: record the order id with the charge, and ignore a second attempt for the same id.
+
+    On AWS this is SNS or EventBridge fanning out to SQS, plus Kinesis; on Google Cloud, Pub/Sub topics with separate subscriptions; on Azure, Service Bus topics or Event Grid, plus Event Hubs.
+
+    **Follow-ups the interviewer may ask.**
+    - Why not call the three services directly? A slow email provider would then slow or fail checkout.
+    - What if the event is published but the database write fails? Use an outbox table: write the order and the event in one transaction, then publish from the table.
+
+    **Watch out for.** Retrying immediately and forever. Use backoff with jitter and a retry limit, then move the message to a dead-letter queue and alert.
+
+- id: cloud-private-access-to-managed-services
+  q: Security requires that app servers reach the managed database, object storage and the secret store without any traffic crossing the public internet. How do you design the network?
+  level: Senior
+  category: cloud-architecture
+  subcategory: scenarios
+  topics:
+    [
+      /cloud/networking/private-endpoints,
+      /cloud/networking/vpc-and-subnets,
+      /cloud/networking/nat-and-egress,
+      /cloud/networking/firewalls,
+    ]
+  a: |-
+    **Short answer.** Put the app servers in private subnets with no public addresses, reach each managed service through a private endpoint inside your network, resolve the service names to those private addresses with private DNS, and turn off the services' public access. Keep a NAT gateway only for the few third-party calls that must go out.
+
+    **Why.** Managed services listen on public addresses by default. A private endpoint gives the service an address inside your network, so traffic stays on the provider's backbone and you can close the public door.
+
+    - **Endpoints.** One per service: the database, the storage account or bucket, the secret store.
+    - **DNS.** A private zone that maps the service's normal name to the private address, so no code changes.
+    - **Policies.** Allow access only from your network or endpoint; deny public access on each service.
+    - **Firewalls.** Security groups or network rules allow the app tier to reach the endpoints on the needed ports only.
+    - **Outbound.** NAT for payment or email providers only, ideally with an egress allow-list.
+
+    On AWS these are VPC interface and gateway endpoints and PrivateLink; on Google Cloud, Private Service Connect and Private Google Access; on Azure, Private Endpoints with Private Link and private DNS zones.
+
+    **Follow-ups the interviewer may ask.**
+    - Does a private endpoint cost money? On some clouds, per hour and per gigabyte; still often cheaper than NAT for heavy storage traffic.
+    - How do you stop data being copied to another account's bucket? Endpoint or perimeter policies that only allow your own resources.
+
+    **Watch out for.** DNS. If the private zone is missing or not linked to the network, names resolve to public addresses and traffic quietly leaves through NAT.
